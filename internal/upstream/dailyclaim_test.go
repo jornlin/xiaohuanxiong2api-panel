@@ -133,3 +133,25 @@ func TestDailyPointClaimOf(t *testing.T) {
 		t.Fatalf("缺字段不应判为可领")
 	}
 }
+
+// TestClientClaimHeaders 锁住每日积分必须用桌面客户端身份（不能用 web）。
+func TestClientClaimHeaders(t *testing.T) {
+	up := New()
+	h := up.clientClaimHeaders(&auth.Auth{Data: auth.Data{AccessToken: "t"}})
+	for k, want := range map[string]string{
+		"X-Client-Name":     "raccoon-work",
+		"X-Client-Platform": "desktop-macos",
+		"X-Client-Version":  "1.3.1",
+		"X-Client-Page":     "local-agent",
+		"Authorization":     "Bearer t",
+	} {
+		if got := h[k]; got != want {
+			t.Errorf("%s = %q，期望 %q", k, got, want)
+		}
+	}
+	for _, bad := range []string{"Origin", "Referer", "x-client-platform"} {
+		if _, ok := h[bad]; ok {
+			t.Errorf("每日积分请求不应带 %s", bad)
+		}
+	}
+}

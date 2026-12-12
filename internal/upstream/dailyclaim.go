@@ -138,7 +138,7 @@ func (c *Client) DailyClaimPermission(a *auth.Auth) (DailyPointClaim, error) {
 // 用 web 会话头：这是 points 域网页接口，桌面头会偏离真实流量。
 func (c *Client) PrepareDailyClaim(a *auth.Auth) (DailyClaimPreparation, error) {
 	resp, err := c.doJSON(http.MethodPost, c.pointsV2Base()+DailyClaimPreparePath, map[string]any{},
-		c.webAuthHeader(a))
+		c.clientClaimHeaders(a))
 	if err != nil {
 		return DailyClaimPreparation{}, err
 	}
@@ -166,7 +166,7 @@ func (c *Client) ClaimDailyPoints(a *auth.Auth, claimToken, captchaParam string)
 		return DailyClaimResult{}, &DailyClaimError{Code: 100000, Msg: "claim_token 与 captcha_param 均为必填"}
 	}
 	body := map[string]any{"claim_token": claimToken, "captcha_param": captchaParam}
-	resp, err := c.doJSON(http.MethodPost, c.pointsV2Base()+DailyClaimPath, body, c.webAuthHeader(a))
+	resp, err := c.doJSON(http.MethodPost, c.pointsV2Base()+DailyClaimPath, body, c.clientClaimHeaders(a))
 	if err != nil {
 		return DailyClaimResult{}, err
 	}
@@ -214,4 +214,41 @@ func businessCode(resp *apiResponse) (int, string) {
 		return n, envelope.Message
 	}
 	return 0, envelope.Message
+}
+
+
+// 每日积分请求专用的客户端标识（2026-12-12 从 v1.3.1 桌面客户端抓包实测）。
+//
+// 关键：daily-claim 的 captcha_param 由**桌面客户端身份**签发，上游会用同一套头
+// 向阿里云核验身份；若用 web 身份（x-client-platform: web + Origin/Referer）去 claim，
+// 身份不匹配，一律 captcha_invalid。所以这两个请求必须复刻桌面头：
+//   - X-Client-Platform: desktop-macos（不是 web）
+//   - X-Client-Name: raccoon-work / X-Client-Version: 1.3.1 / X-Client-Page: local-agent
+//   - **不带** Origin / Referer（客户端发的是空 Referer）
+//   - UA 用客户端真实串（含「商汤小浣熊/1.3.1 ... Electron/41.0.1」）
+const (
+	DefaultClaimClientName     = "raccoon-work"
+	DefaultClaimClientPlatform = "desktop-macos"
+	DefaultClaimClientVersion  = "1.3.1"
+	DefaultClaimClientPage     = "local-agent"
+	// 与客户端 CDP 抓到的 UA 一致（Chrome/146 + 商汤小浣熊/1.3.1 + Electron/41）。
+	DefaultClaimUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
+		"AppleWebKit/537.36 (KHTML, like Gecko) 商汤小浣熊/1.3.1 Chrome/146.0.7680.72 " +
+		"Electron/41.0.1 Safari/537.36"
+)
+
+// clientClaimHeaders 复刻桌面客户端领每日积分的身份头（不含 Origin/Referer）。
+func (c *Client) clientClaimHeaders(a *auth.Auth) map[string]string {
+	h := map[string]string{
+		"Accept":            "application/json",
+		"User-Agent":        DefaultClaimUserAgent,
+		"X-Client-Name":     DefaultClaimClientName,
+		"X-Client-Platform": DefaultClaimClientPlatform,
+		"X-Client-Version":  DefaultClaimClientVersion,
+		"X-Client-Page":     DefaultClaimClientPage,
+	}
+	if a != nil {
+		h["Authorization"] = "Bearer " + a.JWT()
+	}
+	return h
 }
