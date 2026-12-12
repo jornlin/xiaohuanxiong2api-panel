@@ -80,6 +80,16 @@ type Data struct {
 	CreditAt  string `json:"credit_at,omitempty"`
 	CheckedIn string `json:"checked_in,omitempty"`
 
+	// 积分细分快照（来自 bills 流水 + setting_info，签到/刷新时更新并落盘）：
+	// 每日积分（领取后 7 天有效）、永久积分、最早到期时刻、今日领取状态。
+	DailyPoints     int64  `json:"daily_points,omitempty"`
+	PermanentPoints int64  `json:"permanent_points,omitempty"`
+	DailyExpireAt   int64  `json:"daily_expire_at,omitempty"`
+	ClaimedToday    bool   `json:"claimed_today,omitempty"`
+	Claimable       bool   `json:"claimable,omitempty"`
+	ClaimKnown      bool   `json:"claim_known,omitempty"`
+	PointsAt        string `json:"points_at,omitempty"`
+
 	// 一次性新手礼包上次问询的日期（YYYY-MM-DD）与「已确认领到」标记。
 	// 日期只用于自动轮次的限频；Granted 才是真的终态（只有上游 granted=true 才置位）。
 	// 之前把「问过一次 false」当终态，导致上游延迟结算的号当天再也领不到。
@@ -392,6 +402,13 @@ func (a *Auth) snapshotLocked() Data {
 		MobileGrantAt:  a.MobileGrantAt,
 		DesktopGranted: a.DesktopGranted,
 		MobileGranted:  a.MobileGranted,
+		DailyPoints:     a.DailyPoints,
+		PermanentPoints: a.PermanentPoints,
+		DailyExpireAt:   a.DailyExpireAt,
+		ClaimedToday:    a.ClaimedToday,
+		Claimable:       a.Claimable,
+		ClaimKnown:      a.ClaimKnown,
+		PointsAt:        a.PointsAt,
 	}
 }
 
@@ -430,6 +447,14 @@ func Parse(raw []byte) (*Auth, error) {
 		MobileGrantAt  string `json:"mobile_grant_at"`
 		DesktopGranted bool   `json:"desktop_granted"`
 		MobileGranted  bool   `json:"mobile_granted"`
+		// 积分细分快照（bills + setting_info 计算，签到/刷新时落盘）
+		DailyPoints     int64  `json:"daily_points"`
+		PermanentPoints int64  `json:"permanent_points"`
+		DailyExpireAt   int64  `json:"daily_expire_at"`
+		ClaimedToday    bool   `json:"claimed_today"`
+		Claimable       bool   `json:"claimable"`
+		ClaimKnown      bool   `json:"claim_known"`
+		PointsAt        string `json:"points_at"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, fmt.Errorf("解析账号 JSON: %w", err)
@@ -459,6 +484,13 @@ func Parse(raw []byte) (*Auth, error) {
 		MobileGrantAt:  in.MobileGrantAt,
 		DesktopGranted: in.DesktopGranted,
 		MobileGranted:  in.MobileGranted,
+		DailyPoints:     in.DailyPoints,
+		PermanentPoints: in.PermanentPoints,
+		DailyExpireAt:   in.DailyExpireAt,
+		ClaimedToday:    in.ClaimedToday,
+		Claimable:       in.Claimable,
+		ClaimKnown:      in.ClaimKnown,
+		PointsAt:        in.PointsAt,
 	}}
 	if a.ExpiresAt == 0 {
 		a.ExpiresAt = JWTExpiry(access)

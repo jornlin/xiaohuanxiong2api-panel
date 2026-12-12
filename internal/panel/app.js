@@ -375,10 +375,12 @@ function credTitle(a) {
       '。上游 is_dollar_usage_billing=true，积分字段（credits_limit）恒 0，' +
       '所以这一列不能按积分读——免费号是 $1 免费额度，不是无限。';
   }
-  const daily = Number(a.daily || 0);
+  const daily = (a.daily_points != null) ? Number(a.daily_points) : Number(a.daily || 0);
   const frozen = a.topup_frozen ? Number(a.frozen_topup || a.topup || 0) : 0;
-  const perm = Math.max(0, Number(a.monthly || 0) + Number(a.reward || 0) +
-    Number(a.topup || 0) - frozen);
+  const fromBills = a.daily_points != null || a.permanent_points != null;
+  const perm = fromBills
+    ? Number(a.permanent_points || 0)
+    : Math.max(0, Number(a.monthly || 0) + Number(a.reward || 0) + Number(a.topup || 0) - frozen);
   const total = Number(a.credits || 0);
   let tip = '剩余（上游积分）';
   if (a.credits_total && a.credits_total !== total) tip = '剩余 / 总额（上游积分包）';
@@ -407,7 +409,10 @@ function credTitle(a) {
 // 数据全部来自 /overview 的账号快照，零额外上游请求。
 function expCellRich(a) {
   a = a || {};
-  const unix = Number(a.expire || 0);
+  // 优先用 bills 算出的每日积分最早到期时刻（daily_expire_at，毫秒）；
+  // 它比池子里的 expire（旧口径、常缺）准确，且直接对应「7 天有效期」。
+  const fromBills = Number(a.daily_expire_at || 0) > 0;
+  const unix = fromBills ? Math.floor(Number(a.daily_expire_at) / 1000) : Number(a.expire || 0);
   if (!unix) return '<span style="color:var(--ink-3)">—</span>';
   const d = new Date(unix * 1000);
   const days = Math.round((unix * 1000 - Date.now()) / 86400000);
@@ -415,7 +420,7 @@ function expCellRich(a) {
   const remain = Number(a.credits || 0);
   // 只有确实拿到「该日会作废的每日批次额」才显示金额。v1 流水 403 时 expire_credits
   // 恒 0，用总余额兜底会把「全部积分都那天到期」这个假数写到每一行上。
-  const ec = Number(a.expire_credits || 0);
+  const ec = fromBills ? Number(a.daily_points || 0) : Number(a.expire_credits || 0);
   const expiring = ec > 0 ? Math.min(ec, remain) : 0;
   let s = '<div class="num">' + md;
   if (days < 0) s += ' ' + tag('bad', '已过期');
@@ -656,10 +661,14 @@ function credCell2(a) {
   if (a.credits_known === false) {
     return '<div class="n" title="余额接口暂不可用；积分/礼包到账以积分流水为准">—</div>';
   }
-  const daily = Number(a.daily || 0);
+  // 优先用 bills 流水算出的可靠拆分（daily_points/permanent_points）：
+  // v1 balance 的分类桶从 2026-11-19 起对 Bearer 令牌 403，那些字段恒 0。
+  const fromBills = a.daily_points != null || a.permanent_points != null;
+  const daily = fromBills ? Number(a.daily_points || 0) : Number(a.daily || 0);
   const frozen = a.topup_frozen ? Number(a.frozen_topup || a.topup || 0) : 0;
-  const perm = Math.max(0, Number(a.monthly || 0) + Number(a.reward || 0) +
-    Number(a.topup || 0) - frozen);
+  const perm = fromBills
+    ? Number(a.permanent_points || 0)
+    : Math.max(0, Number(a.monthly || 0) + Number(a.reward || 0) + Number(a.topup || 0) - frozen);
   const total = Number(a.credits || 0);
   const denom = daily + perm;
   // 分母只在确实有「总额」时显示：国内积分把 Total 写成 Remain 会让每行都出现
@@ -673,7 +682,7 @@ function credCell2(a) {
     out += '<div class="mix"><i class="d" style="width:' + wd + '%"></i>' +
       '<i class="p" style="width:' + (100 - wd) + '%"></i></div>' +
       '<div class="sub">每日 ' + fmtNum(daily) + ' · 永久 ' + fmtNum(perm) + '</div>';
-    if (a.buckets_exact === false) notes.push('拆分估算');
+    if (!fromBills && a.buckets_exact === false) notes.push('拆分估算');
   }
   if (frozen > 0) notes.push('充值冻结 ' + fmtNum(frozen));
   if (a.chargeable_known && Number(a.chargeable || 0) < total) {
@@ -714,6 +723,11 @@ function renderAccounts(list) {
     // 签到域冷却与网关冷却分开显示：签到接口拥塞不影响对话选号，反之亦然。
     if (!a.disabled && a.checkin_cooling) {
       st.push(tag('warn', '签到冷却', a.checkin_reason || '签到失败，已暂停自动签到'));
+    }
+    // 今日每日积分领取状态：来自 bills+setting_info 快照（签到/刷新时更新）。
+    if (!a.disabled && a.claim_known === true) {
+      if (a.claimed_today === true) st.push(tag('mute', '积分已领'));
+      else if (a.claimable === true) st.push(tag('ok', '可领积分'));
     }
     // 今日签到状态：只读查询过一次才显示（按需拉取，不点就没标记，也没额外上游请求）。
     const cs = checkinState[uid];
