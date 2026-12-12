@@ -2,10 +2,12 @@ package upstream
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -120,6 +122,9 @@ type Error struct {
 	RetryAfterSecs int64
 	// ServiceUnavailable = 排队体里 serviceAvailable:false：等也没用，立刻回错。
 	ServiceUnavailable bool
+	// Throttled = 网关频率/风控拒绝（不是模型排队）：退避交给全局闸门，
+	// 单次重试间隔可以很短，不必按模型的 15s 排队窗口等。
+	Throttled bool
 }
 
 func (e *Error) Error() string {
@@ -204,15 +209,35 @@ func sessionDeadSignal(lower string) bool {
 // 各写一份必然漂移，同一报文会在 HTTP 与 SSE 两条路径上被判成不同类别。
 func Classify(status int, body string) ErrKind {
 	lower := strings.ToLower(body)
-	switch {
-	// 认证类**先判**。401 才是登录态失效；403 是权限/风控（例如某个接口只对网页会话
-	// 开放，或模型权限不足），判成 session dead 会让好号在连续三次 403 后被自动禁用
-	// （bills v1 的 403 就是活例）。403 归「调用方侧」，不罚号。
-	case status == http.StatusUnauthorized:
+	// 认证先判：401 才是登录态失效。
+	if status == http.StatusUnauthorized {
 		return ErrSessionDead
+	}
+	// 额度信号必须在状态码分支之前：上游会用 403/429 投递「积分不足」，
+	// 若先按 403 判成忙/客户端错误，该账号就永远进不了计划冷却。
+	if quotaSignal(lower) || status == http.StatusPaymentRequired {
+		return ErrPlanLimit
+	}
+	switch {
+	// 403 是权限/风控（例如某个接口只对网页会话开放，或模型权限不足），
+	// 判成 session dead 会让好号在连续三次 403 后被自动禁用（bills v1 的 403 就是活例）。
+	// 403 归「调用方侧」，不罚号。
 	case status == http.StatusForbidden:
+		// 403 有两种来源，必须分开：
+		//   1. 排队/网关限流/风控：上游把「模型暂不可服务」也用 403 投递；
+		//   2. 真正的权限问题（接口只对网页会话开放、模型无权限）。
+		// 早先在 switch 里直接把 403 归 ErrClient，于是 (1) 被 handler 当请求错误
+		// fail-fast 原样回给客户端——高并发时表现为「批量 403、请求大批量中断」。
+		// 先看报文里的忙信号；没有才按权限错误处理。
+		if busySignal(body) || throttleSignal(body) {
+			return ErrBusy
+		}
 		return ErrClient
 	case status == http.StatusTooManyRequests:
+		// 429 默认为账号级限流（要软冷却）；但上游排队体也是 429 时就别罚号。
+		if queueUnavailable(body) {
+			return ErrBusy
+		}
 		return ErrSoftRate
 	case status == http.StatusGatewayTimeout:
 		return ErrGateway
@@ -229,9 +254,6 @@ func Classify(status int, body string) ErrKind {
 	}
 	if queueUnavailable(body) {
 		return ErrBusy
-	}
-	if quotaSignal(lower) || status == http.StatusPaymentRequired {
-		return ErrPlanLimit
 	}
 	if status >= 400 {
 		return ErrClient
@@ -272,19 +294,38 @@ type Client struct {
 	// 期间用最后一次成功快照（没有快照就如实报错）。
 	quotaMu           sync.Mutex
 	quotaBlockedUntil time.Time
+	// billsBlockedUntil v1 /bills 403 后的静默窗口（30 分钟）：v1 余额收紧通常与
+	// v1 流水同批（2026-11-19 实测）。签到与到期推算已全走 v2；继续每号重打 v1
+	// 只是白送请求，还会把网关风控窗口越撑越长。
+	billsBlockedUntil time.Time
 	// settingBlockedUntil setting_info 也 403 后的短熔断（10 分钟）：两个余额接口
 	// 同时被网关拦时，全池逐号重打只是继续喂风控。
 	settingBlockedUntil time.Time
 	quotaCache          map[string]EntUsage
+
+	// 网关级暂缓（global gate）：上游按频率打回 403/429 时，不是某一个号的问题，
+	// 继续全池重试只会把风控窗口越撑越长。这里给所有出站对话请求加一道共享闸门：
+	// 命中限流后短暂暂停新请求（指数退避，封顶 10s），请求是排队等待而不是直接被拒。
+	throttleMu      sync.Mutex
+	gateUntil       time.Time
+	nextSlot        time.Time
+	throttleStreak  int
+	lastThrottle    time.Time
+	lastThrottleLog time.Time
+	lastRejectLog   time.Time
 }
 
 // New 生产默认值：连接池共享，短请求 120s 兜底、长流只看首字节超时。
 func New() *Client {
 	tr := &http.Transport{
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
+		// 138 个号可能同时向同一个上游主机发起 SSE：连接池太小会让突发请求
+		// 反复新建 TLS 连接，首字平白多出一次握手。放宽空闲连接并启用 HTTP/2
+		// （服务端支持时多路复用；不支持会自动回落 HTTP/1.1）。
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   128,
 		IdleConnTimeout:       90 * time.Second,
 		ResponseHeaderTimeout: 120 * time.Second,
+		ForceAttemptHTTP2:     true,
 	}
 	return &Client{
 		HTTP:       &http.Client{Timeout: 120 * time.Second, Transport: tr},
@@ -569,6 +610,20 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, skew time.Duration) (bool, e
 
 // refresh 单飞：同一份 refresh_token 并发只打一次上游（上游每次轮换，并发会让一副票作废）。
 func (c *Client) refresh(a *auth.Auth) (bool, error) {
+	return c.refreshWith(a, c.clientIDHeaders())
+}
+
+// refreshWeb 用 web 头续期，换一张 **web 会话**票。
+//
+// 为什么要单独一条：2026-11-20 实测，每日 300 分不是桌面端 grant 端点发放的，
+// 而是账号第一次以 web 会话调 setting_info 时惰性入账（流水 client_type=web）；
+// 桌面会话调 setting_info 被网关 403（X-TT-System-Error:3）。会话类型由续期请求
+// 的头决定，所以先 web 续期再 setting_info 才能触发入账。
+func (c *Client) refreshWeb(a *auth.Auth) (bool, error) {
+	return c.refreshWith(a, c.webHeaders())
+}
+
+func (c *Client) refreshWith(a *auth.Auth, headers map[string]string) (bool, error) {
 	refreshToken := a.RefreshTokenValue()
 	if refreshToken == "" {
 		return false, &Error{Kind: ErrClient, Status: 400, Msg: "该账号没有 refresh_token，无法续期，请重新登录"}
@@ -592,7 +647,7 @@ func (c *Client) refresh(a *auth.Auth) (bool, error) {
 	c.flights[key] = flight
 	c.flightMu.Unlock()
 
-	token, refresh, exp, uid, err := c.refreshOnce(a)
+	token, refresh, exp, uid, err := c.refreshOnceWith(a, headers)
 	flight.token, flight.exp, flight.uid, flight.err = token, exp, uid, err
 	close(flight.done)
 	c.flightMu.Lock()
@@ -618,10 +673,10 @@ func applyRefreshedUID(a *auth.Auth, uid string) {
 	}
 }
 
-// refreshOnce 真的打一次续期接口并返回新票（不写回账号）。
-func (c *Client) refreshOnce(a *auth.Auth) (token, refresh string, exp int64, uid string, err error) {
+// refreshOnceWith 真的打一次续期接口并返回新票（不写回账号）。
+func (c *Client) refreshOnceWith(a *auth.Auth, headers map[string]string) (token, refresh string, exp int64, uid string, err error) {
 	resp, err := c.doJSON(http.MethodPost, c.authBase()+RefreshPath,
-		map[string]string{"refresh_token": a.RefreshTokenValue()}, c.clientIDHeaders())
+		map[string]string{"refresh_token": a.RefreshTokenValue()}, headers)
 	if err != nil {
 		return "", "", 0, "", err
 	}
@@ -724,15 +779,31 @@ func (c *Client) ChatStream(a *auth.Auth, body []byte, turnTitle string) (io.Rea
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		uid := ""
+		if a != nil {
+			uid = a.UID
+		}
+		// 先记拒绝样本并更新全局闸门，再分类：403 的正文是判断「排队/风控/权限」
+		// 的唯一依据，不能既不进日志也不进闸门。
+		xtt := resp.Header.Get("X-TT-System-Error")
+		throttled := c.noteChatReject(resp.StatusCode, uid, xtt, raw)
 		_ = resp.Body.Close()
 		kind := Classify(resp.StatusCode, string(raw))
+		// X-TT-System-Error 是网关级限流标记，正文可能不含任何关键字；
+		// Classify 只看得到正文，这里用头上的信号把 403/429 归为可等待的忙。
+		if xtt != "" && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) {
+			kind = ErrBusy
+		}
 		msg := truncate(errorText(raw), 300)
 		if msg == "" {
 			msg = fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)
 		}
 		return nil, resp.StatusCode, raw, &Error{Kind: kind, Status: resp.StatusCode, Msg: msg,
-			RetryAfterSecs: retryAfterOf(string(raw)), ServiceUnavailable: queueUnavailable(string(raw))}
+			RetryAfterSecs: retryAfterOf(string(raw)), ServiceUnavailable: queueUnavailable(string(raw)),
+			Throttled: throttled}
 	}
+
+	c.NoteUpstreamOK()
 
 	// stream:false 时上游回的是普通 JSON（不是 SSE）：包成一帧 SSE 交给同一套管道，
 	// 下游（handler/Aggregate）就只用认一种线上形状。
@@ -782,6 +853,183 @@ var (
 func queueUnavailable(raw string) bool {
 	flat := strings.ReplaceAll(raw, `\`, "")
 	return serviceAvailRE.MatchString(flat)
+}
+
+// busySignal 判断报文是不是「上游忙/排队」而不是请求本身有问题。
+// 与 throttleSignal 的区别：这里的信号很强（排队字段/错误码），任何下文都认；
+// throttleSignal 更宽（限流文案），只在 403/429 这类状态码上才拿来判。
+func busySignal(raw string) bool {
+	flat := strings.ReplaceAll(raw, `\`, "")
+	lower := strings.ToLower(flat)
+	if queueUnavailable(flat) {
+		return true
+	}
+	for _, s := range []string{"isqueued", "queued", "in queue", "10605", "排队", "\"queue\"", "queue_position"} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// throttleSignal 判断 403/429 的报文是否在说「频率/风控」——高并发下上游网关
+// （X-TT-System-Error:3）会这样打回。这类拒绝与账号健康、请求参数都无关，
+// 应当暂缓出站后重试，不能原样回给客户端。
+func throttleSignal(raw string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(raw, `\`, ""))
+	for _, s := range []string{
+		"x-tt-system-error", "too many requests", "rate limit", "rate_limit",
+		"too frequent", "requests are too frequent", "request frequency",
+		"频繁", "限流", "风控", "繁忙", "busy", "throttl",
+	} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// 全局出站最小间隔：重启/客户端重连时几百个请求会同时涌进来，
+// 上游按频率直接 429（实测一次重启能让 130+ 个号同时被限流）。把出站切成
+// 最多 1 次/秒，尖峰被摊平，账号就不会成批冷却。
+const (
+	// 正常情况 5 次/秒；最近 2 分钟吃过后端 429 才退到 1 次/秒。
+	// 固定 1s 会给每个请求平白加最多 1s 首字延迟（实测网关 TTFB 1.7~4.5s），
+	// 而 429 后的全局闸门已经负责真正的限速。
+	sendGapFast      = 200 * time.Millisecond
+	sendGapThrottled = time.Second
+)
+
+// maxSendSlotWait 是单个出站名额的最长排队时间：重启后 138 个请求同时到达时，
+// 严格按 1s 排队会让最后一个等 2 分多钟，超过客户端/代理超时。到 30s 就先放行
+// （宁可让 429 闸门再兜底，也不能把请求挂死）。
+const maxSendSlotWait = 30 * time.Second
+
+// WaitSendSlot 按全局最小间隔排一个出站名额（调用方在每次 attempt 前调用）。
+// 名额先占后等：并发调用者按到达顺序排队，不会一起醒来再撞一次。
+func (c *Client) WaitSendSlot(ctx context.Context) {
+	c.throttleMu.Lock()
+	now := time.Now()
+	gap := sendGapFast
+	if !c.lastThrottle.IsZero() && time.Since(c.lastThrottle) < 2*time.Minute {
+		gap = sendGapThrottled
+	}
+	if c.nextSlot.Before(now) {
+		c.nextSlot = now
+	}
+	wait := c.nextSlot.Sub(now)
+	c.nextSlot = c.nextSlot.Add(gap)
+	c.throttleMu.Unlock()
+	if wait <= 0 {
+		return
+	}
+	if wait > maxSendSlotWait {
+		wait = maxSendSlotWait
+	}
+	timer := time.NewTimer(wait)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+	case <-timer.C:
+	}
+}
+
+// NoteUpstreamOK 一次成功出站。只有长时间（60s）没有再见到限流才把退避档位清零，
+// 避免「失败-成功-失败」来回抖动时档位重置、闸门失去作用。
+func (c *Client) NoteUpstreamOK() {
+	c.throttleMu.Lock()
+	if c.throttleStreak != 0 && time.Since(c.lastThrottle) > 30*time.Second {
+		c.throttleStreak = 0
+	}
+	c.throttleMu.Unlock()
+}
+
+// WaitGate 阻塞到全局闸门放开（或 ctx 结束）。handler 在每次出站尝试前调用：
+// 上游限流期间请求是「等一会儿再发」，而不是立刻拿到 403。
+func (c *Client) WaitGate(ctx context.Context) {
+	c.WaitGateUntil(ctx, time.Now().Add(30*time.Second))
+}
+
+// WaitGateUntil 与 WaitGate 相同，但共享调用方给的截止时间：一个请求内部的
+// 多次重试/换号共用同一份等待预算，不会每步各等 30s。
+func (c *Client) WaitGateUntil(ctx context.Context, deadline time.Time) {
+	for {
+		if !time.Now().Before(deadline) {
+			return
+		}
+		c.throttleMu.Lock()
+		until := c.gateUntil
+		c.throttleMu.Unlock()
+		d := time.Until(until)
+		if d <= 0 {
+			return
+		}
+		if left := time.Until(deadline); d > left {
+			d = left
+		}
+		timer := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// noteChatReject 记录一次上游拒绝（采样），并视是否为限流信号更新全局闸门。
+//
+// 采样日志是排障的关键：403 的报文以前既没进请求记录也没进日志，只能看到
+// 「客户端批量 403」，无法判断是排队、风控还是真的权限问题。
+func (c *Client) noteChatReject(status int, uid, xtt string, raw []byte) (throttled bool) {
+	now := time.Now()
+	body := truncate(string(raw), 300)
+	// 全局闸门覆盖两类：
+	//   1. 403 + X-TT-System-Error / 频率文案：网关级风控；
+	//   2. 429（线上 body code=200108「您的模型请求频率超限」）：并发尖峰时上游会对
+	//      **整池**同时打回 429（实测一次重启后 130/138 个号同时被限流）。只按账号
+	//      软冷却会不断缩池 → 剩余号压力更大 → 更多 429，形成级联。必须全局限速。
+	// 403 的模型排队（isQueued/serviceAvailable）仍不拉闸门：那是单模型窗口。
+	throttled = status == http.StatusTooManyRequests ||
+		(status == http.StatusForbidden && (xtt != "" || throttleSignal(body)))
+
+	c.throttleMu.Lock()
+	logNow := now.Sub(c.lastRejectLog) >= 5*time.Second
+	if logNow {
+		c.lastRejectLog = now
+	}
+	if !throttled {
+		c.throttleMu.Unlock()
+		if logNow {
+			log.Printf("[upstream] chat 拒绝 HTTP %d uid=%s xtt=%q body=%s", status, uid, xtt, body)
+		}
+		return
+	}
+	// 30s 没再见限流就从 1s 重新起退；否则档位递增，封顶 2s。
+	// 封顶不能太大：429 在高并发下会持续出现，10s 的全景暂停会把正常吞吐压到
+	// 个位数请求/分钟（实测级联恢复期更糟）。2s 的节奏足以打散并发尖峰。
+	if now.Sub(c.lastThrottle) > 30*time.Second {
+		c.throttleStreak = 0
+	}
+	c.lastThrottle = now
+	if c.throttleStreak < 6 {
+		c.throttleStreak++
+	}
+	delay := time.Second << (c.throttleStreak - 1)
+	if delay > 2*time.Second {
+		delay = 2 * time.Second
+	}
+	if until := now.Add(delay); until.After(c.gateUntil) {
+		c.gateUntil = until
+	}
+	streak := c.throttleStreak
+	c.throttleMu.Unlock()
+
+	if logNow {
+		log.Printf("[upstream] 网关限流 HTTP %d uid=%s xtt=%q，暂停新出站 %s（连续第 %d 次）body=%s",
+			status, uid, xtt, delay, streak, body)
+	}
+	return throttled
 }
 
 // retryAfterOf 抓上游建议的重试间隔（秒）。

@@ -384,6 +384,12 @@ func (s *Scheduler) entUsageOf(uid string, a *auth.Auth) (upstream.EntUsage, err
 		Unit: u.Unit, Remain: u.Remain, Total: u.Total,
 		Daily: u.Daily, DailyToday: u.DailyToday,
 		Monthly: u.Monthly, Reward: u.Reward, Topup: u.Topup,
+		Chargeable: u.Chargeable, ChargeableKnown: u.ChargeableKnown,
+		BucketsExact: u.BucketsExact, DailyTodayKnown: u.DailyTodayKnown,
+		TopupFrozen: u.TopupFrozen, FrozenTopup: u.FrozenTopup,
+		EnterpriseReserved: u.EnterpriseReserved, EnterpriseTopup: u.EnterpriseTopup,
+		ExtrasKnown: u.ExtrasKnown,
+		OwnerType:   u.OwnerType, OwnerID: u.OwnerID, OwnerMismatch: u.OwnerMismatch,
 		UsedUSD: u.UsedUSD, LimitUSD: u.LimitUSD,
 	}, u.Expire)
 	s.cfg.Pool.SetExpireCredits(uid, u.ExpirePoints)
@@ -437,6 +443,17 @@ func contains(hours []int, h int) bool {
 //
 // 返回逐账号结果（面板据此回报「本次 +N 分 / 已签 / 失败原因」）与失败列表（日志与 HTTP 状态码用）。
 func (s *Scheduler) RunCheckinNow() ([]CheckinResult, []error) {
+	return s.runCheckinNow(false)
+}
+
+// RunCheckinNowManual 面板「全部签到」：用户显式点击，强制重问礼包端点。
+// 自动轮次（整点/补签/启动补跑）不重置限频标记——两轮/天各问一次已经足够，
+// 桌面 grant 是网关最敏感的端点，重复问会把风控打出来。
+func (s *Scheduler) RunCheckinNowManual() ([]CheckinResult, []error) {
+	return s.runCheckinNow(true)
+}
+
+func (s *Scheduler) runCheckinNow(manual bool) ([]CheckinResult, []error) {
 	// 单飞：整点、补签 ticker、面板按钮、启动补跑四路并发时只放一轮进来。
 	if !s.checkinLock.TryLock() {
 		log.Printf("[checkin] 上一轮还在跑，跳过这一轮")
@@ -449,10 +466,12 @@ func (s *Scheduler) RunCheckinNow() ([]CheckinResult, []error) {
 		if i > 0 {
 			time.Sleep(checkinPace()) // 第一个不等；最后一个签完也不用再等
 		}
-		// 面板「全部签到」也是用户主动点击：清掉当天限频标记，未领成功的礼包重问一次
-		// （已领的号有 Granted 终态，不会重复打上游）。
-		if a := s.cfg.Pool.AuthByUID(uid); a != nil {
-			a.ResetGrantMarks()
+		if manual {
+			// 面板「全部签到」是用户主动点击：清掉当天限频标记，未领成功的礼包重问一次
+			// （已领的号有 Granted 终态，不会重复打上游）。
+			if a := s.cfg.Pool.AuthByUID(uid); a != nil {
+				a.ResetGrantMarks()
+			}
 		}
 		res, err := s.CheckinUID(uid)
 		results = append(results, res)
@@ -544,8 +563,9 @@ func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
 	// （实测 auth.json 不再落 refresh），签到/查询本身用 access_token 就够。
 	// 预刷新逻辑自己会跳过未到期票；真到期又无票时，RefreshTokenIfNeeded 报错、
 	// 后面 status 调用如实暴露「请重新登录」，不在这里提前拦。
-	// 每日发放是服务端 00:00 自动入账（bills 流水实锤），CheckinStatus 以流水里
-	// 当天有无 daily_grant 为准；enable=false 只在「上游把该账号额度关了」时出现。
+	// 每日 300 分是「首次 web 会话 setting_info」惰性入账（2026-11-20 实测，流水
+	// client_type=web、grant_at=当天 00:00）；CheckinStatus 以流水里当天有无
+	// daily_grant 为准。桌面会话的 setting_info 会被网关 403，见 EnsureWebSession。
 	// 签到前把 access token 换新的：9 点签到离上一次保活（凌晨 3 点）有段距离，拿一张
 	// 已过期的票只会白跑一轮（照 wild-work：2h 内到期就先刷）。刷失败不在这里报错——真有
 	// 问题会让下面的 status 调用如实暴露，那条错误信息比「刷新失败」更贴题。
@@ -558,10 +578,46 @@ func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
 			log.Printf("checkin refresh %s: 新票落盘失败: %v", uid, serr)
 		}
 	}
+	checkinStarted := time.Now()
 	cst, serr := s.cfg.Upstream.CheckinStatus(a)
 	checkedIn, reward, enable := cst.CheckedIn, cst.Credits, cst.Enable
 	// 收尾落池用的余额：默认复用签到前的状态查询，复核拿到更新的快照时覆盖。
 	finalCredits, finalKnown := cst.Credits, cst.CreditsKnown
+	// 每日 300 分是「首次 web 会话 setting_info」惰性入账的（见 EnsureWebSession）。
+	// 未签到时先触发一次，再重查流水；这是签到能否真正到账的关键一步。
+	var triggeredPoints int64
+	// 今日 daily_grant 是刚刚（10 分钟内）才入账的 → 这就是本次签到触发的，
+	// 面板应按「+300」回报，而不是冷冰冰的「已签」。
+	// 只认「本次调用开始之后」入账的：避免同一笔 300 分在 10 分钟内被
+	// 多次手动点击重复报成 +300，也避免把用户浏览器触发的入账算到面板头上。
+	// created_at 是服务器时间，留 2s 时钟容差。
+	if serr == nil && checkedIn && cst.TodayPoints > 0 && !cst.TodayGrantAt.IsZero() &&
+		cst.TodayGrantAt.After(checkinStarted.Add(-2*time.Second)) &&
+		time.Since(cst.TodayGrantAt) < 10*time.Minute {
+		triggeredPoints = cst.TodayPoints
+	}
+	if serr == nil && !checkedIn && enable {
+		refreshed, _, gerr := s.cfg.Upstream.EnsureWebSession(a)
+		// refresh_token 一旦轮换就必须落盘——即使后面的 setting_info 重试失败。
+		if refreshed {
+			if serr := a.SaveAtomic(); serr != nil {
+				log.Printf("checkin web session %s: 新票落盘失败: %v", uid, serr)
+			}
+		}
+		if gerr != nil {
+			log.Printf("checkin web session %s: %v", uid, gerr)
+		} else if cst2, err2 := s.cfg.Upstream.CheckinStatus(a); err2 == nil {
+			cst = cst2
+			checkedIn, reward, enable = cst.CheckedIn, cst.Credits, cst.Enable
+			finalCredits, finalKnown = cst.Credits, cst.CreditsKnown
+			// 复核成功才按流水里的真实入账额回报；popup 里可能混着 3000 分礼包，
+			// 不能用它当「本次签到收益」。
+			if cst.TodayGrantAt.After(checkinStarted.Add(-2 * time.Second)) {
+				triggeredPoints = cst.TodayPoints
+			}
+			log.Printf("checkin %s: web setting_info 触发每日积分（今日已入账 %d）", uid, cst.TodayPoints)
+		}
+	}
 	// token 被别处轮换/提前吊销 → status 报 session 失效：换一张新票再查一次，别把
 	// 「票过期」记成签到失败（这条只重试一次，重试前必须真的换到了新票）。
 	if isSessionDead(serr) {
@@ -606,10 +662,9 @@ func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
 		// 今天还没轮到它），不是「未开通」。只在 ever=false 时查一次注册时间，老号
 		// 不需要多打这一枪。
 		//
-		// 注意：**不要**因为「最近 N 天没发」就跳过领取。客户端的实证（2026-11-19）：
-		// 一个 11-13 起就没再收到 daily_grant 的号，用户在桌面客户端打开后当场补发了
-		// 11-13 到今天的一整串 300 分——领取动作就是下面这次 grant。判定「停发」只能
-		// 放在**领取之后**（拿到结果再说），提前跳过等于把本来能补发的号直接放弃。
+		// 注意：**不要**因为「最近 N 天没发」就跳过领取。上游支持补发，而真正的触发
+		// 动作是 web 会话 setting_info（见上面的 EnsureWebSession）；判定「停发」只能
+		// 放在触发/领取之后，提前跳过等于把本来能补发的号直接放弃。
 		if !cst.EverGranted {
 			if created, ok := s.cfg.Upstream.UserCreatedAt(a); ok && sameDayShanghai(created, time.Now()) {
 				res.Status = "pending"
@@ -707,9 +762,14 @@ func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
 			}
 		}
 	}
+	// 本次由 setting_info 触发的每日积分：按真实入账额报 ok（不是「already」——
+	// 对用户来说这就是「签到成功 +300」）。
+	if checkinErr == nil && triggeredPoints > 0 {
+		res.Status, res.Credits, res.Reason = "ok", triggeredPoints, ""
+	}
 	// 一次性新手礼包（桌面端/移动端各 3000 分）在这里无条件补一次：
-	// 每日分是上游 00:00 自动发的，上面几乎总走「already」短路，claim 分支
-	// 根本不执行——礼包不能跟着签到结果一起被跳过（见 claimNewcomerGrants）。
+	// 每日分是 setting_info 触发入账的（不是桌面端 grant），claim 分支可能没走；
+	// 礼包不能跟着签到结果一起被跳过（见 claimNewcomerGrants）。
 	grants := s.claimNewcomerGrants(a, false, desktopTried)
 	if desktopGrant != nil {
 		grants = append([]NewcomerGrant{*desktopGrant}, grants...)
@@ -734,8 +794,25 @@ func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
 		// 余额桶沿用上一份拆分快照：本次 CheckinStatus 只拿到总额（setting_info 口径），
 		// 不能把 daily/reward 等桶写成 0，否则「每日优先」会立刻失效。
 		s.cfg.Pool.SetBalance(uid, pool.Balance{
-			Unit: "credit", Remain: finalCredits, Total: finalCredits,
-			Daily: prev.Daily, Monthly: prev.Monthly, Reward: prev.Reward, Topup: prev.Topup,
+			// 这里只有「可用」总额，没有额度上限；Total 留 0，
+			// 否则前端又会画出「47528/47528」这种假分母。
+			Unit: "credit", Remain: finalCredits, Total: 0,
+			// 本次签到没有重新观测「今日发放额」：Known 置 false，交给池子按
+			// daily_today_date 决定保留（同一天）还是清空（跨过午夜），
+			// 避免把昨天的数当今天盖上日期。
+			Daily: prev.Daily, DailyTodayKnown: false,
+			Monthly: prev.Monthly, Reward: prev.Reward, Topup: prev.Topup,
+			// 本次只刷新了总额：可扣费口径与冻结/归属标记沿用上一份，
+			// 不把「未知」写成 0（否则会把冻结的充值积分重新当成可用）。
+			// 可扣费额度沿用上一份，但不能直接写成 finalCredits：prev 可能是
+			// available=10000 / chargeable=3000（7000 锁定），签到只刷新了 available，
+			// 直接把 10000 当可扣费会把锁定额也放出来。取两者较小值。
+			Chargeable:      chargeableAfterCheckin(prev.Chargeable, finalCredits),
+			ChargeableKnown: prev.ChargeableKnown,
+			BucketsExact:    prev.BucketsExact,
+			TopupFrozen:     prev.TopupFrozen, EnterpriseReserved: prev.EnterpriseReserved,
+			EnterpriseTopup: prev.EnterpriseTopup,
+			OwnerType:       prev.OwnerType, OwnerID: prev.OwnerID, OwnerMismatch: prev.OwnerMismatch,
 		}, prev.Expire)
 		if checkinErr == nil {
 			// 「签到解冻」只在成功路径上做：失败路径也调它，等于一次失败签到
@@ -1005,4 +1082,17 @@ func (s *Scheduler) RunRefreshNow() {
 			log.Printf("refresh %s save: %v", st.UID, err)
 		}
 	}
+}
+
+// chargeableAfterCheckin 签到路径没有重新查可扣费额度，只能沿用上一份；
+// 同时用本次刷新到的 available 做上限，避免把锁定积分放出来。
+func chargeableAfterCheckin(prevChargeable, available int64) int64 {
+	c := prevChargeable
+	if c > available {
+		c = available
+	}
+	if c < 0 {
+		c = 0
+	}
+	return c
 }
