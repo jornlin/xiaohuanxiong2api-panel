@@ -59,7 +59,7 @@ func applyUpstream(up *upstream.Client, c *Config) {
 		time.Duration(c.Upstream.HeaderTimeoutSeconds)*time.Second,
 		time.Duration(c.Upstream.IdleTimeoutSeconds)*time.Second,
 	)
-	up.SetIdentity(c.Upstream.UserAgent, c.Upstream.ClientVersion)
+	up.SetIdentity(c.Upstream.UserAgent, c.Upstream.ClientVersion, c.Upstream.ClientPlatform)
 	// 网关基址：显式配置优先，留空回落内置常量。这里**必须显式写回**（不能只在非空时
 	// 赋值）：否则面板里清空该项后旧值会留在结构体里，用户以为清掉了其实没有。
 	// 写侧走 SetAgentHosts：请求路径在并发读这两个字段（applyUpstream 是热路径）。

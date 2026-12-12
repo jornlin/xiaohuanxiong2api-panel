@@ -61,23 +61,6 @@ func randHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// newMachineID 生成账号的设备指纹（UUID4，与官方客户端同形）。
-func newMachineID() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return ""
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return strings.Join([]string{
-		hex.EncodeToString(b[0:4]),
-		hex.EncodeToString(b[4:6]),
-		hex.EncodeToString(b[6:8]),
-		hex.EncodeToString(b[8:10]),
-		hex.EncodeToString(b[10:16]),
-	}, "-")
-}
-
 // authCallback 接官方授权页的回调（无需 API key：这是浏览器跳转，不是面板前端调用）。
 //
 // 只做三件事：核对 state 属于哪个未完成的登录会话、把 code 交给它、后台主动换票
@@ -233,7 +216,7 @@ func (p *Panel) loginCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 没有对应会话：自己换票（PrepareAccount 与「导入凭证」同一条管线）。
-	creds, err := p.cfg.Upstream.PrepareAccount(r.Context(), map[string]any{"code": code}, newMachineID())
+	creds, err := p.cfg.Upstream.PrepareAccount(r.Context(), map[string]any{"code": code}, newDeviceID())
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
@@ -290,7 +273,7 @@ func (p *Panel) markLoginDone(state, uid, nickname string) {
 // 微信扫完服务端把结果挂到我们自造的 code 上，面板轮询取票。所以面板放在服务器/
 // 局域网、甚至用户用手机扫码都能完成，不再受「官方页只认 127.0.0.1」的限制。
 func (p *Panel) loginQrStart(w http.ResponseWriter, r *http.Request) {
-	machine := newMachineID()
+	machine := newDeviceID()
 	qr, err := upstream.NewQrLogin(p.cfg.Upstream, machine)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -346,7 +329,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	// 等官方出国际站/国际客户端，把这里改回「按 req.Realm 分流」即可。
 	_ = req.Realm
 	realm := upstream.RegionCN
-	machine := newMachineID()
+	machine := newDeviceID()
 	// 环回回调：浏览器登录完由官方授权页把 code 打到面板自己的 /auth/callback，
 	// 全程不需要官方客户端、也不需要人工粘贴 code。
 	login, err := upstream.NewDeviceLogin(p.cfg.Upstream, realm, machine, p.cfg.CallbackBase)
@@ -764,7 +747,7 @@ func (p *Panel) loginSms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 设备指纹：与其它登录路径同形（UUID4），落盘前补上。
-	if err := creds.CompleteIdentity(newMachineID()); err != nil {
+	if err := creds.CompleteIdentity(newDeviceID()); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -827,7 +810,7 @@ func (p *Panel) loginRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "上游没有返回用户标识，无法保存账号")
 		return
 	}
-	if err := creds.CompleteIdentity(newMachineID()); err != nil {
+	if err := creds.CompleteIdentity(newDeviceID()); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

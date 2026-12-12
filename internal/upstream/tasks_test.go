@@ -242,8 +242,19 @@ func TestClaimDesktopGrantReportsGranted(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		// 回滚到 v1.1.0 稳定值：platform 写死 windows-x64、带 channel，
+		// name/version 为旧值。语言头保留（官网全局带，无害）。
 		if got := r.Header.Get("x-client-platform"); got != "desktop-windows-x64" {
-			t.Errorf("桌面端礼包的 x-client-platform = %q", got)
+			t.Errorf("x-client-platform = %q，期望 desktop-windows-x64", got)
+		}
+		if got := r.Header.Get("x-client-name"); got != "@raccoon/office-desktop" {
+			t.Errorf("x-client-name = %q，期望 @raccoon/office-desktop", got)
+		}
+		if got := r.Header.Get("x-client-version"); got != "v1.1.0" {
+			t.Errorf("x-client-version = %q，期望 v1.1.0", got)
+		}
+		if got := r.Header.Get("x-client-channel"); got != "official" {
+			t.Errorf("x-client-channel = %q，期望 official", got)
 		}
 		_, _ = io.WriteString(w, `{"code":0,"data":{"granted":true,"popup":{"source":"desktop_login","points":3000}}}`)
 	}))

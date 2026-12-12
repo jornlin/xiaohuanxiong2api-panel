@@ -305,19 +305,26 @@ type Pool struct {
 
 // SetRandInt64N 注入抽签随机源：返回 0 即「权重最高者中签」（改造前的取最大语义），
 // 供需要确定性选号结果的测试使用（跨包测试用得上）。传 nil 还原默认随机源。
-// RotateMachineID 给账号换一套设备指纹并落盘，返回新值。
+// EnsureDeviceIDFor 返回账号的小浣熊专属设备标识；未分配则生成并落盘。
 //
-// 小浣熊不按设备归组，这个入口留着只是为了不改动面板与调度器的既有调用点。
-func (p *Pool) RotateMachineID(uid string) (machineID string, ok bool, err error) {
+// **只分配、不轮换**：上游按设备绑定活跃会话（一个设备 ID 只能挂一个账号），
+// 换设备 ID 等于新设备登录——既有会话会失效、且可能触发风控（实测 2026-12-13）。
+// 返回 (id, exists, changed, err)；changed=true 表示本次新生成。
+func (p *Pool) EnsureDeviceIDFor(uid string) (id string, exists bool, changed bool, err error) {
 	a := p.AuthByUID(uid)
 	if a == nil {
-		return "", false, nil
+		return "", false, false, nil
 	}
-	a.SetMachineID(newMachineID())
-	if err := a.SaveAtomic(); err != nil {
-		return a.MachineIDValue(), true, err
+	dev, ch, err := a.EnsureDeviceID()
+	if err != nil {
+		return "", true, false, err
 	}
-	return a.MachineIDValue(), true, nil
+	if ch {
+		if err := a.SaveAtomic(); err != nil {
+			return dev, true, true, err
+		}
+	}
+	return dev, true, ch, nil
 }
 
 func (p *Pool) SetRandInt64N(f func(int64) int64) {

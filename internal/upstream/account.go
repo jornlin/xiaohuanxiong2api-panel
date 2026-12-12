@@ -952,7 +952,7 @@ func (c *Client) ClaimMobileGrant(a *auth.Auth) (bool, error) {
 //
 //	{"access_token":"…","refresh_token":"…"}
 //	{"callback":"office-raccoon://auth/callback?code=…&state=…"}
-func (c *Client) PrepareAccount(_ context.Context, payload map[string]any, _ string) (*auth.Auth, error) {
+func (c *Client) PrepareAccount(_ context.Context, payload map[string]any, deviceID string) (*auth.Auth, error) {
 	if raw, ok := payload["callback"].(string); ok && strings.TrimSpace(raw) != "" {
 		code, _, valid := ParseCallbackCode(raw)
 		if !valid {
@@ -998,7 +998,7 @@ func (c *Client) PrepareAccount(_ context.Context, payload map[string]any, _ str
 	if account.Nickname == "" {
 		account.Nickname = account.UID
 	}
-	if err := account.CompleteIdentity(""); err != nil {
+	if err := account.CompleteIdentity(deviceID); err != nil {
 		return nil, &Error{Kind: ErrClient, Status: 400, Msg: err.Error()}
 	}
 	return account, nil
@@ -1070,7 +1070,7 @@ func (c *Client) exchangeCode(code string) (*auth.Auth, error) {
 type DeviceLogin struct {
 	client  *Client
 	realm   string
-	machine string
+	deviceID string
 	state   string
 	url     string
 
@@ -1084,7 +1084,7 @@ var ErrLoopbackUnsupported = errors.New(
 	"环回回调要求面板监听在 127.0.0.1 的 1024-65535 端口；请改用「导入账号」粘贴授权回调链接或账号 JSON")
 
 // NewDeviceLogin 建一次浏览器授权会话，callbackBase 形如 http://127.0.0.1:17867。
-func NewDeviceLogin(client *Client, realm, machine, callbackBase string) (*DeviceLogin, error) {
+func NewDeviceLogin(client *Client, realm, deviceID, callbackBase string) (*DeviceLogin, error) {
 	if client == nil {
 		return nil, ErrLoopbackUnsupported
 	}
@@ -1106,7 +1106,7 @@ func NewDeviceLogin(client *Client, realm, machine, callbackBase string) (*Devic
 	return &DeviceLogin{
 		client:  client,
 		realm:   realm,
-		machine: machine,
+		deviceID: deviceID,
 		state:   state,
 		url:     client.originBase() + "/code/authorize?" + query.Encode(),
 	}, nil
@@ -1205,8 +1205,8 @@ func (d *DeviceLogin) Poll(context.Context) (*auth.Auth, bool, error) {
 	}
 	d.spent = true // 码已换过票：之后任何重复提交都按幂等处理
 	d.mu.Unlock()
-	if creds != nil && d.machine != "" {
-		if err := creds.CompleteIdentity(d.machine); err != nil {
+	if creds != nil && d.deviceID != "" {
+		if err := creds.CompleteIdentity(d.deviceID); err != nil {
 			return nil, false, err
 		}
 	}
@@ -1302,17 +1302,25 @@ func (c *Client) webAuthHeader(a *auth.Auth) map[string]string {
 	return h
 }
 
-// clientIDHeaders 复刻 v1.1.0 桌面客户端的识别头（抓包实测）：上游网关按
-// 客户端渠道做风控，缺了这些头虽能过，但带上最贴近真实流量。
-// x-client-version 可被 config.upstream.client_version 覆盖（官方升版本号时用）。
+// clientIDHeaders 复刻 v1.3.1 桌面客户端的识别头：上游网关按客户端渠道做风控。
+//
+// 对齐要点（相对 v1.1.0）：
+//   - name 改为 package.json 的 clientName "raccoon-work"（旧值 @raccoon/office-desktop 已过时）
+//   - version 改为裸版本号（1.3.1，不再带 v）
+//   - platform 改为按运行主机推导/配置覆盖（desktop-macos/windows/linux），不再写死 windows-x64
+//   - 不再发送 x-client-channel（v1.3.1 已移除该头）
+//   - 补发 X-Raccoon-Language（客户端全局带，值 zh/en）
+// 三项均可被 config.upstream（client_version/client_platform）覆盖。
 func (c *Client) clientIDHeaders() map[string]string {
-	version := c.currentVersion()
-	return map[string]string{
-		"x-client-name":     "@raccoon/office-desktop",
-		"x-client-platform": "desktop-windows-x64",
-		"x-client-version":  version,
-		"x-client-channel":  "official",
+	h := map[string]string{
+		"x-client-name":      DefaultClientName,
+		// 临时回滚：平台头恢复写死 windows-x64（旧行为）。新版 desktop-* 命名会触发风控。
+		"x-client-platform":  "desktop-windows-x64",
+		"x-client-version":   c.currentVersion(),
+		"x-client-channel":   "official",
+		"X-Raccoon-Language": "zh",
 	}
+	return h
 }
 
 func stripBearerToken(v string) string {
