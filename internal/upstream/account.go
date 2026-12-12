@@ -601,6 +601,82 @@ type BillRow struct {
 	ExpireAt string `json:"expire_at,omitempty"`
 }
 
+// PointsBreakdown 是「每日积分 / 永久积分 / 是否已领」的细分快照。
+//
+// 数据来源（均为实测可用接口）：
+//   - setting_info：available_points（总额）+ daily_point_claim.status（今日是否已领）
+//   - points/v2/bills（type=income）：每笔发放带 biz_type 与 expire_at。
+//     每日批次 daily_grant 有 expire_at（领取后 7 天有效）；永久积分（reward_grant 等）
+//     无 expire_at。据此可精确算出「当前有效的每日积分余额」与「永久积分余额」，
+//     不再依赖已被限流（403）的 v1 /balance 分类桶。
+type PointsBreakdown struct {
+	Available    int64 `json:"available"`    // 账面可用总额（setting_info.available_points）
+	ClaimedToday bool  `json:"claimed_today"` // 今日每日积分已领
+	Claimable    bool  `json:"claimable"`    // 今日仍可领（claimable）
+	DailyPoints  int64 `json:"daily_points"`  // 未过期的每日积分余额
+	Permanent    int64 `json:"permanent_points"` // 不会过期的积分余额
+	DailyExpireAt int64 `json:"daily_expire_at,omitempty"` // 最早到期的每日积分时刻（Unix 毫秒）
+	DailyKnown   bool  `json:"daily_known"`   // DailyPoints 是否来自真实流水
+	ClaimKnown   bool  `json:"claim_known"`   // ClaimedToday/Claimable 是否可信（setting_info 成功）
+	Err          error `json:"-"`
+}
+
+// UserPointsBreakdown 查询账号的积分细分：总额、今日领取状态、每日/永久余额。
+//
+// 即使 bills 查询失败也会返回 available_points + claim 状态（这两个来自稳定的
+// setting_info），并把错误放进 Err 供调用方判断 DailyPoints 是否可信。
+func (c *Client) UserPointsBreakdown(a *auth.Auth) PointsBreakdown {
+	out := PointsBreakdown{}
+	if data, err := c.OfficeSettingInfo(a); err == nil {
+		out.Available = nonNeg(mustInt(data["available_points"]))
+		claim := DailyPointClaimOf(data)
+		out.ClaimedToday = claim.Status == "claimed"
+		out.Claimable = claim.Claimable()
+		out.ClaimKnown = true
+	} else {
+		out.Err = err
+	}
+
+	bills, berr := c.IncomeBills(a, 2)
+	if berr != nil {
+		if out.Err == nil {
+			out.Err = berr
+		}
+		return out
+	}
+	now := time.Now()
+	today := now.In(shanghaiTZ).Format("2006-01-02")
+	for _, b := range bills {
+		// 今日是否已领：bills 里今天的 daily_grant 存在即已领。
+		// 这条判定不依赖 setting_info（它对 Bearer 令牌常 403），bills 只要可用就准。
+		if b.BizType == "daily_grant" {
+			if at, ok := parseBillTime(b.CreatedAt); ok &&
+				at.In(shanghaiTZ).Format("2006-01-02") == today {
+				out.ClaimedToday = true
+				out.ClaimKnown = true
+			}
+		}
+		pts := nonNeg(b.Points)
+		if pts == 0 {
+			continue
+		}
+		if b.ExpireAt != "" {
+			// 带到期的发放（每日批次）：只累计未过期的部分。
+			if t, ok := parseBillTime(b.ExpireAt); ok && t.After(now) {
+				out.DailyPoints += pts
+				if out.DailyExpireAt == 0 || t.UnixMilli() < out.DailyExpireAt {
+					out.DailyExpireAt = t.UnixMilli()
+				}
+			}
+			continue
+		}
+		// 无到期的发放（奖励/充值等）：永久积分。
+		out.Permanent += pts
+	}
+	out.DailyKnown = true
+	return out
+}
+
 // CheckinState 是一次签到状态查询的结果。
 type CheckinState struct {
 	CheckedIn    bool      // 今天（东八区）是否已有 daily_grant 入账
@@ -617,6 +693,16 @@ type CheckinState struct {
 	// GrantErr 非 nil 表示流水查询失败（接口/权限问题）：此时 CheckedIn 不可信，
 	// 调用方不能据此判「签到失败」，更不能记签到冷却。
 	GrantErr error
+
+	// 以下来自 PointsBreakdown（bills 流水 + setting_info），用于面板展示
+	// 每日积分 / 永久积分 / 领取状态。DailyKnown=false 时 DailyPoints/Permanent 不可信。
+	ClaimedToday    bool  `json:"claimed_today,omitempty"`
+	Claimable       bool  `json:"claimable,omitempty"`
+	DailyPoints     int64 `json:"daily_points,omitempty"`   // 未过期的每日积分余额
+	PermanentPoints int64 `json:"permanent_points,omitempty"` // 不会过期的积分余额
+	DailyExpireAt   int64 `json:"daily_expire_at,omitempty"` // 最早到期时刻（Unix 毫秒）
+	PointsKnown     bool  `json:"points_known,omitempty"`
+	ClaimKnown      bool  `json:"claim_known,omitempty"`
 }
 
 // CheckinStatus 查「今日每日发放是否已到账」：口径是 v2 流水里今天有没有 daily_grant。
@@ -642,6 +728,31 @@ func (c *Client) CheckinStatus(a *auth.Auth) (CheckinState, error) {
 	st.TodayPoints, st.TodayGrantAt = todayPoints, todayAt
 	if today {
 		a.MarkCheckedIn()
+	}
+
+	// 顺带查积分细分（bills 流水算每日/永久余额，setting_info 给领取状态）。
+	// 失败不阻断签到：账单查询失败时这些字段保持零值、PointsKnown=false，
+	// 面板显示「—」，与旧行为一致。
+	pb := c.UserPointsBreakdown(a)
+	st.ClaimedToday = pb.ClaimedToday
+	st.Claimable = pb.Claimable
+	st.DailyPoints = pb.DailyPoints
+	st.PermanentPoints = pb.Permanent
+	st.DailyExpireAt = pb.DailyExpireAt
+	st.PointsKnown = pb.DailyKnown
+	st.ClaimKnown = pb.ClaimKnown
+
+	// 顺带更新账号对象上的细分快照（调用方在确认后 SaveAtomic 落盘）。
+	if a != nil && pb.DailyKnown {
+		a.DailyPoints = pb.DailyPoints
+		a.PermanentPoints = pb.Permanent
+		a.DailyExpireAt = pb.DailyExpireAt
+		if pb.ClaimKnown {
+			a.ClaimedToday = pb.ClaimedToday
+			a.Claimable = pb.Claimable
+		}
+		a.ClaimKnown = pb.ClaimKnown
+		a.PointsAt = time.Now().Format(time.RFC3339)
 	}
 	return st, nil
 }

@@ -529,6 +529,17 @@ type CheckinResult struct {
 	Grants []NewcomerGrant `json:"grants,omitempty"`
 }
 
+// saveCheckinPoints 把签到复核拿到的积分细分（每日/永久/领取状态）落盘。
+// 只在明细已获取时写：签到本身不依赖它，写盘失败只记日志。
+func (s *Scheduler) saveCheckinPoints(a *auth.Auth, uid string) {
+	if a == nil || a.PointsAt == "" {
+		return
+	}
+	if serr := a.SaveAtomic(); serr != nil {
+		log.Printf("checkin points %s: 积分明细落盘失败: %v", uid, serr)
+	}
+}
+
 // CheckinUID 签到并按剩余积分解冻单个账号。禁用返回 ErrDisabled。
 // 返回的 CheckinResult 说明这次到底发生了什么（含本次拿到的积分），错误路径同样带结果。
 func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
@@ -801,11 +812,13 @@ func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
 			// 顺手把 12h 计划冷却冲掉。
 			s.cfg.Pool.ReenableIfCredits(uid, finalCredits)
 			s.cfg.Pool.ClearCheckinCooldown(uid)
+			s.saveCheckinPoints(a, uid)
 			return res, nil
 		}
 	} else if checkinErr == nil {
 		// 两个余额接口都受限：跳过快照，签到结果照常返回，不刷 403 噪音。
 		s.cfg.Pool.ClearCheckinCooldown(uid)
+		s.saveCheckinPoints(a, uid)
 		return res, nil
 	}
 	// 签到失败：记一次签到域冷却，避免下一轮对拥塞的上游反复重试
