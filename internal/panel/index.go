@@ -33,8 +33,14 @@ var indexHTML = func() []byte {
 }()
 
 // 与参考面板同级：脚本只允许同源，样式允许内联（色条宽度），禁止被嵌套。
-const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-	"connect-src 'self'; img-src 'self' data:; form-action 'none'; " +
+// 每日积分领取需加载阿里云验证 SDK，它由多个 CDN 域分发子资源：
+// o./g./x.alicdn.com（脚本与样式）、*.aliyuncs.com（验证/上传）、框架弹窗。
+// 按阿里云域整体放行是最小必要，其余仍锁死同源。
+const csp = "default-src 'none'; script-src 'self' https://*.alicdn.com; style-src 'self' 'unsafe-inline' https://*.alicdn.com; " +
+	"connect-src 'self' data: https://*.aliyuncs.com https://*.alicdn.com; " +
+	"img-src 'self' data: https://*.alicdn.com https://*.aliyuncs.com; " +
+	"font-src 'self' data: https://*.alicdn.com; " +
+	"frame-src https://*.aliyuncs.com https://*.alicdn.com; form-action 'none'; " +
 	"frame-ancestors 'none'; base-uri 'none'"
 
 func setSecurityHeaders(w http.ResponseWriter) {
