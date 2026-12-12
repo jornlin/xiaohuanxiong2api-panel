@@ -10,6 +10,7 @@
 package auth
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -71,6 +72,13 @@ type Data struct {
 	// 的「换指纹」路径有个稳定落点，恒空。
 	MachineID string `json:"machine_id,omitempty"`
 
+	// DeviceID 是该账号在小浣熊客户端里的**专属设备标识**（desktop-device-identity.json
+	// 的 clientDeviceId）。上游按「设备」绑定活跃会话：同一设备 ID 同时只能有一个账号
+	// 在线，用同一设备切号会把前一个账号顶下线（实测 2026-12-13 确认）。
+	// 所以每个账号必须独占一个 UUID，**生成后永久固定、绝不复用**。
+	// 空 = 尚未分配（首次使用时生成并回写）。
+	DeviceID string `json:"device_id,omitempty"`
+
 	// 额度与签到是最近一次查询的快照（面板展示用），随账号文件一起持久化。
 	Credit    int64  `json:"credit"`
 	CreditAt  string `json:"credit_at,omitempty"`
@@ -124,6 +132,60 @@ func (a *Auth) MachineIDValue() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.MachineID
+}
+
+// SetDeviceID 写入设备标识（生成后应永久固定，调用方负责 SaveAtomic）。
+func (a *Auth) SetDeviceID(id string) {
+	a.mu.Lock()
+	a.DeviceID = id
+	a.mu.Unlock()
+}
+
+// SetDeviceIDAndSave 写入设备标识并立即落盘。
+func (a *Auth) SetDeviceIDAndSave(id string) error {
+	a.SetDeviceID(id)
+	return a.SaveAtomic()
+}
+
+// DeviceIDValue 读该账号的小浣熊专属设备标识（空 = 未分配）。
+func (a *Auth) DeviceIDValue() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.DeviceID
+}
+
+// EnsureDeviceID 返回该账号的设备标识；没有就生成一个 UUID4 并落盘。
+//
+// 必须保证「一账号一设备、生成后永不更换」：上游按设备绑定活跃会话，
+// 两个账号共用同一设备 ID 会互相顶号（实测 2026-12-13）。
+// 返回 (id, changed)；changed=true 时调用方必须 SaveAtomic 持久化。
+func (a *Auth) EnsureDeviceID() (string, bool, error) {
+	a.mu.Lock()
+	if a.DeviceID != "" {
+		id := a.DeviceID
+		a.mu.Unlock()
+		return id, false, nil
+	}
+	id, err := NewDeviceID()
+	if err != nil {
+		a.mu.Unlock()
+		return "", false, err
+	}
+	a.DeviceID = id
+	a.mu.Unlock()
+	return id, true, nil
+}
+
+// NewDeviceID 生成 UUID4（与官方客户端 desktop-device-identity.json 的
+// clientDeviceId 同形）。
+func NewDeviceID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
 // Realm 返回地区标识；小浣熊只有国内站，恒 "cn"。
