@@ -403,6 +403,7 @@ func (a *Auth) snapshotLocked() Data {
 		NationCode:     a.NationCode,
 		InvitedBy:      a.InvitedBy,
 		MachineID:      a.MachineID,
+		DeviceID:       a.DeviceID,
 		Credit:         a.Credit,
 		CreditAt:       a.CreditAt,
 		CheckedIn:      a.CheckedIn,
