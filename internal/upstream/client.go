@@ -62,9 +62,9 @@ const (
 	RegionCN     = "cn"
 
 	// DefaultConfigName 是上游默认对话模型（目录里拿不到时用它兜底）。
-	// v1.1.0 抓包确认：model_catalog 的 default_model = raccoon-8c4485
-	// （raccoon-chat-ml-5-5 不在目录里，但上游实测仍接受，保留作别名目标）。
-	DefaultConfigName     = "raccoon-8c4485"
+	// v1.3.1 目录实测 default_model = raccoon-090dd3；旧的 raccoon-8c4485、
+	// raccoon-chat-ml-5-5 均已不在目录里（2026-12-12 实测，再用会被拒 unknown_model）。
+	DefaultConfigName     = "raccoon-090dd3"
 	DefaultConfigNameIntl = DefaultConfigName
 
 	// DefaultClientVersion 是出站 x-client-version 头的内置值。
