@@ -133,17 +133,22 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/balance", p.withAuth(p.balanceAll))
 	p.mux.HandleFunc("POST /panel/api/keepalive", p.withAuth(p.keepaliveAll))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.withAuth(p.accountCheckin))
+	// 每日积分手动领取（2026-12-09 起）：查资格 / 准备 claim_token / 提交阿里云验证结果。
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/daily-claim", p.withAuth(p.dailyClaimStatus))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/daily-claim/prepare", p.withAuth(p.dailyClaimPrepare))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/daily-claim/claim", p.withAuth(p.dailyClaimCommit))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.withAuth(p.accountBalance))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/disable", p.withAuth(p.accountDisable))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/enable", p.withAuth(p.accountEnable))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/clear-cooldown", p.withAuth(p.accountClear))
 	// 换 ug 族设备指纹（手动解 9074 风控标记）。
-	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/rotate-device", p.withAuth(p.accountRotateDevice))
-	p.mux.HandleFunc("POST /panel/api/accounts/rotate-device-all", p.withAuth(p.rotateDeviceAll))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.withAuth(p.accountRemove))
 	// 运维单号动作与批量导入（见 ops.go）。导入端点收「回调链接」或「凭证 JSON」裸文本。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/refresh", p.withAuth(p.accountRefreshToken))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/json", p.withAuth(p.accountCredential))
+	// 账号专属设备标识（一账号一设备，生成后固定；上游按设备绑定活跃会话）。
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/device", p.withAuth(p.accountDeviceSet))
 	p.mux.HandleFunc("POST /panel/api/accounts/import", p.withAuth(p.accountImport))
 	p.mux.HandleFunc("GET /panel/api/checkin_status", p.withAuth(p.checkinStatus))
 	// 一次性新手礼包（桌面端/移动端各 3000）与任务状态：前者是领取动作，后者只读。
@@ -261,8 +266,9 @@ type accountRow struct {
 	ErrTotal     int64     `json:"err_total,omitempty"`
 	LastSuccess  time.Time `json:"last_success,omitempty"`
 	// ug 族设备指纹（签到/积分用的那套，按 uid + 种子派生）：面板展示 + 「换指纹」用。
-	// 9074 是设备维度风控，换一个设备号就能脱开旧标记（star620/TraeTools 的做法）。
-	MachineID string `json:"machine_id,omitempty"`
+	// DeviceID 是该账号专属的小浣熊设备标识（一账号一设备，生成后固定）。
+	// 上游按设备绑定活跃会话，两个号共用同一设备 ID 会互相顶下线（实测 2026-12-13）。
+	DeviceID string `json:"device_id,omitempty"`
 	// TokenExpiresAt access token 到期时刻（Unix 秒）。与 Status.Expire（积分包到期）不是
 	// 一回事：那个是「积分什么时候作废」，这个是「这张票还能用多久」。
 	TokenExpiresAt int64 `json:"token_expires_at,omitempty"`
@@ -291,7 +297,7 @@ func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 	for i, st := range list {
 		rows[i] = accountRow{Status: st}
 		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil {
-			rows[i].MachineID = a.MachineIDValue()
+			rows[i].DeviceID = a.DeviceIDValue()
 			// 字段口径是 Unix 秒，但凭证文件里的 exp 历史上存过毫秒；按量级归一，
 			// 否则前端会算出「2000 万天后到期」这种明显错的行。
 			if v := a.ExpiresAtValue(); v > 1e12 {
@@ -931,55 +937,6 @@ func (p *Panel) refreshBalance(uid string) error {
 	}, u.Expire)
 	p.cfg.Pool.SetExpireCredits(uid, u.ExpirePoints)
 	return nil
-}
-
-// rotateDevice 给账号换一套设备指纹并落盘。
-//
-// 用途：小浣熊不按设备归组，这个按钮留着不影响什么。**只在用户点按钮时发生**：
-// 自动换指纹会打断账号的稳定身份，这里是显式的人工动作。
-func (p *Panel) rotateDevice(uid string) error {
-	machineID, ok, err := p.cfg.Pool.RotateMachineID(uid)
-	if !ok {
-		return scheduler.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	log.Printf("panel: rotate device uid=%s machineId=%s", uid, machineID)
-	return nil
-}
-
-func (p *Panel) accountRotateDevice(w http.ResponseWriter, r *http.Request) {
-	uid, ok := p.uidFrom(w, r)
-	if !ok {
-		return
-	}
-	if err := p.rotateDevice(uid); err != nil {
-		code := http.StatusBadGateway
-		if errors.Is(err, scheduler.ErrNotFound) {
-			code = http.StatusNotFound
-		}
-		writeErr(w, code, publicErr(err))
-		return
-	}
-	st, _ := p.cfg.Pool.Status(uid)
-	dev := ""
-	if a := p.cfg.Pool.AuthByUID(uid); a != nil {
-		dev = a.MachineIDValue()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": st, "machine_id": dev})
-}
-
-// rotateDeviceAll 一键给全部账号换指纹（风控按设备维度批量标记时用）。
-func (p *Panel) rotateDeviceAll(w http.ResponseWriter, r *http.Request) {
-	failed := 0
-	for _, st := range p.cfg.Pool.List() {
-		if err := p.rotateDevice(st.UID); err != nil {
-			failed++
-			log.Printf("panel: rotate device uid=%s failed: %v", st.UID, err)
-		}
-	}
-	p.writeOverview(w, map[string]any{"rotated_failed": failed})
 }
 
 func (p *Panel) uidFrom(w http.ResponseWriter, r *http.Request) (string, bool) {

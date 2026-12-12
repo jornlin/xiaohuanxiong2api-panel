@@ -10,6 +10,7 @@
 package auth
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -67,9 +68,12 @@ type Data struct {
 	// InvitedBy 注册时绑定的邀请码（user_info 的 registration_attribution.invite_code）。
 	// 只有注册那一刻有效，之后没有补绑接口；空 = 该号注册时未绑定邀请。
 	InvitedBy string `json:"invited_by,omitempty"`
-	// MachineID 是小浣熊没有的东西（设备指纹是 Qoder 的），保留字段只为让基线池代码
-	// 的「换指纹」路径有个稳定落点，恒空。
-	MachineID string `json:"machine_id,omitempty"`
+	// DeviceID 是该账号在小浣熊客户端里的**专属设备标识**（desktop-device-identity.json
+	// 的 clientDeviceId）。上游按「设备」绑定活跃会话：同一设备 ID 同时只能有一个账号
+	// 在线，用同一设备切号会把前一个账号顶下线（实测 2026-12-13 确认）。
+	// 所以每个账号必须独占一个 UUID，**生成后永久固定、绝不复用**。
+	// 空 = 尚未分配（首次使用时生成并回写）。
+	DeviceID string `json:"device_id,omitempty"`
 
 	// 额度与签到是最近一次查询的快照（面板展示用），随账号文件一起持久化。
 	Credit    int64  `json:"credit"`
@@ -112,18 +116,58 @@ func (a *Auth) ExpiresAtValue() int64 {
 	return a.ExpiresAt
 }
 
-// SetMachineID 写入设备指纹（小浣熊不用，保留基线接口）。
-func (a *Auth) SetMachineID(id string) {
+// SetDeviceID 写入设备标识（生成后应永久固定，调用方负责 SaveAtomic）。
+func (a *Auth) SetDeviceID(id string) {
 	a.mu.Lock()
-	a.MachineID = id
+	a.DeviceID = id
 	a.mu.Unlock()
 }
 
-// MachineIDValue 读设备指纹。
-func (a *Auth) MachineIDValue() string {
+// SetDeviceIDAndSave 写入设备标识并立即落盘。
+func (a *Auth) SetDeviceIDAndSave(id string) error {
+	a.SetDeviceID(id)
+	return a.SaveAtomic()
+}
+
+// DeviceIDValue 读该账号的小浣熊专属设备标识（空 = 未分配）。
+func (a *Auth) DeviceIDValue() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.MachineID
+	return a.DeviceID
+}
+
+// EnsureDeviceID 返回该账号的设备标识；没有就生成一个 UUID4 并落盘。
+//
+// 必须保证「一账号一设备、生成后永不更换」：上游按设备绑定活跃会话，
+// 两个账号共用同一设备 ID 会互相顶号（实测 2026-12-13）。
+// 返回 (id, changed)；changed=true 时调用方必须 SaveAtomic 持久化。
+func (a *Auth) EnsureDeviceID() (string, bool, error) {
+	a.mu.Lock()
+	if a.DeviceID != "" {
+		id := a.DeviceID
+		a.mu.Unlock()
+		return id, false, nil
+	}
+	id, err := NewDeviceID()
+	if err != nil {
+		a.mu.Unlock()
+		return "", false, err
+	}
+	a.DeviceID = id
+	a.mu.Unlock()
+	return id, true, nil
+}
+
+// NewDeviceID 生成 UUID4（与官方客户端 desktop-device-identity.json 的
+// clientDeviceId 同形）。
+func NewDeviceID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
 // Realm 返回地区标识；小浣熊只有国内站，恒 "cn"。
@@ -340,7 +384,7 @@ func (a *Auth) snapshotLocked() Data {
 		Phone:          a.Phone,
 		NationCode:     a.NationCode,
 		InvitedBy:      a.InvitedBy,
-		MachineID:      a.MachineID,
+		DeviceID:       a.DeviceID,
 		Credit:         a.Credit,
 		CreditAt:       a.CreditAt,
 		CheckedIn:      a.CheckedIn,
@@ -378,7 +422,7 @@ func Parse(raw []byte) (*Auth, error) {
 		Phone          string `json:"phone"`
 		NationCode     string `json:"nation_code"`
 		InvitedBy      string `json:"invited_by"`
-		MachineID      string `json:"machine_id"`
+		DeviceID       string `json:"device_id"`
 		Credit         int64  `json:"credit"`
 		CreditAt       string `json:"credit_at"`
 		CheckedIn      string `json:"checked_in"`
@@ -407,7 +451,7 @@ func Parse(raw []byte) (*Auth, error) {
 		Phone:          in.Phone,
 		NationCode:     in.NationCode,
 		InvitedBy:      in.InvitedBy,
-		MachineID:      in.MachineID,
+		DeviceID:       in.DeviceID,
 		Credit:         in.Credit,
 		CreditAt:       in.CreditAt,
 		CheckedIn:      in.CheckedIn,
@@ -460,10 +504,14 @@ func LoadDir(dir string) ([]*Auth, error) {
 	return out, nil
 }
 
-// CompleteIdentity 用 JWT 补齐 uid/昵称（解析时可能缺，续期后就到齐了）。
-func (a *Auth) CompleteIdentity(_ string) error {
+// CompleteIdentity 用 JWT 补齐 uid/昵称（解析时可能缺，续期后就到齐了），
+// 并在设备标识为空时写入分配的设备 ID（deviceID 非空才写；已分配则不覆盖）。
+func (a *Auth) CompleteIdentity(deviceID string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.DeviceID == "" && deviceID != "" {
+		a.DeviceID = deviceID
+	}
 	if a.UID == "" {
 		a.UID = JWTUserID(a.AccessToken)
 	}
