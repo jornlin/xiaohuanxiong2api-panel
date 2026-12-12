@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"runtime"
 	"regexp"
 	"strconv"
 	"strings"
@@ -66,9 +67,18 @@ const (
 	DefaultConfigName     = "raccoon-8c4485"
 	DefaultConfigNameIntl = DefaultConfigName
 
-	// DefaultClientVersion 是出站 x-client-version 头的内置值（v1.1.0 抓包实测）；
-	// 官方升版本后可用 config.upstream.client_version 覆盖，不必重编译。
-	DefaultClientVersion = "v1.1.0"
+	// DefaultClientVersion 是出站 x-client-version 头的内置值。
+	// v1.3.1 桌面客户端实测：version 取自 app.getVersion()，原样发送、**不带 v 前缀**
+	// （v1.1.0 带 v 是旧版行为）。官方再升版本可先用 config.upstream.client_version 覆盖。
+	DefaultClientVersion = "1.3.1"
+
+	// DefaultClientName 对应 package.json 的 clientName（v1.3.1 = "raccoon-work"）。
+	// v1.1.0 时代是 "@raccoon/office-desktop"；上游按渠道风控，值错会偏离真实流量。
+	DefaultClientName = "raccoon-work"
+
+	// DefaultClientChannel 旧版发的 x-client-channel: official 在 v1.3.1 已不再发送，
+	// 默认不发（保留常量只为兼容/排查）。
+	DefaultClientChannel = "official"
 )
 
 // ErrKind 错误分类，pool 据此决定冷却时长。
@@ -278,9 +288,10 @@ type Client struct {
 	points string
 	origin string
 
-	uaMu          sync.RWMutex
-	userAgent     string
-	clientVersion string
+	uaMu           sync.RWMutex
+	userAgent      string
+	clientVersion  string
+	clientPlatform string
 
 	catMu   sync.RWMutex
 	catalog []ModelInfo
@@ -359,19 +370,19 @@ func (c *Client) SetTimeouts(short, header, idle time.Duration) {
 	c.idleTimeout = idle
 }
 
-// SetIdentity 覆盖出站 User-Agent 与客户端版本头（空 = 用内置默认）。
-func (c *Client) SetIdentity(userAgent, clientVersion string) {
+// SetIdentity 覆盖出站 User-Agent、客户端版本头与平台头（空 = 用内置默认）。
+//
+// v1.3.1 起版本头不再补 "v" 前缀：客户端直接发 app.getVersion() 的裸版本号（1.3.1）。
+// 平台头为空时按运行主机推导（desktop-macos/windows/linux），见 currentPlatform。
+func (c *Client) SetIdentity(userAgent, clientVersion, clientPlatform string) {
 	c.uaMu.Lock()
 	c.userAgent = strings.TrimSpace(userAgent)
-	v := strings.TrimSpace(clientVersion)
-	if v != "" && !strings.HasPrefix(v, "v") {
-		v = "v" + v // 配置里写 1.1.0 和写 v1.1.0 都行，头里统一带 v（照客户端实测）
-	}
-	c.clientVersion = v
+	c.clientVersion = strings.TrimSpace(clientVersion)
+	c.clientPlatform = strings.TrimSpace(clientPlatform)
 	c.uaMu.Unlock()
 }
 
-// currentVersion 返回 x-client-version 头取值：配置覆盖优先，否则内置抓包实测值。
+// currentVersion 返回 x-client-version 头取值：配置覆盖优先，否则内置默认（1.3.1）。
 func (c *Client) currentVersion() string {
 	c.uaMu.RLock()
 	defer c.uaMu.RUnlock()
@@ -379,6 +390,32 @@ func (c *Client) currentVersion() string {
 		return c.clientVersion
 	}
 	return DefaultClientVersion
+}
+
+// currentPlatform 返回 x-client-platform 头取值：配置覆盖优先，否则按运行主机推导。
+// 取值与 v1.3.1 客户端 resolveDesktopClientPlatform 一致（desktop-macos/windows/linux）。
+func (c *Client) currentPlatform() string {
+	c.uaMu.RLock()
+	p := c.clientPlatform
+	c.uaMu.RUnlock()
+	if p != "" {
+		return p
+	}
+	return PlatformForGOOS(runtime.GOOS)
+}
+
+// PlatformForGOOS 把 Go 的 GOOS 映射成客户端平台标识（与 resolveDesktopClientPlatform 对齐）。
+func PlatformForGOOS(goos string) string {
+	switch goos {
+	case "darwin":
+		return "desktop-macos"
+	case "windows":
+		return "desktop-windows"
+	case "linux":
+		return "desktop-linux"
+	default:
+		return "desktop-linux"
+	}
 }
 
 // SetAgentHosts 覆盖推理网关与鉴权基址（config.upstream.llm_base / auth_base）。
