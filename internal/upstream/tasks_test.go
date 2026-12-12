@@ -1,7 +1,6 @@
 package upstream
 
 import (
-	"runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -243,22 +242,19 @@ func TestClaimDesktopGrantReportsGranted(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		// v1.3.1 对齐后：platform 按运行主机推导（不再写死 desktop-windows-x64），
-		// 且必须带新 name/version 与语言头、不再带 channel。
-		if got, want := r.Header.Get("x-client-platform"), PlatformForGOOS(runtime.GOOS); got != want {
-			t.Errorf("桌面端礼包的 x-client-platform = %q，期望按主机推导的 %q", got, want)
+		// 回滚到 v1.1.0 稳定值：platform 写死 windows-x64、带 channel，
+		// name/version 为旧值。语言头保留（官网全局带，无害）。
+		if got := r.Header.Get("x-client-platform"); got != "desktop-windows-x64" {
+			t.Errorf("x-client-platform = %q，期望 desktop-windows-x64", got)
 		}
-		if got := r.Header.Get("x-client-name"); got != "raccoon-work" {
-			t.Errorf("x-client-name = %q，期望 raccoon-work", got)
+		if got := r.Header.Get("x-client-name"); got != "@raccoon/office-desktop" {
+			t.Errorf("x-client-name = %q，期望 @raccoon/office-desktop", got)
 		}
-		if got := r.Header.Get("x-client-version"); got != "1.3.1" {
-			t.Errorf("x-client-version = %q，期望 1.3.1", got)
+		if got := r.Header.Get("x-client-version"); got != "v1.1.0" {
+			t.Errorf("x-client-version = %q，期望 v1.1.0", got)
 		}
-		if got := r.Header.Get("x-client-channel"); got != "" {
-			t.Errorf("x-client-channel 不应发送，实际 %q", got)
-		}
-		if got := r.Header.Get("X-Raccoon-Language"); got != "zh" {
-			t.Errorf("X-Raccoon-Language = %q，期望 zh", got)
+		if got := r.Header.Get("x-client-channel"); got != "official" {
+			t.Errorf("x-client-channel = %q，期望 official", got)
 		}
 		_, _ = io.WriteString(w, `{"code":0,"data":{"granted":true,"popup":{"source":"desktop_login","points":3000}}}`)
 	}))

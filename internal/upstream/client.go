@@ -68,13 +68,12 @@ const (
 	DefaultConfigNameIntl = DefaultConfigName
 
 	// DefaultClientVersion 是出站 x-client-version 头的内置值。
-	// v1.3.1 桌面客户端实测：version 取自 app.getVersion()，原样发送、**不带 v 前缀**
-	// （v1.1.0 带 v 是旧版行为）。官方再升版本可先用 config.upstream.client_version 覆盖。
-	DefaultClientVersion = "1.3.1"
+	// 临时回滚：v1.3.1 的新头组合（raccoon-work + 裸版本号 + 无 channel）在 2026-12-12
+	// 实测触发上游「非官方客户端」风控（200109），导致多账号被临时限制。
+	// 先恢复到 v1.1.0 时代长期稳定的值，待进一步排查后再谨慎对齐新版。
+	DefaultClientVersion = "v1.1.0"
 
-	// DefaultClientName 对应 package.json 的 clientName（v1.3.1 = "raccoon-work"）。
-	// v1.1.0 时代是 "@raccoon/office-desktop"；上游按渠道风控，值错会偏离真实流量。
-	DefaultClientName = "raccoon-work"
+	DefaultClientName = "@raccoon/office-desktop"
 
 	// DefaultClientChannel 旧版发的 x-client-channel: official 在 v1.3.1 已不再发送，
 	// 默认不发（保留常量只为兼容/排查）。

@@ -1314,8 +1314,10 @@ func (c *Client) webAuthHeader(a *auth.Auth) map[string]string {
 func (c *Client) clientIDHeaders() map[string]string {
 	h := map[string]string{
 		"x-client-name":      DefaultClientName,
-		"x-client-platform":  c.currentPlatform(),
+		// 临时回滚：平台头恢复写死 windows-x64（旧行为）。新版 desktop-* 命名会触发风控。
+		"x-client-platform":  "desktop-windows-x64",
 		"x-client-version":   c.currentVersion(),
+		"x-client-channel":   "official",
 		"X-Raccoon-Language": "zh",
 	}
 	return h
