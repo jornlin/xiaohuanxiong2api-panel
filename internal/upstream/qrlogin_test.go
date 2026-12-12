@@ -73,8 +73,8 @@ func TestQrLoginPollStates(t *testing.T) {
 				if creds == nil || creds.UID != c.wantUID || creds.JWT() != "at-1" {
 					t.Fatalf("凭据不对: %+v", creds)
 				}
-				// 注意：machine_id 在小浣熊里是基线遗留字段（设备指纹由 pool 的 ug 派生），
-				// 这里不要求它被填——存进文件里反而是假信息。
+				// 注意：扫码授权回调不带设备 ID（设备标识由 auth.EnsureDeviceID 在
+				// 入池后分配），这里不要求它被填。
 				if creds.Nickname != "扫码号" {
 					t.Errorf("昵称应以 user_info 为准，得到 %q", creds.Nickname)
 				}

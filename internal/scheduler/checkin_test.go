@@ -62,7 +62,7 @@ func TestCheckinFlow(t *testing.T) {
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt", RefreshToken: "drt",
 		ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		MachineID: "m-1", UID: "u-1",
+		DeviceID: "m-1", UID: "u-1",
 	}})
 	s := New(Config{Pool: p, Upstream: up, CheckinEnabled: true, KeepaliveEnabled: true})
 
@@ -123,7 +123,7 @@ func TestCheckinSkipsAccountWithoutDailyGrant(t *testing.T) {
 	p := pool.New("")
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt-old", ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		MachineID: "m-7", UID: "u-7",
+		DeviceID: "m-7", UID: "u-7",
 	}})
 	s := New(Config{Pool: p, Upstream: up, CheckinEnabled: true, KeepaliveEnabled: true})
 
@@ -173,7 +173,7 @@ func TestCheckinPendingForNewAccount(t *testing.T) {
 	p := pool.New("")
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt-new", ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		MachineID: "m-9", UID: "u-9",
+		DeviceID: "m-9", UID: "u-9",
 	}})
 	s := New(Config{Pool: p, Upstream: up, CheckinEnabled: true, KeepaliveEnabled: true})
 
@@ -218,7 +218,7 @@ func TestCheckinSkipsStoppedDailyGrant(t *testing.T) {
 	p := pool.New("")
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt-old", ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		MachineID: "m-8", UID: "u-old",
+		DeviceID: "m-8", UID: "u-old",
 	}})
 	s := New(Config{Pool: p, Upstream: up, CheckinEnabled: true, KeepaliveEnabled: true})
 

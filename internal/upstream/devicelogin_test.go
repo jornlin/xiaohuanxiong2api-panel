@@ -28,7 +28,7 @@ func newDeviceLogin(t *testing.T, exchange http.HandlerFunc) (*DeviceLogin, *htt
 	up := New()
 	up.SetAgentHosts(srv.URL, srv.URL)
 	up.SetAPIHosts(srv.URL, srv.URL)
-	d := &DeviceLogin{client: up, state: "st-1", machine: "m-1"}
+	d := &DeviceLogin{client: up, state: "st-1", deviceID: "m-1"}
 	return d, srv
 }
 

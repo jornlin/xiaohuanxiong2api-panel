@@ -50,7 +50,7 @@ func TestGrantsClaimedWhenCheckinAlreadyDone(t *testing.T) {
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt", RefreshToken: "drt",
 		ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		MachineID: "m-1", UID: "u-1",
+		DeviceID: "m-1", UID: "u-1",
 	}})
 	s := New(Config{Pool: p, Upstream: up, CheckinEnabled: true, KeepaliveEnabled: true})
 
@@ -145,7 +145,7 @@ func TestGrantsNoDuplicateOnFailure(t *testing.T) {
 			p := pool.New("")
 			p.Add(&auth.Auth{Data: auth.Data{
 				AccessToken: "dt", ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-				MachineID: "m-1", UID: "u-dup",
+				DeviceID: "m-1", UID: "u-dup",
 			}})
 			s := New(Config{Pool: p, Upstream: up, CheckinEnabled: true, KeepaliveEnabled: true})
 

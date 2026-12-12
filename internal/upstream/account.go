@@ -952,7 +952,7 @@ func (c *Client) ClaimMobileGrant(a *auth.Auth) (bool, error) {
 //
 //	{"access_token":"…","refresh_token":"…"}
 //	{"callback":"office-raccoon://auth/callback?code=…&state=…"}
-func (c *Client) PrepareAccount(_ context.Context, payload map[string]any, _ string) (*auth.Auth, error) {
+func (c *Client) PrepareAccount(_ context.Context, payload map[string]any, deviceID string) (*auth.Auth, error) {
 	if raw, ok := payload["callback"].(string); ok && strings.TrimSpace(raw) != "" {
 		code, _, valid := ParseCallbackCode(raw)
 		if !valid {
@@ -998,7 +998,7 @@ func (c *Client) PrepareAccount(_ context.Context, payload map[string]any, _ str
 	if account.Nickname == "" {
 		account.Nickname = account.UID
 	}
-	if err := account.CompleteIdentity(""); err != nil {
+	if err := account.CompleteIdentity(deviceID); err != nil {
 		return nil, &Error{Kind: ErrClient, Status: 400, Msg: err.Error()}
 	}
 	return account, nil
@@ -1070,7 +1070,7 @@ func (c *Client) exchangeCode(code string) (*auth.Auth, error) {
 type DeviceLogin struct {
 	client  *Client
 	realm   string
-	machine string
+	deviceID string
 	state   string
 	url     string
 
@@ -1084,7 +1084,7 @@ var ErrLoopbackUnsupported = errors.New(
 	"环回回调要求面板监听在 127.0.0.1 的 1024-65535 端口；请改用「导入账号」粘贴授权回调链接或账号 JSON")
 
 // NewDeviceLogin 建一次浏览器授权会话，callbackBase 形如 http://127.0.0.1:17867。
-func NewDeviceLogin(client *Client, realm, machine, callbackBase string) (*DeviceLogin, error) {
+func NewDeviceLogin(client *Client, realm, deviceID, callbackBase string) (*DeviceLogin, error) {
 	if client == nil {
 		return nil, ErrLoopbackUnsupported
 	}
@@ -1106,7 +1106,7 @@ func NewDeviceLogin(client *Client, realm, machine, callbackBase string) (*Devic
 	return &DeviceLogin{
 		client:  client,
 		realm:   realm,
-		machine: machine,
+		deviceID: deviceID,
 		state:   state,
 		url:     client.originBase() + "/code/authorize?" + query.Encode(),
 	}, nil
@@ -1205,8 +1205,8 @@ func (d *DeviceLogin) Poll(context.Context) (*auth.Auth, bool, error) {
 	}
 	d.spent = true // 码已换过票：之后任何重复提交都按幂等处理
 	d.mu.Unlock()
-	if creds != nil && d.machine != "" {
-		if err := creds.CompleteIdentity(d.machine); err != nil {
+	if creds != nil && d.deviceID != "" {
+		if err := creds.CompleteIdentity(d.deviceID); err != nil {
 			return nil, false, err
 		}
 	}

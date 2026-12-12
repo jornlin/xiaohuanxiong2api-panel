@@ -85,7 +85,7 @@ func (p *Panel) accountCredential(w http.ResponseWriter, r *http.Request) {
 		"expires_at":    a.ExpiresAtValue(),
 		"access_token":  maskSecret(a.JWT()),
 		"refresh_token": maskSecret(a.RefreshTokenValue()),
-		"machine_id":    a.MachineIDValue(),
+		"device_id":     a.DeviceIDValue(),
 	})
 }
 
@@ -154,7 +154,7 @@ func (p *Panel) accountImport(w http.ResponseWriter, r *http.Request) {
 			"无法识别的内容：请粘贴小浣熊账号 JSON（access_token / refresh_token），或 office-raccoon:// 授权回调链接")
 		return
 	}
-	creds, err := p.cfg.Upstream.PrepareAccount(r.Context(), payload, newMachineID())
+	creds, err := p.cfg.Upstream.PrepareAccount(r.Context(), payload, newDeviceID())
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
