@@ -275,20 +275,6 @@ func checkinPace() time.Duration {
 	return d
 }
 
-// bumpCheckinDevice 换一套设备指纹（设备维度限流/已领时用）。
-// 失败只记日志：换指纹是补救动作，它失败不该把这次签到的结论改掉。
-func (s *Scheduler) bumpCheckinDevice(uid string) {
-	machineID, ok, err := s.cfg.Pool.RotateMachineID(uid)
-	switch {
-	case !ok:
-		log.Printf("checkin device bump %s: 账号不在池里", uid)
-	case err != nil:
-		log.Printf("checkin device bump %s: machineId=%s 落盘失败: %v", uid, machineID, err)
-	default:
-		log.Printf("checkin device bump %s: 已换设备指纹 machineId=%s", uid, machineID)
-	}
-}
-
 // isSessionDead 上游判定的「凭证失效」（401/1001 家族）：签到路径据此换票重试一次。
 func isSessionDead(err error) bool {
 	var ue *upstream.Error
@@ -705,18 +691,14 @@ func (s *Scheduler) CheckinUID(uid string) (CheckinResult, error) {
 		case errors.Is(claimErr, upstream.ErrCheckinAlready):
 			// 9095「今日已签到」**不能**当「本账号已签」：上游这条信息是**设备维度**的，
 			// 同一台设备可能已经替另一个账号签过（Trae2api-cn 原注释：只有 status 能定论）。
-			// 不换设备的话下一轮还会回 9095——所以顺手换一套指纹，再由复核给结论。
-			s.bumpCheckinDevice(uid)
-			log.Printf("checkin %s: claim 9095（设备维度已签）→ 换设备指纹，以 status 复核", uid)
+			// 只能以 status 复核定论（设备 ID 固定后不再“换指纹”，见 pool.EnsureDeviceIDFor）。
+			log.Printf("checkin %s: claim 9095（上游设备维度已签）→ 以 status 复核", uid)
 		default:
 			checkinErr = claimErr
 			log.Printf("checkin claim %s: %v", uid, claimErr)
-			// 9074「当前参与用户太多」同样是设备维度限流：换一套指纹让**下一轮**脱开旧标记。
-			// 这里刻意不立刻重试——上游原注释说秒级内第二次 claim 会延长限流窗口
-			// （Trae2api-cn trae_client.py），补签扫描/手动点击自然带新身份再试。
-			if upstream.IsCheckinRateLimited(claimErr) {
-				s.bumpCheckinDevice(uid)
-			}
+			// 9074「当前参与用户太多」是设备维度限流。设备 ID 每号固定、不轮换，
+			// 这里不立刻重试——秒级内第二次 claim 会延长限流窗口，交给补签扫描。
+			_ = upstream.IsCheckinRateLimited(claimErr)
 		}
 		// 复核（claim 成功与 9095 两条路径都要走）：只有 status 说 checked_in 才算签上。
 		// claim 回 code 0 不等于真签上（上游偶发只回执不落账）；9095 更是设备维度信息。

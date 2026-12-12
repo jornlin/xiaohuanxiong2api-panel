@@ -78,7 +78,7 @@ func newTestPanel(t *testing.T) (*Panel, *upstream.Client, *pool.Pool) {
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt-1", RefreshToken: "drt-1",
 		ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		MachineID: "m-1", UID: "u-1", Nickname: "测试号",
+		DeviceID: "m-1", UID: "u-1", Nickname: "测试号",
 	}})
 	h := &apiShim{up: up}
 	pn := New(Config{
@@ -131,8 +131,8 @@ func TestOverview(t *testing.T) {
 		t.Fatalf("账号行数 = %d", len(rows))
 	}
 	row := rows[0].(map[string]any)
-	if row["machine_id"] != "m-1" {
-		t.Errorf("machine_id 没有回显: %v", row["machine_id"])
+	if row["device_id"] != "m-1" {
+		t.Errorf("device_id 没有回显: %v", row["device_id"])
 	}
 }
 

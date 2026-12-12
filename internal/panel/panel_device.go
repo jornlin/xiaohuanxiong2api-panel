@@ -3,6 +3,8 @@ package panel
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 )
 
 // 账号专属设备标识（clientDeviceId）的读取与回写。
@@ -105,4 +107,13 @@ func isUUID(s string) bool {
 		}
 	}
 	return true
+}
+
+// newDeviceID 生成一个 UUID4 设备标识（与官方客户端 clientDeviceId 同形）。
+func newDeviceID() string {
+	id, err := auth.NewDeviceID()
+	if err != nil {
+		return ""
+	}
+	return id
 }

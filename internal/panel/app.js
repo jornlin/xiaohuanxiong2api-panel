@@ -724,7 +724,6 @@ function renderAccounts(list) {
       '<button class="xs ghost" data-a="grants" data-u="' + esc(uid) + '">领新手礼包</button>',
       '<button class="xs ghost" data-a="refresh" data-u="' + esc(uid) + '">刷 token</button>',
       '<button class="xs ghost" data-a="cred" data-u="' + esc(uid) + '">查看凭证</button>',
-      '<button class="xs ghost" data-a="rotate-device" data-u="' + esc(uid) + '">换设备指纹</button>',
     ];
     if (a.cooling) more.push('<button class="xs ghost" data-a="clear-cooldown" data-u="' + esc(uid) + '">解除冷却</button>');
     more.push('<div class="menu-sep"></div>');
@@ -745,7 +744,7 @@ function renderAccounts(list) {
       '<td class="num" title="累计成功 / 失败（自记录起）">' + (a.success_count || 0) +
         ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (a.err_total || 0) + '</span></td>' +
       '<td class="num"' + (a.err_count ? ' style="color:var(--bad)"' : ' style="color:var(--ink-3)"') + '>' + (a.err_count || 0) + '</td>' +
-      '<td><span class="dev" title="' + esc(a.machine_id || '') + '">' + esc(a.machine_id || '—') + '</span></td>' +
+      '<td><span class="dev" title="' + esc(a.device_id || '未分配') + '">' + esc((a.device_id || '—').slice(0, 8)) + '</span></td>' +
       '<td class="num" style="color:var(--ink-3)">' + ago(a.last_success) + '</td>' +
       '<td class="c-acts"><div class="acts">' +
         '<button class="xs" data-a="checkin" data-u="' + esc(uid) + '">签到</button>' +
@@ -2572,15 +2571,6 @@ function grantsMsg(gs) {
     } catch (e) { toast(e.message, 'err'); }
     loadOverview(true);
   };
-  $('btnRotateDeviceAll').onclick = async () => {
-    if (!confirm('给全部账号换一套设备指纹？签到/积分身份会变成全新的（服务端按设备重新计数）。')) return;
-    try {
-      const d = await api('accounts/rotate-device-all', { method: 'POST', body: '{}' });
-      if (d.rotated_failed) toast('已换指纹，' + d.rotated_failed + ' 个失败（看运行日志）', 'err');
-      else toast('已全部换指纹', 'ok');
-    } catch (e) { toast(e.message, 'err'); }
-    loadOverview(true);
-  };
   // 导入凭证：粘贴「登录回调链接」或「凭证 JSON」，服务端按首字符分派，与「添加账号」同管线。
   $('btnImport').onclick = async () => {
     const txt = prompt('粘贴「登录回调链接」或「凭证 JSON」：');
@@ -2737,7 +2727,6 @@ function grantsMsg(gs) {
     if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
     if (a === 'disable' && !confirm('禁用后该账号不再参与选号，需手动解冻才能恢复。确认禁用？')) return;
     if (a === 'enable' && !confirm('重新启用该账号，让它立刻参与选号？')) return;
-    if (a === 'rotate-device' && !confirm('换一套签到/积分设备指纹？服务端按设备记账，换号即重新计数（9074 风控时用它脱开旧标记）。')) return;
     // 每日积分领取是 prepare→验证→claim 三段式，不走下面那条单次 POST 通用路径。
     if (a === 'daily-claim') {
       b.disabled = true;
@@ -2782,7 +2771,6 @@ function grantsMsg(gs) {
       } else if (a === 'clear-cooldown') toast('已解除冷却', 'ok');
       else if (a === 'refresh') toast('这个号的 token 已换新' + (r.expires_at
         ? '，到期 ' + new Date(r.expires_at * 1000).toLocaleString() : ''), 'ok');
-      else if (a === 'rotate-device') toast('已换设备指纹' + (r.machine_id ? '：' + r.machine_id : ''), 'ok');
       else if (a === 'disable') toast('已禁用', 'ok');
       else if (a === 'enable') toast('已启用', 'ok');
       else toast('已移除', 'ok');

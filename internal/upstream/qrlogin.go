@@ -60,7 +60,7 @@ func (q *QrLogin) setStatus(raw string) {
 }
 
 // NewQrLogin 生成一个扫码会话：code 本地随机（16 字节 → 32 位 hex）。
-func NewQrLogin(client *Client, machine string) (*QrLogin, error) {
+func NewQrLogin(client *Client, deviceID string) (*QrLogin, error) {
 	if client == nil {
 		return nil, errors.New("扫码登录不可用：上游客户端未初始化")
 	}
@@ -68,7 +68,7 @@ func NewQrLogin(client *Client, machine string) (*QrLogin, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
 	}
-	return &QrLogin{client: client, code: hex.EncodeToString(b[:]), mach: machine}, nil
+	return &QrLogin{client: client, code: hex.EncodeToString(b[:]), mach: deviceID}, nil
 }
 
 // State 会话标识（面板轮询用它当 id）。
