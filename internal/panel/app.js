@@ -496,39 +496,58 @@ function loadDailyClaimSDK() {
 // verifyWithAliyun 跑一次阿里云「无痕验证」，拿到 CaptchaVerifyParam 字符串。
 // 无痕验证（startTracelessVerification）低风险时无需拖动即返回；风控命中时
 // SDK 自行弹出滑块，用户拖一下即可。失败/取消 reject。
+// verifyWithAliyun 弹出可见的阿里云验证浮层：SDK 无感时自动通过，风控时弹滑块由用户拖动。
+// 返回 CaptchaVerifyParam 字符串；用户取消/失败 reject。
 function verifyWithAliyun() {
   return new Promise(async (resolve, reject) => {
     try { await loadDailyClaimSDK(); } catch (e) { return reject(e); }
-    const uid = 'xdl-' + Math.random().toString(36).slice(2);
-    const el = document.createElement('div');
-    el.id = uid; el.style.cssText = 'width:320px;height:40px;';
-    document.body.appendChild(el);
-    const btn = document.createElement('button');
-    btn.id = uid + '-b'; btn.style.cssText = 'position:fixed;left:-9999px;';
-    document.body.appendChild(btn);
+    const id = 'xdl-' + Math.random().toString(36).slice(2);
+    // 可见浮层
+    const mask = document.createElement('div');
+    mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99998;display:flex;align-items:center;justify-content:center;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:#fff;color:#222;border-radius:12px;padding:20px 22px;min-width:360px;max-width:calc(100vw - 32px);box-shadow:0 10px 40px rgba(0,0,0,.3);';
+    box.innerHTML = '<div style="font-size:16px;font-weight:600;margin-bottom:8px">每日积分 · 安全验证</div>' +
+      '<div id="' + id + '-tip" style="font-size:13px;color:#666;margin-bottom:14px">正在加载验证组件…</div>' +
+      '<div id="' + id + '" style="width:320px;height:40px;margin-bottom:14px"></div>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end">' +
+      '<button id="' + id + '-btn" style="padding:8px 18px;border:0;border-radius:8px;background:#6b4ee6;color:#fff;font-size:14px;cursor:pointer">开始验证</button>' +
+      '<button id="' + id + '-cancel" style="padding:8px 18px;border:1px solid #ccc;border-radius:8px;background:#fff;font-size:14px;cursor:pointer">取消</button></div>';
+    mask.appendChild(box);
+    document.body.appendChild(mask);
+    const tipEl = box.querySelector('#' + id + '-tip');
+    const btn = box.querySelector('#' + id + '-btn');
+    const cancelBtn = box.querySelector('#' + id + '-cancel');
+
     let settled = false, instance = null;
-    const cleanup = () => { try { instance && instance.destroyCaptcha && instance.destroyCaptcha(); } catch (_) {} el.remove(); btn.remove(); };
-    const fail = (err) => { if (settled) return; settled = true; cleanup(); reject(err); };
-    const done = (val) => { if (settled) return; settled = true; cleanup(); resolve(val); };
-    const timer = setTimeout(() => fail(new Error('验证超时，请重试')), 120000);
+    const cleanup = () => {
+      try { instance && instance.destroyCaptcha && instance.destroyCaptcha(); } catch (_) {}
+      mask.remove();
+    };
+    const finish = (fn, v) => { if (settled) return; settled = true; cleanup(); fn(v); };
+    const timer = setTimeout(() => finish(reject, new Error('验证超时，请重试')), 180000);
+    cancelBtn.onclick = () => { clearTimeout(timer); finish(reject, new Error('已取消验证')); };
+
     try {
       await window.initAliyunCaptcha({
-        SceneId: DAILY_CLAIM_SCENE_ID, mode: 'popup', element: '#' + uid, button: '#' + btn.id,
+        SceneId: DAILY_CLAIM_SCENE_ID, mode: 'popup',
+        element: '#' + id, button: '#' + btn.id,
         language: 'cn', slideStyle: { width: 320, height: 40 },
         getInstance: (e) => { instance = e; },
         captchaVerifyCallback: (e) => {
-          // e = CaptchaVerifyParam（JSON 字符串），回传后端 claim。
-          clearTimeout(timer); done(e);
+          // e 即 CaptchaVerifyParam（字符串）；交回后端 claim。业务成功后 SDK 依 bizResult 收尾。
+          clearTimeout(timer);
+          finish(resolve, e);
           return Promise.resolve({ captchaResult: true, bizResult: true });
         },
         onBizResultCallback: () => {},
-        onError: (e) => { clearTimeout(timer); fail(new Error('验证失败：' + (e && e.message ? e.message : '未知'))); },
-        onClose: () => { clearTimeout(timer); fail(new Error('已取消验证')); },
+        onError: (e) => { clearTimeout(timer); finish(reject, new Error('验证失败：' + (e && e.message ? e.message : '未知'))); },
+        onClose: () => { /* 不因单次弹窗关闭就判失败，允许重试 */ },
       });
-      // 触发无痕验证（有 instance 才有此方法；否则点按钮让 SDK 走默认流程）。
-      if (instance && typeof instance.startTracelessVerification === 'function') instance.startTracelessVerification();
-      else btn.click();
-    } catch (e) { clearTimeout(timer); fail(e); }
+      tipEl.textContent = '点击「开始验证」。安全网页会自动通过；如出现滑块，请拖动完成。';
+      // 用户点「开始验证」由 SDK 的 button 绑定触发；这里额外确保点击可用
+      btn.dataset.bound = '1';
+    } catch (e) { clearTimeout(timer); finish(reject, e); }
   });
 }
 
