@@ -133,6 +133,10 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/balance", p.withAuth(p.balanceAll))
 	p.mux.HandleFunc("POST /panel/api/keepalive", p.withAuth(p.keepaliveAll))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.withAuth(p.accountCheckin))
+	// 每日积分手动领取（2026-12-09 起）：查资格 / 准备 claim_token / 提交阿里云验证结果。
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/daily-claim", p.withAuth(p.dailyClaimStatus))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/daily-claim/prepare", p.withAuth(p.dailyClaimPrepare))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/daily-claim/claim", p.withAuth(p.dailyClaimCommit))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.withAuth(p.accountBalance))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/disable", p.withAuth(p.accountDisable))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/enable", p.withAuth(p.accountEnable))
