@@ -1302,17 +1302,23 @@ func (c *Client) webAuthHeader(a *auth.Auth) map[string]string {
 	return h
 }
 
-// clientIDHeaders 复刻 v1.1.0 桌面客户端的识别头（抓包实测）：上游网关按
-// 客户端渠道做风控，缺了这些头虽能过，但带上最贴近真实流量。
-// x-client-version 可被 config.upstream.client_version 覆盖（官方升版本号时用）。
+// clientIDHeaders 复刻 v1.3.1 桌面客户端的识别头：上游网关按客户端渠道做风控。
+//
+// 对齐要点（相对 v1.1.0）：
+//   - name 改为 package.json 的 clientName "raccoon-work"（旧值 @raccoon/office-desktop 已过时）
+//   - version 改为裸版本号（1.3.1，不再带 v）
+//   - platform 改为按运行主机推导/配置覆盖（desktop-macos/windows/linux），不再写死 windows-x64
+//   - 不再发送 x-client-channel（v1.3.1 已移除该头）
+//   - 补发 X-Raccoon-Language（客户端全局带，值 zh/en）
+// 三项均可被 config.upstream（client_version/client_platform）覆盖。
 func (c *Client) clientIDHeaders() map[string]string {
-	version := c.currentVersion()
-	return map[string]string{
-		"x-client-name":     "@raccoon/office-desktop",
-		"x-client-platform": "desktop-windows-x64",
-		"x-client-version":  version,
-		"x-client-channel":  "official",
+	h := map[string]string{
+		"x-client-name":      DefaultClientName,
+		"x-client-platform":  c.currentPlatform(),
+		"x-client-version":   c.currentVersion(),
+		"X-Raccoon-Language": "zh",
 	}
+	return h
 }
 
 func stripBearerToken(v string) string {

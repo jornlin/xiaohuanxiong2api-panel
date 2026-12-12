@@ -64,8 +64,11 @@ type Config struct {
 		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
 		// UserAgent 出站 UA 覆盖；空 = 内置 xhx2api-panel。
 		UserAgent string `json:"user_agent"`
-		// ClientVersion 覆盖出站 x-client-version 指纹头（空 = 内置 v1.1.0，抓包实测）。
+		// ClientVersion 覆盖出站 x-client-version 指纹头（空 = 内置 1.3.1）。
 		ClientVersion string `json:"client_version"`
+		// ClientPlatform 覆盖出站 x-client-platform 指纹头（空 = 按运行主机推导
+		// desktop-macos/windows/linux）。服务器与真实客户端同平台时留空即可。
+		ClientPlatform string `json:"client_platform"`
 		// LLMBase / AuthBase 是小浣熊的推理网关与鉴权基址（热生效），留空回落内置常量。
 		LLMBase  string `json:"llm_base"`
 		AuthBase string `json:"auth_base"`
