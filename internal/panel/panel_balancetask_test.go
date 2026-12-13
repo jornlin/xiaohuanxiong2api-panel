@@ -1,0 +1,226 @@
+package panel
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/pool"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/upstream"
+)
+
+// balTestPanel 三个账号 + 一个可由测试控制响应的假上游。
+// handler 返回非 nil 就由它回包（用来制造失败），否则回一个正常余额。
+func balTestPanel(t *testing.T, n int, handler func(w http.ResponseWriter, r *http.Request) bool) (*Panel, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	var inflight, maxInflight atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inflight.Add(1)
+		defer inflight.Add(-1)
+		for {
+			m := maxInflight.Load()
+			if cur <= m || maxInflight.CompareAndSwap(m, cur) {
+				break
+			}
+		}
+		if handler != nil && handler(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case "/balance":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"available_points":120,"daily_points":0,
+				"monthly_points":50,"reward_points":10,"topup_points":30}}`))
+		case "/bills", "/v2/bills":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	up := upstream.New()
+	up.SetAgentHosts(srv.URL, srv.URL)
+	up.SetAPIHosts(srv.URL, srv.URL)
+
+	p := pool.New("")
+	for i := 0; i < n; i++ {
+		p.Add(&auth.Auth{Data: auth.Data{
+			AccessToken: "dt-" + strconv.Itoa(i), RefreshToken: "drt-" + strconv.Itoa(i),
+			ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
+			UID:       "u-" + strconv.Itoa(i), Nickname: "号" + strconv.Itoa(i),
+		}})
+	}
+	pn := New(Config{Pool: p, Upstream: up, AuthDir: t.TempDir(), Version: "test"})
+	return pn, &inflight, &maxInflight
+}
+
+// waitJob 等到任务停下（或超时），返回最终快照。
+func waitJob(t *testing.T, pn *Panel, limit time.Duration) balanceJob {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for time.Now().Before(deadline) {
+		if j := pn.BalanceStatus(false); !j.Running {
+			return j
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("任务 %v 内没结束", limit)
+	return balanceJob{}
+}
+
+// TestBalanceSerialNoOverlap：串行刷新的核心承诺——上游任何时刻最多只有 1 个在途请求。
+// 并发（老 batchAll 的实现）会让余额接口按频率回 403，这正是要修的问题。
+func TestBalanceSerialNoOverlap(t *testing.T) {
+	pn, _, maxInflight := balTestPanel(t, 3, nil)
+	pn.BalanceStart()
+	j := waitJob(t, pn, 20*time.Second)
+	if j.Done != 3 || j.OK != 3 || j.Failed != 0 {
+		t.Fatalf("结果不对：%+v", j)
+	}
+	if got := maxInflight.Load(); got > 1 {
+		t.Errorf("出现了并发请求：最大在途 %d", got)
+	}
+}
+
+// TestBalanceStartIdempotent：任务在跑时再点一次，不能另起一条队列。
+// 否则两条循环同时打上游 = 请求频率翻倍，比并发还糟（两条队列各自都「串行」）。
+func TestBalanceStartIdempotent(t *testing.T) {
+	pn, _, maxInflight := balTestPanel(t, 3, nil)
+	first := pn.BalanceStart()
+	second := pn.BalanceStart()
+	if second.StartedAt != first.StartedAt {
+		t.Error("第二次 Start 起了新任务：应当返回当前快照")
+	}
+	if !second.Running {
+		t.Error("第二次 Start 应报告 running=true")
+	}
+	j := waitJob(t, pn, 20*time.Second)
+	if j.Done != 3 {
+		t.Errorf("Done=%d，两条队列叠起来会刷出 6", j.Done)
+	}
+	if got := maxInflight.Load(); got > 1 {
+		t.Errorf("出现并发请求：最大在途 %d", got)
+	}
+}
+
+// TestBalanceAbortsOnStreak：连续失败到阈值就提前停（不再继续打上游）。
+// 阈值的意义是「已经触发风控了，继续打只会把窗口撑长」。
+func TestBalanceAbortsOnStreak(t *testing.T) {
+	// 账号数 > 阈值才可能触发；7 个号全失败 → 第 8 个不会开始。
+	pn, _, _ := balTestPanel(t, balanceAbortStreak+3, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/balance" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":500,"msg":"boom"}`))
+			return true
+		}
+		return false
+	})
+	pn.BalanceStart()
+	j := waitJob(t, pn, 30*time.Second)
+	if j.Aborted == "" {
+		t.Fatalf("连续 %d 个失败后应中止，实际：%+v", balanceAbortStreak, j)
+	}
+	if j.Failed < balanceAbortStreak {
+		t.Errorf("中止前应已记满失败数：%+v", j)
+	}
+	if j.Done >= j.Total {
+		t.Errorf("中止后不该再继续刷完：Done=%d Total=%d", j.Done, j.Total)
+	}
+}
+
+// TestBalanceStop：中止后当前号跑完就停，任务回到空闲，并留下已完成的部分结果。
+func TestBalanceStop(t *testing.T) {
+	pn, _, _ := balTestPanel(t, 6, nil)
+	pn.BalanceStart()
+	// 等第一个号结束再停，确保至少完成 1 个。
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && pn.BalanceStatus(false).Done == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	pn.BalanceStop()
+	j := waitJob(t, pn, 15*time.Second)
+	if j.Done >= j.Total {
+		t.Errorf("中止后不应刷完全部：%+v", j)
+	}
+	if j.OK == 0 {
+		t.Errorf("中止不应丢掉已完成的结果：%+v", j)
+	}
+}
+
+// TestBalanceRestartResetsSnapshot：第二轮必须从头计数，不能把上一轮的 OK/Failed 带过来。
+func TestBalanceRestartResetsSnapshot(t *testing.T) {
+	pn, _, _ := balTestPanel(t, 2, nil)
+	pn.BalanceStart()
+	first := waitJob(t, pn, 20*time.Second)
+	if first.OK != 2 {
+		t.Fatalf("第一轮：%+v", first)
+	}
+	pn.BalanceStart()
+	second := pn.BalanceStart()
+	if second.OK != 0 || second.Done != 0 {
+		t.Errorf("第二轮起始快照带上了上一轮的计数：%+v", second)
+	}
+	waitJob(t, pn, 20*time.Second)
+}
+
+// TestBalanceStatusSettleOnlyWhileRunning：settle（轮询补发）只在任务运行中才排定时器，
+// 结束后不应留定时器在后台唤醒一个已经死掉的通道。
+func TestBalanceStatusSettleOnlyWhileRunning(t *testing.T) {
+	pn, _, _ := balTestPanel(t, 1, nil)
+	pn.BalanceStart()
+	waitJob(t, pn, 20*time.Second)
+	pn.BalanceStatus(true) // 空闲时带 settle：不能 panic，也不应留下定时器
+	pn.bal.mu.Lock()
+	left := pn.bal.settle
+	pn.bal.mu.Unlock()
+	if left != nil {
+		t.Error("空闲任务不应排补发定时器")
+	}
+}
+
+// TestBalanceGapJitter：间隔必须在 [1s, 2s] 内且不是恒定值（固定节拍本身就是特征）。
+func TestBalanceGapJitter(t *testing.T) {
+	if g := gapOf(0); g != 0 {
+		t.Errorf("首个号不应等待：%v", g)
+	}
+	seen := map[time.Duration]bool{}
+	for i := 1; i < 200; i++ {
+		g := gapOf(i)
+		if g < balanceGapMin || g > balanceGapMax {
+			t.Fatalf("间隔越界：%v", g)
+		}
+		seen[g/time.Millisecond] = true
+	}
+	if len(seen) < 100 {
+		t.Errorf("间隔几乎没抖动（只有 %d 种取值）", len(seen))
+	}
+}
+
+// TestBalanceHandlerResponseShape：POST /balance 返回 job 快照（前端按它画进度条），
+// GET /balance/status 同形状。
+func TestBalanceHandlerResponseShape(t *testing.T) {
+	pn, _, _ := balTestPanel(t, 1, nil)
+	code, body := call(t, pn, http.MethodPost, "/panel/api/balance", "{}")
+	if code != http.StatusOK {
+		t.Fatalf("POST /balance = %d: %v", code, body)
+	}
+	job, ok := body["job"].(map[string]any)
+	if !ok {
+		t.Fatalf("响应里没有 job：%v", body)
+	}
+	if job["running"] != true || job["total"] == nil {
+		t.Errorf("job 形状不对：%v", job)
+	}
+	waitJob(t, pn, 20*time.Second)
+	code, body = call(t, pn, http.MethodGet, "/panel/api/balance/status?settle=1", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET status = %d", code)
+	}
+	job, _ = body["job"].(map[string]any)
+	if job["running"] != false || job["done"] == nil {
+		t.Errorf("结束后 status 形状不对：%v", job)
+	}}

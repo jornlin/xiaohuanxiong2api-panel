@@ -83,6 +83,10 @@ type Panel struct {
 	reconcileMu   sync.Mutex
 	reconcileAt   time.Time
 	reconcileBusy bool
+
+	// bal 「刷新全部积分」后台任务：串行 + 号间 1~2s 随机间隔，前端轮询进度。
+	// 放在面板而不是调度器：它只为面板按钮服务，且要能被 /balance/stop 中止。
+	bal balTask
 }
 
 // New 构建面板。Logs 为空时自建一个环，但 main 应传入和标准日志共用的那个。
@@ -131,6 +135,10 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/login/refresh", p.withAuth(p.loginRefresh))
 	p.mux.HandleFunc("POST /panel/api/checkin", p.withAuth(p.checkinAll))
 	p.mux.HandleFunc("POST /panel/api/balance", p.withAuth(p.balanceAll))
+	// 刷新全部积分的进度 / 中止。POST /balance 本身已经变成异步（启动即返回），
+	// 这三个端点合起来就是一个「串行队列」：任何入口都只会有一条队列在打上游。
+	p.mux.HandleFunc("GET /panel/api/balance/status", p.withAuth(p.balanceStatus))
+	p.mux.HandleFunc("POST /panel/api/balance/stop", p.withAuth(p.balanceStop))
 	p.mux.HandleFunc("POST /panel/api/keepalive", p.withAuth(p.keepaliveAll))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.withAuth(p.accountCheckin))
 	// 每日积分手动领取（2026-12-09 起）：查资格 / 准备 claim_token / 提交阿里云验证结果。
@@ -772,15 +780,28 @@ func (p *Panel) keepaliveAll(w http.ResponseWriter, r *http.Request) {
 	p.overview(w, r)
 }
 
+// balanceAll 启动「刷新全部积分」（异步，串行队列见 panel_balancetask.go）。
+//
+// 以前是同步循环、号与号之间**不留间隔**：138 个号连着打，余额接口很快按频率回 403，
+// 而 v1 balance 一旦 403 会让全池切到 setting_info，等于每次刷新都在上游留一条风控痕迹。
+// 现在一次只跑一个号、号间 1~2s 随机间隔，进度由 /balance/status 轮询。
+//
+// 已在跑时不另起队列，直接返回当前快照（避免连点把请求频率翻倍）。
 func (p *Panel) balanceAll(w http.ResponseWriter, r *http.Request) {
-	failed := 0
-	for _, st := range p.cfg.Pool.List() {
-		if err := p.refreshBalance(st.UID); err != nil {
-			failed++
-			log.Printf("panel: balance uid=%s failed", st.UID)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "failed": failed, "accounts": p.cfg.Pool.List()})
+	job := p.BalanceStart()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
+}
+
+func (p *Panel) balanceStatus(w http.ResponseWriter, r *http.Request) {
+	// 只有面板轮询带 settle=1：它会在两次轮询之间补发一次「当前号已完成」的唤醒。
+	settle := r.URL.Query().Get("settle") == "1"
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": p.BalanceStatus(settle)})
+}
+
+func (p *Panel) balanceStop(w http.ResponseWriter, r *http.Request) {
+	job := p.BalanceStop()
+	log.Printf("[balance] 用户中止了刷新全部（已完成 %d/%d）", job.Done, job.Total)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
 func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
