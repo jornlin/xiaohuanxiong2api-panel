@@ -904,13 +904,24 @@ function balMarkRow() {
   const tr = tb.querySelector('tr[data-uid="' + cssEscape(uid) + '"]');
   if (!tr) return; // 当前号不在本页（分页或筛选掉），就不标
   tr.classList.add('balrun');
-  const st = tr.children[3];
+  // 状态列按表头文字定位，不写下标：表格有隐藏列（首列色条 aria-hidden），
+  // 下标写死过一次，标签就跑到「积分」列去了（2026-12-13 实测）。
+  const st = balStatusCell(tr);
   if (st && !st.querySelector('.balrun-tag')) {
     const sp = document.createElement('span');
     sp.className = 'balrun-tag tag';
     sp.textContent = '刷新中';
     st.insertBefore(sp, st.firstChild);
   }
+}
+
+// balStatusCell 找这一行的「状态」单元格：用同一张表的表头索引，复杂表格也不会错位。
+function balStatusCell(tr) {
+  const table = tr.closest('table');
+  if (!table) return null;
+  const idx = Array.prototype.findIndex.call(table.tHead ? table.tHead.rows[0].cells : [],
+    th => (th.textContent || '').trim() === '状态');
+  return idx >= 0 ? tr.children[idx] : null;
 }
 
 // cssEscape：UID 来自上游，可能含引号，不能直接拼进属性选择器。
