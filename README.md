@@ -82,7 +82,7 @@ go build -o xhx2api ./cmd/server
 curl -s http://127.0.0.1:7867/healthz
 curl -s -H 'Authorization: Bearer <api_key>' http://127.0.0.1:7867/v1/models
 curl -s -H 'Authorization: Bearer <api_key>' -H 'Content-Type: application/json' \
-  -d '{"model":"raccoon-chat-ml-5-5","messages":[{"role":"user","content":"你好"}]}' \
+  -d '{"model":"raccoon-090dd3","messages":[{"role":"user","content":"你好"}]}' \
   http://127.0.0.1:7867/v1/chat/completions
 ```
 
@@ -155,13 +155,59 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | `listen` | `127.0.0.1:7867` | 监听地址 |
 | `api_key` | `""` | `/v1/*` 与面板的密钥；空 = 不鉴权（仅本机） |
 | `auth_dir` / `state_file` | `./auths` / `./data/state.json` | 账号目录与池状态 |
-| `default_model` | `raccoon-chat-ml-5-5` | 请求没带 model 时用 |
+| `default_model` | `Auto` | 请求没带 model（或写 `auto`）时用。`Auto` 是上游官方目录里的真实模型名，由上游自己挑模型 |
 | `upstream.llm_base` / `auth_base` | 内置常量 | 推理网关 / 鉴权基址 |
 | `upstream.points_base` / `origin` | 内置常量 | 积分 / 主站（手机端首登奖励） |
 | `upstream.timeout_seconds` / `header_timeout_seconds` / `idle_timeout_seconds` | `120/120/300` | 短请求总超时 / 首字节超时 / 流内空闲 |
 | `cooldown.plan_credit` / `soft_rate` / `soft_rate_max` | `12h/10s/60s` | 额度、限流冷却与退避封顶（429 由全局闸门限速，账号冷却只做短隔离） |
-| `pool.*` | 见示例 | 在途上限、熔断/降权阈值、闲置补偿 |
-| `schedule.checkin_hours` / `keepalive_hours` | `[0,9]` / `[3]` | 签到（每日积分触发）与保活时点 |
+| `pool.*` | 见示例 | 在途上限、熔断/降权阈值、闲置补偿、每日额度优先 |
+| `logging.*` | 见示例 | 调用来源记录；请求归档保留天数与体积上限（改动归档段需重启） |
+| `schedule.checkin_hours` / `keepalive_hours` | `[0,9]` / `[3]` | 签到与保活时点（本地小时，0–23） |
+| `schedule.checkin_enabled` / `keepalive_enabled` | `true` | 两个定时任务的开关 |
+| `schedule.balance_refresh_enabled` | `true` | 周期刷新余额（不改签到、不刷 token、**不解除**熔断/冷却） |
+| `schedule.balance_refresh_minutes` | `5` | 刷新周期（分钟）。上一轮**结束**后开始计时，所以「每 N 分钟」实际是「每 N 分钟 + 一轮耗时」刷一遍 |
+| `schedule.balance_refresh.concurrency` | `1` | 同时在途的账号数，上限 8。`1` = 严格串行（最稳）；余额接口对并发敏感 |
+| `schedule.balance_refresh.gap_min_seconds` / `gap_max_seconds` | `1` / `2` | 号间随机间隔区间（秒，可带小数）。区间内随机取值；两者相等 = 固定间隔（不建议） |
+
+**刷新节奏是一条通道**：周期刷新与面板「刷新积分」共用上面这份节奏，并且互相避让——
+面板在刷时周期刷新跳过本轮，周期在跑时面板任务等它跑完再开始。同一时刻只会有一条链路打余额接口。
+
+改动 `schedule.*` 全部热生效：保存后周期刷新**从现在重新计时**，不必等满剩余的老周期。
+
+## 每日积分：2026-12-09 起改为手动领取
+
+上游把每日 300 分从「服务端 00:00 自动发」改成了**手动领取 + 阿里云验证**，领取后
+**7 天有效**（不再是当晚清零）。这改变了运维手势：
+
+| 事项 | 说明 |
+|---|---|
+| 能自动的部分 | `prepare` 与 `claim` 两个接口不需要验证码，面板已在服务端实现 |
+| 不能自动的部分 | 阿里云验证参数与**真实交互会话**绑定，纯脚本生成的 `captcha_param` 一律 `captcha_invalid` |
+| 面板怎么做 | 「领取每日积分」对全池逐号 `prepare → claim`；风控命中时弹阿里云验证，人工拖一次 |
+| 离线怎么做 | 把凭证注入官方客户端、用 CDP 真实鼠标轨迹点击「领取积分」（一账号一设备 ID，见下） |
+
+### 一账号一设备 ID（这是不可妥协的）
+
+上游按**设备**绑定活跃会话：同一个 `clientDeviceId` 同时只能有一个账号在线。
+用同一设备切号，前一个账号会被顶下线（`session dead`，连 `refresh_token` 也 401，**不可恢复**）。
+
+所以每个账号必须有**自己专属、永久固定**的设备 ID，服务端落在 `auths/{uid}.json` 的 `device_id`：
+
+| 端点 | 作用 |
+|---|---|
+| `GET /panel/api/accounts/{uid}/device` | 取该号设备 ID，缺失则生成 UUID4 并落盘 |
+| `POST /panel/api/accounts/{uid}/device` | 回写（幂等；**拒绝覆盖已绑定的不同 ID**） |
+
+在日常对话请求路径上这条不生效（网关不切换设备身份），只有「把凭证装进官方客户端」这类操作才需要遵守。
+
+2026-12-13 实测证据（同一 `clientDeviceId`）：
+
+| 场景 | 前号 | 后号 |
+|---|---|---|
+| 前号发过请求后切号 | ❌ 401 | ✅ |
+| 前号只加载 3 秒、没发请求就换 | ✅ | ✅ |
+| **不同 deviceId 切号** | ✅ | ✅ |
+| 原 deviceId 复登原号 | ✅ | ✅ |
 
 ## 接入客户端
 
@@ -176,7 +222,7 @@ export ANTHROPIC_AUTH_TOKEN=<api_key>
 
 ```toml
 model_provider = "xhx"
-model = "raccoon-chat-ml-5-5"
+model = "raccoon-090dd3"
 
 [model_providers.xhx]
 name = "小浣熊"
@@ -196,8 +242,11 @@ wire_api = "responses"
 
 ## 行为与边界
 
-- **模型名**：`/v1/models` 来自上游目录（`visible:false` 不展示），目录拉不到时回落到内置单条兜底（`raccoon-8c4485`，只为让面板不空表）；
-  未知模型直接 400，不打上游。客户端写死的 `gpt-4o` 一类名字映射到 `raccoon-chat-ml-5-5`。
+- **模型名**：`/v1/models` 来自上游目录（`visible:false` 不展示），目录拉不到时回落到内置单条兜底（`raccoon-090dd3`，只为让面板不空表）；
+  未知模型直接 400，不打上游。客户端写死的 `gpt-4o` / `gpt-4o-mini` / `gpt-4.1` / `gpt-4` /
+  `gpt-3.5-turbo` / `gpt-5` 与所有 `claude-*` 都映射到 `DefaultConfigName`（当前 `raccoon-090dd3`）。
+  别名目标必须是目录里存在的模型——`TestModelAliasTargetsExist` 兜着这条，
+  因为旧目标 `raccoon-chat-ml-5-5` 已从上游目录消失，曾让所有 gpt-4o 请求注定 unknown_model。
 - **错误口径**：401 先续期同号再重试一次，429 软冷却，5xx 熔断换号；请求本身被上游拒（其余 4xx）
   不换号，照实回上游状态码与原话。流里 `{"error":…}` 不算成功（会触发换号）。
 - **非流式**：上游对 `stream:false` 回普通 JSON，网关把它摊成同形状的一帧再走同一套管道。

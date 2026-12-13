@@ -219,7 +219,7 @@ func logChatRow(tr *reqTrace, status int, outcome string, dur time.Duration, wit
 		tok, credit, ttfb, uttfb, dur.Round(time.Millisecond), tr.ID, outcome, src)
 }
 
-// modelBareName 去掉面板载荷里的域前缀（cn:raccoon-8c4485 → raccoon-8c4485），
+// modelBareName 去掉面板载荷里的域前缀（cn:raccoon-090dd3 → raccoon-090dd3），
 // 用于按目录查模型（ResolveModel 收的是裸 id）。
 func modelBareName(model string) string {
 	if i := strings.Index(model, ":"); i >= 0 {

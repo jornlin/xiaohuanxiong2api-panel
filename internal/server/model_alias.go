@@ -28,9 +28,16 @@ func strongModel(realm string) string {
 // 目标不存在时 handler 会照实 400，而不是编一个上游不认的名字。
 var modelAliases = map[string]map[string]string{
 	auth.RealmCN: {
-		"gpt-4o": "raccoon-chat-ml-5-5", "gpt-4o-mini": "raccoon-chat-ml-5-5",
-		"gpt-4.1": "raccoon-chat-ml-5-5", "gpt-4": "raccoon-chat-ml-5-5",
-		"gpt-3.5-turbo": "raccoon-chat-ml-5-5", "gpt-5": "raccoon-chat-ml-5-5",
+		// 目标一律指向 upstream.DefaultConfigName：这是上游目录里实测存在的模型，
+		// 也是请求不带 model 时采用的同一个（2026-12-13 实测出正文）。
+		// 以前这 6 个条目都指向 raccoon-chat-ml-5-5，而它自 v1.3.1 起已不在目录里
+		// （上游回 unknown_model），等于客户端写死 gpt-4o 的请求注定失败。
+		"gpt-4o":        upstream.DefaultConfigName,
+		"gpt-4o-mini":   upstream.DefaultConfigName,
+		"gpt-4.1":       upstream.DefaultConfigName,
+		"gpt-4":         upstream.DefaultConfigName,
+		"gpt-3.5-turbo": upstream.DefaultConfigName,
+		"gpt-5":         upstream.DefaultConfigName,
 	},
 }
 
