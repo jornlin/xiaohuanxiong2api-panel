@@ -24,6 +24,10 @@ let theme = localStorage.getItem(LS_THEME) || 'auto';   // auto | light | dark
 let view = 'accounts';
 let cfgLoaded = null;
 let overviewData = null; // 最近一次 overview（分页/排序重渲染用）
+// 刷新全部积分任务（服务端串行队列的快照）+ 本页轮询定时器。
+// 任务本身在服务端跑，刷新页面/切视图都不影响它；回到账号页时 balanceFollow() 会重新接管。
+let balJob = null;
+let balTimer = null;
 let logPin = true, logCh = 'all', loginID = '', loginTimer = null, pollFails = 0, refTimer = null;
 let usageHours = 72;                   // 账号池用量列窗口，由 overview 的 usage_hours 同步
 let ready = false;                       // 认证探测通过后才允许拉数据，避免把 401 当加载失败刷 toast
@@ -330,7 +334,7 @@ function go(v) {
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.view === v));
   $('ttl').textContent = TITLES[v];
   if (!ready) return;                    // 认证探测通过后 start() 会再调一次
-  if (v === 'accounts') loadOverview(true);
+  if (v === 'accounts') { loadOverview(true); balanceFollow(); }
   if (v === 'invites') loadInvites();
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'usage') loadUsage(true);
@@ -745,7 +749,7 @@ function renderAccounts(list) {
       ? '<button class="xs ghost" data-a="enable" data-u="' + esc(uid) + '">启用账号</button>'
       : '<button class="xs ghost danger" data-a="disable" data-u="' + esc(uid) + '">禁用账号</button>');
     more.push('<button class="xs ghost danger" data-a="remove" data-u="' + esc(uid) + '">移除账号</button>');
-    return '<tr class="' + cls + '">' +
+    return '<tr class="' + cls + '" data-uid="' + esc(uid) + '">' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="wtxt"><div class="nm">' + (a.realm !== 'cn' ? '<span class="tag mute">国际</span> ' : '') + esc(a.nickname || uid) + '</div>' +
         '<div class="id">' + (a.phone ? esc(a.phone) + ' · ' : '') + esc(uid) + '</div></div></td>' +
@@ -763,7 +767,10 @@ function renderAccounts(list) {
       '<td class="c-acts"><div class="acts">' +
         '<button class="xs" data-a="checkin" data-u="' + esc(uid) + '">签到</button>' +
         '<button class="xs" data-a="daily-claim" data-u="' + esc(uid) + '" title="领取今日每日积分（需阿里云验证，无感自动通过；领取后 7 天有效）">领积分</button>' +
-        '<button class="xs" data-a="balance" data-u="' + esc(uid) + '">刷新</button>' +
+        // 整轮串行刷新期间禁用单号刷新：两条请求叠在一起正是要避免的「并发打上游」。
+        '<button class="xs" data-a="balance" data-u="' + esc(uid) + '"' +
+          ((balJob && balJob.running) ? ' disabled title="全池刷新进行中，结束后再单独刷新"' : '') +
+          '>刷新</button>' +
         '<details class="menu rowmenu"><summary class="xs more">⋯</summary><div class="menu-pop">' +
           more.join('') + '</div></details>' +
       '</div></td></tr>';
@@ -816,6 +823,162 @@ function renderExpiry(list) {
   el.title = rows.length
     ? '全部到期批次合计 ' + fmtNum(totalAll) + ' 分（上游按失效先后 FEFO 扣减）'
     : '积分流水里没有未过期的每日发放批次，或余额已为 0';
+}
+
+/* ── 刷新全部积分：进度条 + 轮询 ─────────────────────────────
+   服务端是串行队列（一个号跑完随机等 1~2s 再下一个），前端只负责「看」：
+   1s 轮询一次 /balance/status，把当前号、完成数、失败数画出来。
+   结束时再拉一次 overview——积分/到期列这时才更新，用户全程不用手动刷页。 */
+function fmtDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s >= 60 ? Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒' : s + ' 秒';
+}
+
+function balRender(job) {
+  balJob = job;
+  const bar = $('balBar');
+  if (!bar) return;
+  if (!job || (!job.running && !job.ended_at)) {
+    // 从没跑过（或服务重启后状态已清）：整条隐藏，不占位。
+    bar.hidden = true;
+    $('btnBalanceAll').disabled = false;
+    balRowRefresh();
+    return;
+  }
+  bar.hidden = false;
+  const total = Number(job.total || 0);
+  const done = Number(job.done || 0);
+  const ok = Number(job.ok || 0);
+  const failed = Number(job.failed || 0);
+  const pct = total > 0 ? Math.min(100, Math.round(done / total * 100)) : (job.running ? 0 : 100);
+  $('balFill').style.width = pct + '%';
+  bar.classList.toggle('done', !job.running && !job.aborted);
+  bar.classList.toggle('err', !job.running && !!job.aborted);
+  let txt;
+  if (job.running) {
+    // 当前号显示「已等 N 秒」：卡住时用户能看出来，而不是干等。
+    const cur = job.current ? String(job.current).split(' · ')[0] : '';
+    const at = job.current_at ? Date.parse(job.current_at) : 0;
+    const waited = at ? Math.round((Date.now() - at) / 1000) : 0;
+    txt = '正在刷新 <b>' + esc(cur || '…') + '</b>' + (cur && waited >= 3 ? '（已等 ' + waited + ' 秒）' : '');
+    if (job.error) txt += ' · <span style="color:var(--bad)">上次失败：' + esc(job.error) + '</span>';
+  } else if (job.aborted) {
+    txt = '已中止：' + esc(job.aborted);
+  } else {
+    const secs = job.started_at && job.ended_at
+      ? fmtDur(Date.parse(job.ended_at) - Date.parse(job.started_at)) : '';
+    txt = '刷新完成 · 用时 ' + esc(secs) +
+      (job.error ? ' · <span style="color:var(--bad)">' + esc(job.error) + '</span>' : '');
+  }
+  $('balTxt').innerHTML = txt;
+  $('balNum').innerHTML = done + ' / ' + total +
+    (failed ? ' <span class="f">失败 ' + failed + '</span>' : '') +
+    (ok ? ' <span class="s">成功 ' + ok + '</span>' : '') +
+    (job.skipped ? ' <span class="s">跳过 ' + job.skipped + '</span>' : '');
+  $('btnBalStop').hidden = !job.running;
+  $('btnBalanceAll').disabled = !!job.running;
+  balRowRefresh();
+}
+
+// balRowRefresh 重画账号表，让「正在刷新的那一行」带上标记。
+// 空闲时整体重渲染（表格打开着「⋯」菜单也不会被打断）；运行中只做局部标记——
+// 每秒重建一次整表会把用户展开的行菜单关掉。
+function balRowRefresh() {
+  if (balJob && balJob.running) { balMarkRow(); return; }
+  if (overviewData) renderAccounts(overviewData.accounts || []);
+}
+
+// balMarkRow 给当前正在刷新的那一行加 .balrun（左侧色条换成强调色并呼吸），
+// 并在状态列前插一枚「刷新中」标签。全表只有一行，一眼能找到。
+function balMarkRow() {
+  const tb = $('accBody');
+  if (!tb) return;
+  tb.querySelectorAll('tr.balrun').forEach(tr => {
+    tr.classList.remove('balrun');
+    const t = tr.querySelector('.balrun-tag');
+    if (t) t.remove();
+  });
+  const cur = (balJob && balJob.current) ? String(balJob.current) : '';
+  const uid = cur.includes(' · ') ? cur.split(' · ').pop() : '';
+  if (!uid) return;
+  const tr = tb.querySelector('tr[data-uid="' + cssEscape(uid) + '"]');
+  if (!tr) return; // 当前号不在本页（分页或筛选掉），就不标
+  tr.classList.add('balrun');
+  const st = tr.children[3];
+  if (st && !st.querySelector('.balrun-tag')) {
+    const sp = document.createElement('span');
+    sp.className = 'balrun-tag tag';
+    sp.textContent = '刷新中';
+    st.insertBefore(sp, st.firstChild);
+  }
+}
+
+// cssEscape：UID 来自上游，可能含引号，不能直接拼进属性选择器。
+function cssEscape(v) {
+  return (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/["\\\]]/g, '\\$&');
+}
+
+// balPoll 单次拉状态。settle=1 让服务端在两次轮询之间「当前号已完成」时补发一次，
+// 按钮响应更快，但不会额外增加请求频率。
+async function balPoll() {
+  let d;
+  try { d = await api('balance/status?settle=1'); } catch (e) { return null; }
+  const job = d.job || {};
+  const wasRunning = !!(balJob && balJob.running);
+  balRender(job);
+  if (!job.running) {
+    stopBalPoll();
+    if (wasRunning) {
+      // 这一轮刚结束：整体重画表格（积分/到期列）+ 阶段汇报。
+      toast('积分刷新结束：成功 ' + (job.ok || 0) + ' · 失败 ' + (job.failed || 0) +
+        (job.skipped ? ' · 跳过 ' + job.skipped : '') + (job.aborted ? '（已中止）' : ''),
+        job.aborted ? 'err' : 'ok');
+      loadOverview(true);
+    }
+  }
+  return job;
+}
+
+function startBalPoll() {
+  if (balTimer) return;
+  balTimer = setInterval(balPoll, 1000);
+}
+
+function stopBalPoll() {
+  if (balTimer) { clearInterval(balTimer); balTimer = null; }
+}
+
+// balanceFollow 接管服务端已经在跑的任务（首次进页面、切回账号页、刷新页面之后）。
+// 没有在跑的任务时也会拉一次，拿到上一轮的结果（服务端保留到下次启动），
+// 让用户看到「上次刷新完成于几点、失败了几个」。
+async function balanceFollow() {
+  const job = await balPoll();
+  if (job && job.running) startBalPoll();
+}
+
+// startBalanceAll 点「刷新积分」：启动（或接管）全池串行刷新。
+async function startBalanceAll() {
+  if (balJob && balJob.running) {
+    toast('刷新已经在跑（' + balJob.done + '/' + balJob.total + '），进度见账号表上方', 'err');
+    return;
+  }
+  try {
+    const d = await api('balance', { method: 'POST', body: '{}' });
+    balRender(d.job || {});
+    if ((d.job || {}).running) {
+      startBalPoll();
+      toast('已开始串行刷新（号间 1~2 秒随机间隔），进度见账号表上方', 'ok');
+    }
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function stopBalanceAll() {
+  try {
+    const d = await api('balance/stop', { method: 'POST', body: '{}' });
+    balRender(d.job || {});
+    stopBalPoll();
+    loadOverview(true);
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 async function loadOverview(quiet) {
@@ -894,6 +1057,9 @@ async function loadOverview(quiet) {
       Math.floor(up % 86400 / 3600) + ' 时 ' + Math.floor(up % 3600 / 60) + ' 分';
     renderExpiry(list);
     renderAccounts(list);
+    // 表格刚从服务端重画过：如果刷新任务在跑，进度条与当前行标记立刻跟上
+    // （首屏、切回账号页、5s 轮询重画都走这里）。
+    if (balJob) balRender(balJob);
   } catch (e) { if (!quiet) toast(e.message, 'err'); }
 }
 
@@ -2570,13 +2736,11 @@ function grantsMsg(gs) {
     } catch (e) { toast(e.message, 'err'); }
     loadOverview(true);
   };
-  $('btnBalanceAll').onclick = async () => {
-    try {
-      const d = await api('balance', { method: 'POST', body: '{}' });
-      if (d.failed) toast('刷新完成，' + d.failed + ' 个账号失败', 'err');
-      else toast('积分已刷新', 'ok');
-    } catch (e) { toast(e.message, 'err'); }
-    loadOverview(true);
+  // 「刷新积分」= 串行队列（服务端一个一个刷、号间 1~2s 随机间隔）。
+  // 进度在账号表上方而不在弹窗里：它要跑几分钟，而用户此刻正在看这张表。
+  $('btnBalanceAll').onclick = () => startBalanceAll();
+  $('btnBalStop').onclick = () => {
+    if (confirm('中止刷新全部积分？\n已刷新的账号保留结果，剩下的不再请求。')) stopBalanceAll();
   };
   $('btnKeepalive').onclick = async () => {
     try {
