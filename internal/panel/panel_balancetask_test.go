@@ -250,3 +250,35 @@ func TestBalanceTagUsesHeaderIndex(t *testing.T) {
 		t.Error("balStatusCell 应按「状态」文字匹配表头")
 	}
 }
+
+// TestBalanceStopFlipsImmediately：点中止后，快照必须**立刻** running=false，
+// 不能等当前号的上游请求返回（余额请求超时上限 120 秒，界面会长时间卡在「正在刷新」）。
+func TestBalanceStopFlipsImmediately(t *testing.T) {
+	release := make(chan struct{})
+	pn, _, _ := balTestPanel(t, 2, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/balance" {
+			<-release // 卡住当前号，模拟慢请求
+			return false
+		}
+		return false
+	})
+	pn.BalanceStart()
+	// 等第一个号确实进到请求里。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && pn.BalanceStatus(false).Current == "" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	j := pn.BalanceStop()
+	if j.Running {
+		t.Error("BalanceStop 返回的快照仍为 running=true")
+	}
+	if again := pn.BalanceStatus(false); again.Running {
+		t.Error("停止后立刻查询仍为 running=true：界面会卡在「正在刷新」")
+	}
+	if time.Since(start) > time.Second {
+		t.Errorf("BalanceStop 不应阻塞等上游返回，耗时 %v", time.Since(start))
+	}
+	close(release) // 放行卡住的请求，让后台收尾
+	waitJob(t, pn, 10*time.Second)
+}

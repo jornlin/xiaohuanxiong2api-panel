@@ -28,6 +28,9 @@ let overviewData = null; // 最近一次 overview（分页/排序重渲染用）
 // 任务本身在服务端跑，刷新页面/切视图都不影响它；回到账号页时 balanceFollow() 会重新接管。
 let balJob = null;
 let balTimer = null;
+// balTick 每秒本地重画进度条：只为了让「已等 N 秒」实时走动。
+// 不重发请求——上游状态仍由 1s 轮询取，本地只更新相对时间。
+let balTick = null;
 let logPin = true, logCh = 'all', loginID = '', loginTimer = null, pollFails = 0, refTimer = null;
 let usageHours = 72;                   // 账号池用量列窗口，由 overview 的 usage_hours 同步
 let ready = false;                       // 认证探测通过后才允许拉数据，避免把 401 当加载失败刷 toast
@@ -951,12 +954,13 @@ async function balPoll() {
 }
 
 function startBalPoll() {
-  if (balTimer) return;
-  balTimer = setInterval(balPoll, 1000);
+  if (!balTick) balTick = setInterval(() => { if (balJob && balJob.running) balRender(balJob); }, 1000);
+  if (!balTimer) balTimer = setInterval(balPoll, 1000);
 }
 
 function stopBalPoll() {
   if (balTimer) { clearInterval(balTimer); balTimer = null; }
+  if (balTick) { clearInterval(balTick); balTick = null; }
 }
 
 // balanceFollow 接管服务端已经在跑的任务（首次进页面、切回账号页、刷新页面之后）。
