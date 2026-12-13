@@ -3,7 +3,9 @@ package panel
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -224,3 +226,27 @@ func TestBalanceHandlerResponseShape(t *testing.T) {
 	if job["running"] != false || job["done"] == nil {
 		t.Errorf("结束后 status 形状不对：%v", job)
 	}}
+
+// TestBalanceTagUsesHeaderIndex：进度条要标在「刷新中」的那一行上，标签必须插进
+// 「状态」列。曾经按下标 tr.children[3] 取单元格，而账号表首列是隐藏色条、
+// 下标整体偏移，标签跑到了「积分」列（2026-12-13 实测）。
+func TestBalanceTagUsesHeaderIndex(t *testing.T) {
+	html := string(indexHTMLRaw)
+	if !strings.Contains(html, `<th data-sort="status">状态</th>`) {
+		t.Fatal("账号表头里找不到「状态」列，balStatusCell 依赖这段文字定位")
+	}
+	js, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(js)
+	if strings.Contains(src, "tr.children[3]") {
+		t.Error("balMarkRow 又按固定下标取单元格了")
+	}
+	if !strings.Contains(src, "balStatusCell(tr)") {
+		t.Error("balMarkRow 应通过 balStatusCell 按表头文字定位状态列")
+	}
+	if !strings.Contains(src, "(th.textContent || '').trim() === '状态'") {
+		t.Error("balStatusCell 应按「状态」文字匹配表头")
+	}
+}
