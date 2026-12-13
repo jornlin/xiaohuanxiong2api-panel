@@ -312,3 +312,73 @@ func TestBalanceStopFlipsImmediately(t *testing.T) {
 	close(release) // 放行卡住的请求，让后台收尾
 	waitJob(t, pn, 10*time.Second)
 }
+
+// TestStartDoesNotBlockOnStuckJob：上一轮被中止后，如果它的某个请求正卡在
+// 上游 120 秒超时里，下一轮 BalanceStart 必须**立刻**返回——不能先抢 refreshLock
+// 再在持 t.mu 的状态下等锁（那会让 Status/Stop 全部挂住、界面假死）。
+func TestStartDoesNotBlockOnStuckJob(t *testing.T) {
+	release := make(chan struct{})
+	pn, _, _ := balTestPanel(t, 4, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/balance" {
+			<-release // 模拟卡住的慢请求
+			return false
+		}
+		return false
+	})
+	pn.BalanceStart()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && pn.BalanceStatus(false).Current == "" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	pn.BalanceStop() // 用户中止
+
+	done := make(chan balanceJob, 1)
+	go func() { done <- pn.BalanceStart() }()
+	select {
+	case <-done:
+		// 期望：立刻返回，不被旧任务的卡住请求阻塞
+	case <-time.After(2 * time.Second):
+		t.Fatal("BalanceStart 被上一轮卡住的请求阻塞了")
+	}
+
+	// 第二轮启动后，状态查询也不能被卡住
+	statusDone := make(chan struct{})
+	go func() { pn.BalanceStatus(false); close(statusDone) }()
+	select {
+	case <-statusDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("BalanceStatus 被阻塞：前端轮询会挂住")
+	}
+	close(release)
+}
+
+// TestStartReturnsImmediatelyWhenCycleRunning：周期刷新正在跑时点按钮，
+// 接口必须**立即返回**（进度条能显示），而真正的等待在后台 goroutine 里——
+// 否则 HTTP 请求会挂住几分钟，前端只看到「请求无响应」。
+func TestStartReturnsImmediatelyWhenCycleRunning(t *testing.T) {
+	held := make(chan struct{})
+	pn, _, _ := balTestPanel(t, 3, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/balance" {
+			<-held
+			return false
+		}
+		return false
+	})
+	// balTestPanel 不装配 Scheduler（默认测试不需要），这里补上一个，才能模拟锁占用
+	sch := scheduler.New(scheduler.Config{Pool: pn.cfg.Pool, Upstream: pn.cfg.Upstream})
+	pn.cfg.Scheduler = sch
+	sch.LockBalanceRefresh() // 模拟周期刷新在跑
+
+	done := make(chan balanceJob, 1)
+	go func() { done <- pn.BalanceStart() }()
+	select {
+	case <-done:
+		// 期望：接口立即返回，不等周期刷新
+	case <-time.After(2 * time.Second):
+		t.Fatal("周期刷新在跑时，BalanceStart 接口不应阻塞")
+	}
+	// 放行周期那轮，让面板任务最终能跑起来
+	close(held)
+	sch.UnlockBalanceRefresh()
+	waitJob(t, pn, 30*time.Second)
+}

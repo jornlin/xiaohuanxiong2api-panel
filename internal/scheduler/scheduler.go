@@ -481,9 +481,10 @@ func (s *Scheduler) RunBalanceRefresh() int {
 
 // BalanceRun 一次全池刷新的结果。
 type BalanceRun struct {
-	Total  int
-	OK     int
-	Failed []string // 失败的 uid，按失败先后
+	Total   int
+	OK      int
+	Failed  []string // 失败的 uid，按失败先后
+	Aborted string   // 非空 = 因连败提前中止（值是原因）
 }
 
 // RunBalanceRefreshPaced 按给定节奏刷一遍全池，返回统计。
@@ -510,20 +511,40 @@ func (s *Scheduler) RunBalanceRefreshPaced(pace Pace) BalanceRun {
 
 	var (
 		mu     sync.Mutex
+		streak int
+		stop   bool
 		result = BalanceRun{Total: len(jobs)}
 	)
+	// 连败即停：403 连片出现时，再发只会把风控窗口撑长。周期刷新没人看着，
+	// 不能像面板按钮那样中止了就等用户处理——这里直接提前收尾，下一轮照常。
+	// 阈值与面板队列同一口径（8 × 并发）。
+	limit := 8 * pace.Concurrency
 	// sem 是「在途名额」：拿不到就在这等着，拿到之后再去等间隔——
 	// 这样无论账号多少，同时在途数都不会超过 Concurrency。
 	sem := make(chan struct{}, pace.Concurrency)
 	var wg sync.WaitGroup
-	for i, j := range jobs {
+for i, j := range jobs {
 		if i > 0 {
 			gap := pace.Gap()
 			if gap > 0 {
 				time.Sleep(gap)
 			}
 		}
+		mu.Lock()
+		stopped := stop
+		mu.Unlock()
+		if stopped {
+			break
+		}
+		// 名额满就等在这里：等在途请求结束，或本轮被判定中止。
+		// 不要在名额满时用「i-- 重试」——那会把 index 改错，账号顺序就乱了。
 		sem <- struct{}{}
+		mu.Lock()
+		stopped = stop
+		mu.Unlock()
+		if stopped {
+			break
+		}
 		wg.Add(1)
 		go func(j job) {
 			defer wg.Done()
@@ -533,16 +554,22 @@ func (s *Scheduler) RunBalanceRefreshPaced(pace Pace) BalanceRun {
 			defer mu.Unlock()
 			if err != nil {
 				result.Failed = append(result.Failed, j.uid)
+				streak++
+				if streak >= limit {
+					stop = true
+					result.Aborted = fmt.Sprintf("连续 %d 个账号查询失败（疑似频率风控），提前停止", streak)
+				}
 				return
 			}
 			result.OK++
+			streak = 0
 		}(j)
 	}
 	wg.Wait()
 	if len(result.Failed) > 0 {
-		log.Printf("balance refresh: %d/%d 个账号查询失败（并发 %d，间隔 %.1f~%.1fs）",
+		log.Printf("balance refresh: %d/%d 个账号查询失败（并发 %d，间隔 %.1f~%.1fs）%s",
 			len(result.Failed), result.Total, pace.Concurrency,
-			pace.GapMin.Seconds(), pace.GapMax.Seconds())
+			pace.GapMin.Seconds(), pace.GapMax.Seconds(), result.Aborted)
 	}
 	return result
 }

@@ -84,7 +84,7 @@ type balTask struct {
 	wake    chan struct{}
 	// settleTimer 前端轮询回调里的补发定时器句柄（用于 Stop 时取消）。
 	settle *time.Timer
-	// hold 持锁期间：面板队列运行时占着调度器的 refreshLock，周期刷新看到它就不启动，
+	// unlock 持锁期间：面板队列运行时占着调度器的 refreshLock，周期刷新看到它就不启动，
 	// 避免两条链路同时打余额接口（节奏各算各的 = 实际频率翻倍）。
 	unlock func()
 }
@@ -93,11 +93,14 @@ type balTask struct {
 // 不排队第二条——叠两条队列等于把请求频率翻倍，正是要避免的事。
 func (p *Panel) BalanceStart() balanceJob {
 	t := &p.bal
+	// refreshLock 的等待放在后台 goroutine（runBalanceJob）里，**不在接口层**：
+	// 周期刷新正在跑时，接口必须立即返回「任务已排队」，前端才能显示进度条并轮询；
+	// 若在接口层阻塞等锁，HTTP 请求会挂住几分钟，前端只看到「请求无响应」。
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.running {
 		s := t.st
 		s.Running = true
+		t.mu.Unlock()
 		return s
 	}
 	// 名额：禁用的号不查（用户明确不要它了）；凭证不可用（Auth 为空）的跃过并计入 skipped。
@@ -114,13 +117,7 @@ func (p *Panel) BalanceStart() balanceJob {
 		uids = append(uids, st.UID)
 	}
 	pace := p.balancePace()
-	// 抢调度器的 refreshLock：抢不到说明周期刷新正在跑。周期刷新是后台行为，
-	// 用户点按钮是显式意图，所以这里让周期那轮自然跑完（面板任务会等它），
-	// 不取消它——取消会让一轮已经刷了一半的周期刷新白白浪费掉上游请求配额。
-	if p.cfg.Scheduler != nil {
-		p.cfg.Scheduler.LockBalanceRefresh()
-		t.unlock = p.cfg.Scheduler.UnlockBalanceRefresh
-	}
+	t.unlock = nil // 上一轮如果持有锁，已经在 runBalanceJob 的 defer 里释放了
 	now := time.Now()
 	t.running = true
 	t.stop = make(chan struct{})
@@ -131,8 +128,10 @@ func (p *Panel) BalanceStart() balanceJob {
 		StartedAt: now,
 		Concurrency: pace.Concurrency, GapMinSec: pace.GapMin.Seconds(), GapMaxSec: pace.GapMax.Seconds(),
 	}
+	out := t.st
+	t.mu.Unlock()
 	go p.runBalanceJob(uids, pace)
-	return t.st
+	return out
 }
 
 // BalanceStatus 返回任务快照。settleAll=true 时（来自前端轮询）顺带安排一次短补发：
@@ -196,6 +195,16 @@ func (p *Panel) BalanceStop() balanceJob {
 // runBalanceJob 串行刷一遍，中间按 balanceGapMin~Max 的随机间隔等。
 func (p *Panel) runBalanceJob(uids []string, pace scheduler.Pace) {
 	t := &p.bal
+	// 在后台等 refreshLock：周期刷新正在跑时，面板任务等它跑完再开始，
+	// 保证两条链路不同时打余额接口。等待只影响真正的工作，不影响接口返回。
+	unlock := t.unlock
+	if p.cfg.Scheduler != nil {
+		p.cfg.Scheduler.LockBalanceRefresh()
+		unlock = p.cfg.Scheduler.UnlockBalanceRefresh
+		t.mu.Lock()
+		t.unlock = unlock
+		t.mu.Unlock()
+	}
 	defer func() {
 		t.mu.Lock()
 		if t.settle != nil {
@@ -210,9 +219,8 @@ func (p *Panel) runBalanceJob(uids []string, pace scheduler.Pace) {
 			t.st.EndedAt = time.Now()
 		}
 		s := t.st
-		if t.unlock != nil {
-			t.unlock()
-			t.unlock = nil
+		if unlock != nil {
+			unlock()
 		}
 		t.mu.Unlock()
 		log.Printf("[balance] 刷新全部完成：共 %d 个（成功 %d / 失败 %d / 跳过 %d）%s",
