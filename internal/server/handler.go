@@ -220,7 +220,7 @@ func (h *Handler) mapModel(model, realm string) (string, error) {
 	}
 	if !ok {
 		// 目录查不到再走别名表（Claude Code / Cursor 写死的 gpt-4o、claude-* 等）。
-		// 别名目标（raccoon-chat-ml-5-5）可能不在目录里但上游实测接受，所以直接放行。
+		// 别名目标统一指向 upstream.DefaultConfigName（目录里实测存在的模型）。
 		if alias, ok2 := aliasModel(realm, model); ok2 {
 			return alias, nil
 		}

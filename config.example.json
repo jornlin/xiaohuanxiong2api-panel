@@ -20,7 +20,12 @@
     "checkin_enabled": true,
     "keepalive_enabled": true,
     "balance_refresh_enabled": true,
-    "balance_refresh_minutes": 5
+    "balance_refresh_minutes": 5,
+    "balance_refresh": {
+      "concurrency": 1,
+      "gap_min_seconds": 1,
+      "gap_max_seconds": 2
+    }
   },
   "upstream": {
     "timeout_seconds": 120,
@@ -43,7 +48,9 @@
     "degrade_cooldown_max": "2h",
     "idle_weight_per_hour": 0.5,
     "idle_weight_max": 5,
-    "expiring_soon": "168h"
+    "expiring_soon": "168h",
+    "prefer_daily_quota": true,
+    "daily_tail_points": 0
   },
   "session_sticky": {
     "enabled": true,
@@ -53,5 +60,11 @@
   "prompt": {
     "mode": "passthrough",
     "file": ""
+  },
+  "logging": {
+    "request_client_info": true,
+    "request_archive_enabled": true,
+    "request_archive_retention_days": 7,
+    "request_archive_max_mb": 64
   }
 }
