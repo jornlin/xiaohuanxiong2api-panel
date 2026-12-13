@@ -191,6 +191,7 @@ func main() {
 		CheckinEnabled:         cfg.Schedule.CheckinEnabled,
 		KeepaliveEnabled:       cfg.Schedule.KeepaliveEnabled,
 		BalanceRefreshInterval: cfg.BalanceRefreshInt,
+		BalancePace:            paceOf(cfg),
 	})
 
 	h := server.NewHandler(server.Config{
@@ -252,9 +253,12 @@ func main() {
 				PromptText:   next.PromptText,
 				APIKey:       next.APIKey,
 			})
+			// force = 本次保存改了余额刷新的节奏或周期：让周期刷新从现在重新计时
+			// （否则把 4 小时改成 10 分钟还要等满 4 小时才生效）。
 			sch.ApplySchedule(next.Schedule.CheckinEnabled, next.Schedule.CheckinHours,
 				next.Schedule.KeepaliveEnabled, next.Schedule.KeepaliveHours,
-				next.BalanceRefreshInt)
+				next.BalanceRefreshInt, paceOf(next),
+				next.BalanceRefreshInt != cfg.BalanceRefreshInt || paceOf(next) != paceOf(cfg))
 			pn.ApplyAPIKey(next.APIKey) // 面板自己也认新密钥，否则保存完就把自己挡在门外
 			applyUpstream(up, next)
 			sess.Apply(session.Config{Enabled: next.SessionSticky.Enabled, TTL: next.SessionTTL})
@@ -291,4 +295,16 @@ func main() {
 		log.Fatalf("http: %v", err)
 	}
 	log.Printf("bye")
+}
+
+
+// paceOf 把配置里的余额刷新节奏转成调度器口径。
+// 用时长而不是小数秒：配置里是秒（可以是 1.5），运行时一律按 Duration 比较与取随机。
+func paceOf(c *Config) scheduler.Pace {
+	if c == nil {
+		return scheduler.Pace{Concurrency: 1}
+	}
+	b := c.Schedule.BalanceRefresh
+	sec := func(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
+	return scheduler.Pace{Concurrency: b.Concurrency, GapMin: sec(b.GapMinSeconds), GapMax: sec(b.GapMaxSeconds)}.Normalize()
 }

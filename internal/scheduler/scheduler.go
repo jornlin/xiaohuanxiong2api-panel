@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
@@ -36,6 +37,46 @@ type Config struct {
 
 	// BalanceRefreshInterval > 0 时按它周期刷余额（0 = 不启动）。
 	BalanceRefreshInterval time.Duration
+	// BalancePace 余额刷新的节奏（并发 + 号间间隔）。周期刷新（RunBalanceRefresh）与
+	// 面板「刷新积分」（Panel 的串行队列）共用这一份：两条链路打的是同一个接口、同一个出口，
+	// 各调各的等于节奏翻倍。
+	BalancePace Pace
+}
+
+// Pace 余额刷新的节奏。Concurrency 个并发一起跑，每完成一个号再随机等 [GapMin, GapMax]。
+//
+// 零值 = 串行、不等待；调用方（cmd/server）负责从配置填好默认值。
+type Pace struct {
+	Concurrency int
+	GapMin      time.Duration
+	GapMax      time.Duration
+}
+
+// Normalize 把非法值兜底成最保守的安全形状（串行、1~2s），免得零值/负值让全池瞬间连打。
+func (p Pace) Normalize() Pace {
+	if p.Concurrency <= 0 {
+		p.Concurrency = 1
+	}
+	if p.Concurrency > 8 {
+		p.Concurrency = 8
+	}
+	if p.GapMin < 0 {
+		p.GapMin = 0
+	}
+	if p.GapMax < p.GapMin {
+		p.GapMax = p.GapMin
+	}
+	return p
+}
+
+// Gap 取下一个号启动前的随机等待；节奏均匀分布在 [GapMin, GapMax]。
+// 固定间隔本身就是特征，所以不是取中间值。
+func (p Pace) Gap() time.Duration {
+	p = p.Normalize()
+	if p.GapMax <= p.GapMin {
+		return p.GapMin
+	}
+	return p.GapMin + time.Duration(rand.Int64N(int64(p.GapMax-p.GapMin)+1))
 }
 
 // 面板签到可辨识的账号状态。
@@ -58,6 +99,9 @@ type Scheduler struct {
 	// 「秒级内的第二次 claim 会延长限流窗口」——所以同一任务同时只允许一轮。
 	checkinLock sync.Mutex
 	refreshLock sync.Mutex
+	// balanceEpoch 每次「余额刷新设置被改」时 +1：余额循环看到它变了就把本轮计时器归零
+	// （4 小时间隔改完还等满 4 小时才生效，是这条任务最容易踩的坑）。
+	balanceEpoch atomic.Uint64
 }
 
 // New 构建。
@@ -83,18 +127,35 @@ func (s *Scheduler) wakeup() <-chan struct{} {
 // 只换排程段：Pool/Upstream 是进程级依赖，不随配置改。时点落盘前已由 config 层校验
 // （0-23、关闭的任务允许时点非法），这里不再二次校验。
 func (s *Scheduler) ApplySchedule(checkinEnabled bool, checkinHours []int,
-	keepaliveEnabled bool, keepaliveHours []int, balanceInterval time.Duration) {
+	keepaliveEnabled bool, keepaliveHours []int, balanceInterval time.Duration,
+	pace Pace, force bool) {
 	s.mu.Lock()
 	s.cfg.CheckinEnabled = checkinEnabled
 	s.cfg.CheckinHours = append([]int(nil), checkinHours...)
 	s.cfg.KeepaliveEnabled = keepaliveEnabled
 	s.cfg.KeepaliveHours = append([]int(nil), keepaliveHours...)
+	intervalChanged := s.cfg.BalanceRefreshInterval != balanceInterval
 	s.cfg.BalanceRefreshInterval = balanceInterval
+	s.cfg.BalancePace = pace.Normalize()
+	// force 只在「用户本次确实改了余额刷新相关设置」时为 true（由 cmd/server 判定），
+	// 用来让下一轮计时从现在开始重新算。只是改了签到时点时不 force，否则余额刷新会被
+	// 无关的保存重置时钟。
+	restartBalance := force || intervalChanged
 	s.mu.Unlock()
+	if restartBalance {
+		s.balanceEpoch.Add(1)
+	}
 	s.wakeMu.Lock()
 	close(s.wakeCh)
 	s.wakeCh = make(chan struct{})
 	s.wakeMu.Unlock()
+}
+
+// Pace 返回当前节奏（周期刷新与面板队列共用）。
+func (s *Scheduler) Pace() Pace {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.BalancePace.Normalize()
 }
 
 // allHours 当前启用的全部触发时点（两个任务都关掉时为空 → 主循环无事可做）。
@@ -339,6 +400,9 @@ func (s *Scheduler) runBalanceLoop(ctx context.Context) {
 			}
 			continue
 		}
+		// 记下本轮的 epoch：等待期间用户改了间隔，醒来后不能接着等剩下的那截
+		// （把 4 小时改成 10 分钟，却还要等满 4 小时才生效）。
+		epoch := s.balanceEpoch.Load()
 		t := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
@@ -346,10 +410,33 @@ func (s *Scheduler) runBalanceLoop(ctx context.Context) {
 			return
 		case <-wake:
 			t.Stop()
+			if s.balanceEpoch.Load() != epoch {
+				continue // 回到循环顶部：按新的 interval 重新开计时
+			}
 		case <-t.C:
-			s.RunBalanceRefresh()
+			s.runBalanceRefreshCycle()
 		}
 	}
+}
+
+// LockBalanceRefresh / UnlockBalanceRefresh 供面板「刷新积分」队列占住刷新通道。
+//
+// 面板任务开始前调用，结束时解锁。周期刷新看到锁被占就跳过本轮（下一轮照常），
+// 保证任何时刻最多只有一条链路在打余额接口——两条链路各算各的节奏时，
+// 上游看到的实际频率是两者之和。
+func (s *Scheduler) LockBalanceRefresh()   { s.refreshLock.Lock() }
+func (s *Scheduler) UnlockBalanceRefresh() { s.refreshLock.Unlock() }
+
+// runBalanceRefreshCycle 跑一轮周期刷新。与面板「刷新积分」互斥：
+// 两边打的是同一个余额接口、同一个出口，同时跑等于把频率翻倍。
+// 面板那边正在跑时跳过本轮（下一轮照常），不排队。
+func (s *Scheduler) runBalanceRefreshCycle() {
+	if !s.refreshLock.TryLock() {
+		log.Printf("balance refresh: 面板刷新进行中，跳过这一轮")
+		return
+	}
+	defer s.refreshLock.Unlock()
+	s.RunBalanceRefresh()
 }
 
 // entUsageOf 拉一次额度并写进池子，返回**口径感知**的快照。
@@ -388,31 +475,76 @@ func (s *Scheduler) entUsageOf(uid string, a *auth.Auth) (upstream.EntUsage, err
 // （用户手动签到就是为了解冻），套到周期刷新上会让熔断/降权/计划冷却每 5 分钟被清一次，
 // 等于这些机制不存在。
 func (s *Scheduler) RunBalanceRefresh() int {
-	failed := 0
-	first := true
+	run := s.RunBalanceRefreshPaced(s.Pace())
+	return len(run.Failed)
+}
+
+// BalanceRun 一次全池刷新的结果。
+type BalanceRun struct {
+	Total  int
+	OK     int
+	Failed []string // 失败的 uid，按失败先后
+}
+
+// RunBalanceRefreshPaced 按给定节奏刷一遍全池，返回统计。
+//
+// 节奏（并发数 + 号间随机间隔）来自配置，面板的串行队列也用同一个 Pace，
+// 两条链路打的是同一个余额接口。默认串行 + 1~2 秒：全池瞬间连发几十个余额请求
+// 会被网关按频率拦成 403（实测 52 个号连查后 balance/setting_info 同时 403 一段时间）。
+//
+// 并发 > 1 时，每**启动**一个号前等一个随机间隔，所以是「平均每 gap 秒发出一个请求」，
+// 同时在途的请求数被 Concurrency 卡住——高并发 + 大间隔是「批量发出、慢慢等结果」，
+// 不是「一口气全发」。
+func (s *Scheduler) RunBalanceRefreshPaced(pace Pace) BalanceRun {
+	pace = pace.Normalize()
+	type job struct{ uid string; a *auth.Auth }
+	jobs := make([]job, 0, 64)
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled {
 			continue
 		}
-		a := s.cfg.Pool.AuthByUID(st.UID)
-		if a == nil {
-			continue
-		}
-		// 号与号之间留节奏：全池瞬间连发几十个余额请求会被网关按频率拦成 403
-		// （实测 52 个号连查后，balance/setting_info 同时 403 一段时间）。
-		if !first {
-			time.Sleep(1500 * time.Millisecond)
-		}
-		first = false
-		if _, err := s.entUsageOf(st.UID, a); err != nil {
-			failed++
-			continue
+		if a := s.cfg.Pool.AuthByUID(st.UID); a != nil {
+			jobs = append(jobs, job{uid: st.UID, a: a})
 		}
 	}
-	if failed > 0 {
-		log.Printf("balance refresh: %d 个账号查询失败", failed)
+
+	var (
+		mu     sync.Mutex
+		result = BalanceRun{Total: len(jobs)}
+	)
+	// sem 是「在途名额」：拿不到就在这等着，拿到之后再去等间隔——
+	// 这样无论账号多少，同时在途数都不会超过 Concurrency。
+	sem := make(chan struct{}, pace.Concurrency)
+	var wg sync.WaitGroup
+	for i, j := range jobs {
+		if i > 0 {
+			gap := pace.Gap()
+			if gap > 0 {
+				time.Sleep(gap)
+			}
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			_, err := s.entUsageOf(j.uid, j.a)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				result.Failed = append(result.Failed, j.uid)
+				return
+			}
+			result.OK++
+		}(j)
 	}
-	return failed
+	wg.Wait()
+	if len(result.Failed) > 0 {
+		log.Printf("balance refresh: %d/%d 个账号查询失败（并发 %d，间隔 %.1f~%.1fs）",
+			len(result.Failed), result.Total, pace.Concurrency,
+			pace.GapMin.Seconds(), pace.GapMax.Seconds())
+	}
+	return result
 }
 
 func contains(hours []int, h int) bool {

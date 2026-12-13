@@ -2,10 +2,11 @@ package panel
 
 import (
 	"log"
-	"math/rand/v2"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/scheduler"
 )
 
 // 刷新全部积分：串行队列 + 进度。
@@ -17,19 +18,36 @@ import (
 // 为什么必须串行：余额接口对同一出口发来的并发/高频请求会按频率拦成 403
 // （实测 52 个号连查后 balance/setting_info 同时 403）。而 v1 balance 一旦 403，
 // UserEntUsageDetail 会把**全池** 30 分钟切到 setting_info——每次刷新连带建一条更宽的
-// 风控痕迹。所以节奏是「一个号跑完 + 随机间隔（默认 1~2s）」。
+// 风控痕迹。所以默认节奏是「一个号跑完 + 随机间隔 1~2 秒」。
 //
-// 间隔取 1~2s 而不是固定 1.5s：固定节拍本身就是特征。浏览器 CDP 场景已实证固定间隔
-// 更容易被识别，这里加 ±250ms 抖动。任务在重启后不恢复（状态只在内存，面板会显示空闲）。
+// 节奏（并发数 + 间隔区间）不在面板里写死：它和周期刷新共用 schedule.balance_refresh
+// 那一份配置（见 Scheduler.Pace），并在运行时持调度器的 refreshLock，保证两条链路
+// 不同时打余额接口。任务在重启后不恢复（状态只在内存，面板会显示空闲）。
 
 const (
-	// 号与号之间的随机间隔下限/上限。低于下限失去节奏，高于上限纯拖时间。
-	balanceGapMin = time.Second
-	balanceGapMax = 2 * time.Second
 	// 连续失败到这个数就中止：403/500 连片出现说明已经触发风控，继续打只会把窗口越撑越长，
 	// 而且异步任务不会自动「稍后再来」——用户看到中止后自己判断何时重试。
+	// 并发 > 1 时阈值按并发数放大（见 abortStreak），否则 2 路并行下 4 个号失败就停、
+	// 单路要 8 个，行为会莫名其妙地随并发数变化。
 	balanceAbortStreak = 8
 )
+
+// balancePace 返回当前节奏：与周期刷新共用调度器里那一份（配置 schedule.balance_refresh）。
+// 调度器未装配时退回「串行 + 1~2 秒」，也就是迁移前的内置行为。
+func (p *Panel) balancePace() scheduler.Pace {
+	if p.cfg.Scheduler != nil {
+		return p.cfg.Scheduler.Pace()
+	}
+	return scheduler.Pace{Concurrency: 1, GapMin: time.Second, GapMax: 2 * time.Second}.Normalize()
+}
+
+// abortStreak 连败中止阈值：随并发数同步放大，保证「同时失败的一整批」不会误触发。
+func abortStreak(concurrency int) int {
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	return balanceAbortStreak * concurrency
+}
 
 // 前端空轮询时的补发间隔：两次轮询之间「当前处理的那一个号」可能已经完成，
 // 不补的话下一次轮询才知道它变成成功/失败。补发也要过间隔，不额外增加请求频率。
@@ -51,6 +69,10 @@ type balanceJob struct {
 	Aborted string `json:"aborted,omitempty"`
 	// Error 是最近一次失败的账号与原因，任务结束后仍保留（用户能看见「为什么失败」）。
 	Error string `json:"error,omitempty"`
+	// Concurrency/GapMinSec/GapMaxSec 本轮实际使用的节奏（来自 schedule.balance_refresh）。
+	Concurrency int     `json:"concurrency"`
+	GapMinSec   float64 `json:"gap_min_sec"`
+	GapMaxSec   float64 `json:"gap_max_sec"`
 }
 
 // balTask 后台任务状态。整块由 mu 保护：调度器与面板回调都可能写。
@@ -62,6 +84,9 @@ type balTask struct {
 	wake    chan struct{}
 	// settleTimer 前端轮询回调里的补发定时器句柄（用于 Stop 时取消）。
 	settle *time.Timer
+	// hold 持锁期间：面板队列运行时占着调度器的 refreshLock，周期刷新看到它就不启动，
+	// 避免两条链路同时打余额接口（节奏各算各的 = 实际频率翻倍）。
+	unlock func()
 }
 
 // BalanceStart 启动一轮「刷新全部积分」。已有任务在跑时返回 running=true 与当前快照，
@@ -88,6 +113,14 @@ func (p *Panel) BalanceStart() balanceJob {
 		}
 		uids = append(uids, st.UID)
 	}
+	pace := p.balancePace()
+	// 抢调度器的 refreshLock：抢不到说明周期刷新正在跑。周期刷新是后台行为，
+	// 用户点按钮是显式意图，所以这里让周期那轮自然跑完（面板任务会等它），
+	// 不取消它——取消会让一轮已经刷了一半的周期刷新白白浪费掉上游请求配额。
+	if p.cfg.Scheduler != nil {
+		p.cfg.Scheduler.LockBalanceRefresh()
+		t.unlock = p.cfg.Scheduler.UnlockBalanceRefresh
+	}
 	now := time.Now()
 	t.running = true
 	t.stop = make(chan struct{})
@@ -96,8 +129,9 @@ func (p *Panel) BalanceStart() balanceJob {
 	t.st = balanceJob{
 		Running: true, Total: len(uids) + skipped, Skipped: skipped,
 		StartedAt: now,
+		Concurrency: pace.Concurrency, GapMinSec: pace.GapMin.Seconds(), GapMaxSec: pace.GapMax.Seconds(),
 	}
-	go p.runBalanceJob(uids)
+	go p.runBalanceJob(uids, pace)
 	return t.st
 }
 
@@ -160,7 +194,7 @@ func (p *Panel) BalanceStop() balanceJob {
 }
 
 // runBalanceJob 串行刷一遍，中间按 balanceGapMin~Max 的随机间隔等。
-func (p *Panel) runBalanceJob(uids []string) {
+func (p *Panel) runBalanceJob(uids []string, pace scheduler.Pace) {
 	t := &p.bal
 	defer func() {
 		t.mu.Lock()
@@ -176,19 +210,53 @@ func (p *Panel) runBalanceJob(uids []string) {
 			t.st.EndedAt = time.Now()
 		}
 		s := t.st
+		if t.unlock != nil {
+			t.unlock()
+			t.unlock = nil
+		}
 		t.mu.Unlock()
 		log.Printf("[balance] 刷新全部完成：共 %d 个（成功 %d / 失败 %d / 跳过 %d）%s",
 			s.Total, s.OK, s.Failed, s.Skipped, s.Aborted)
 	}()
 
-	streak := 0
+	pace = pace.Normalize()
+	limit := abortStreak(pace.Concurrency)
+
+	var (
+		mu        sync.Mutex // 只保护下面这几个计数，和 t.mu 分开避免锁顺序问题
+		streak    int
+		finished  int
+		aborted   bool
+	)
+	// sem 限制同时在途的请求数；发号顺序就是 uids 的顺序，配合随机间隔实现
+	// 「平均每 gap 秒发出一个请求，同时在途不超过 Concurrency」。
+	sem := make(chan struct{}, pace.Concurrency)
+	var wg sync.WaitGroup
+
+	stop := p.balStopCh()
+dispatch:
 	for i, uid := range uids {
-		if !p.balancedSleep(gapOf(i)) {
-			return // 用户点了中止
+		if i > 0 {
+			if !p.balancedSleep(pace.Gap()) {
+				break // 用户点了中止：尚未发出的号全部放弃
+			}
 		}
-		st, _ := p.cfg.Pool.Status(uid)
+		mu.Lock()
+		stopEarly := aborted
+		mu.Unlock()
+		if stopEarly {
+			break
+		}
+		// 等到有名额才开始。中止时也立刻退出，不等还没发出的号
+		// （在途的那几个请求照常跑完、计入统计，见 BalanceStop）。
+		select {
+		case sem <- struct{}{}:
+		case <-stop:
+			break dispatch
+		}
+
 		label := uid
-		if st.Nickname != "" {
+		if st, _ := p.cfg.Pool.Status(uid); st.Nickname != "" {
 			label = st.Nickname + " · " + uid
 		}
 		t.mu.Lock()
@@ -196,28 +264,46 @@ func (p *Panel) runBalanceJob(uids []string) {
 		t.st.CurrentAt = time.Now()
 		t.mu.Unlock()
 
-		err := p.refreshBalance(uid)
-		t.mu.Lock()
-		t.st.Done++
-		if err != nil {
-			t.st.Failed++
-			streak++
-			t.st.Error = label + "：" + publicErr(err)
-			if streak >= balanceAbortStreak && i < len(uids)-1 {
-				t.st.Aborted = "连续 " + strconv.Itoa(streak) + " 个账号刷新失败（疑似触发上游频率风控），已提前停止"
-				t.mu.Unlock()
-				return
+		wg.Add(1)
+		go func(uid, label string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			err := p.refreshBalance(uid)
+
+			mu.Lock()
+			defer mu.Unlock()
+			t.mu.Lock()
+			t.st.Done++
+			finished++
+			if err != nil {
+				t.st.Failed++
+				streak++
+				t.st.Error = label + "：" + publicErr(err)
+				if streak >= limit && finished < len(uids) {
+					t.st.Aborted = "连续 " + strconv.Itoa(streak) + " 个账号刷新失败（疑似触发上游频率风控），已提前停止"
+					aborted = true
+				}
+			} else {
+				t.st.OK++
+				streak = 0
 			}
-		} else {
-			t.st.OK++
-			streak = 0
-		}
-		snap := t.st
-		t.mu.Unlock()
-		if err != nil {
-			log.Printf("[balance] %s 刷新失败：%v（%d/%d）", uid, err, snap.Done, snap.Total)
-		}
+			done, total := t.st.Done, t.st.Total
+			t.mu.Unlock()
+			if err != nil {
+				log.Printf("[balance] %s 刷新失败：%v（%d/%d）", uid, err, done, total)
+			}
+		}(uid, label)
 	}
+	wg.Wait()
+}
+
+// balStopCh 返回本轮的中止通道（用户点「中止」时关闭）。返回 nil 时 select 永远阻塞在另一半。
+func (p *Panel) balStopCh() <-chan struct{} {
+	t := &p.bal
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.stop
 }
 
 // balancedSleep 等 d，但可被 Stop 打断（返回 false 表示被中止）。
@@ -247,13 +333,4 @@ func (p *Panel) balancedSleep(d time.Duration) bool {
 		}
 		return true
 	}
-}
-
-// gapOf 第 i 个号之前的间隔：首个不等；之后 1~2s 随机（见 balanceGapMin/Max）。
-func gapOf(i int) time.Duration {
-	if i == 0 {
-		return 0
-	}
-	span := int64(balanceGapMax - balanceGapMin)
-	return balanceGapMin + time.Duration(rand.Int64N(span+1))
 }

@@ -878,6 +878,19 @@ function balRender(job) {
     (failed ? ' <span class="f">失败 ' + failed + '</span>' : '') +
     (ok ? ' <span class="s">成功 ' + ok + '</span>' : '') +
     (job.skipped ? ' <span class="s">跳过 ' + job.skipped + '</span>' : '');
+  // 当前节奏：并发 + 间隔区间。并发 > 1 用警示色——它不是默认的保守形态。
+  const paceEl = $('balPace');
+  if (paceEl) {
+    const c = Number(job.concurrency || 1);
+    const lo = Number(job.gap_min_sec || 0);
+    const hi = Number(job.gap_max_sec || 0);
+    const gap = lo === hi ? lo + 's' : lo + '~' + hi + 's';
+    paceEl.textContent = '并发 ' + c + ' · 间隔 ' + gap;
+    paceEl.classList.toggle('fast', c > 1);
+    paceEl.title = c > 1
+      ? '同时刷新 ' + c + ' 个账号（设置页 schedule.balance_refresh.concurrency）。并发越高越容易触发频率风控'
+      : '严格串行：一次只刷 1 个账号，号间随机等 ' + gap;
+  }
   $('btnBalStop').hidden = !job.running;
   $('btnBalanceAll').disabled = !!job.running;
   balRowRefresh();
@@ -1954,6 +1967,9 @@ const CFG_MAP = {
   checkin_enabled: ['schedule', 'checkin_enabled'], keepalive_enabled: ['schedule', 'keepalive_enabled'],
   balance_refresh_enabled: ['schedule', 'balance_refresh_enabled'],
   balance_refresh_minutes: ['schedule', 'balance_refresh_minutes'],
+  balance_refresh_concurrency: ['schedule', 'balance_refresh', 'concurrency'],
+  balance_refresh_gap_min: ['schedule', 'balance_refresh', 'gap_min_seconds'],
+  balance_refresh_gap_max: ['schedule', 'balance_refresh', 'gap_max_seconds'],
   // 冷却与熔断
   plan_credit: ['cooldown', 'plan_credit'], soft_rate: ['cooldown', 'soft_rate'],
   soft_rate_max: ['cooldown', 'soft_rate_max'],
