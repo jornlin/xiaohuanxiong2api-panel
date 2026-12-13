@@ -131,10 +131,15 @@ func (p *Panel) BalanceStatus(settle bool) balanceJob {
 }
 
 // BalanceStop 请求中止。当前这个号的请求会跑完，之后不再取下一个。
-// 返回中止后的快照（running=false）。
+//
+// 运行态在点击的瞬间就翻成 false，**不等后台收尾**：余额请求的上游超时是 120 秒，
+// 当当前号正卡在一个慢请求上时，若等它返回才改状态，用户在界面上会看到「正在刷新」
+// 一直不动（实测等了 35 秒），自然以为中止没生效。剩下的这个号的结果照常计入统计
+// （由后台在收尾时写回），只是界面提前显示为停止。
 func (p *Panel) BalanceStop() balanceJob {
 	t := &p.bal
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.stop != nil {
 		select {
 		case <-t.stop:
@@ -142,10 +147,16 @@ func (p *Panel) BalanceStop() balanceJob {
 			close(t.stop)
 		}
 	}
-	s := t.st
-	s.Running = t.running
-	t.mu.Unlock()
-	return s
+	t.running = false
+	t.st.Running = false
+	t.st.Current = ""
+	t.st.CurrentAt = time.Time{}
+	// 用时按「用户点中止的时刻」算，不是按后台真正退出的时刻：卡在慢请求上时
+	// 两者能差到一两分钟，界面上的「用时」要贴近用户的感受。
+	if t.st.EndedAt.IsZero() {
+		t.st.EndedAt = time.Now()
+	}
+	return t.st
 }
 
 // runBalanceJob 串行刷一遍，中间按 balanceGapMin~Max 的随机间隔等。
@@ -161,7 +172,9 @@ func (p *Panel) runBalanceJob(uids []string) {
 		t.st.Running = false
 		t.st.Current = ""
 		t.st.CurrentAt = time.Time{}
-		t.st.EndedAt = time.Now()
+		if t.st.EndedAt.IsZero() {
+			t.st.EndedAt = time.Now()
+		}
 		s := t.st
 		t.mu.Unlock()
 		log.Printf("[balance] 刷新全部完成：共 %d 个（成功 %d / 失败 %d / 跳过 %d）%s",
