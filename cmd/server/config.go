@@ -53,6 +53,20 @@ type Config struct {
 		// BalanceRefresh* 两次签到之间也刷新积分（面板/状态观测更准），不做签到、不刷 token。
 		BalanceRefreshEnabled bool `json:"balance_refresh_enabled"`
 		BalanceRefreshMinutes int  `json:"balance_refresh_minutes"`
+		// BalanceRefresh 是周期刷新与面板「刷新积分」共用的**节奏**参数，改完即时生效。
+		//
+		// 为什么要让两类刷新共用：两条链路打的是同一个余额接口、同一个出口 IP。各调各的
+		// 等于节奏翻倍——周期刷新跑着的同时点面板按钮，上游看到的就是双倍频率。
+		// 现在同时最多只有一个刷新任务在跑（新任务启动时会取消进行中的那个）。
+		BalanceRefresh struct {
+			// Concurrency 同时在途的账号数。默认 1（严格串行，风控最稳）。
+			// 2~3 只在「想快点刷完且未触发风控」时用；多了等于并发打上游，实测连片 403。
+			Concurrency int `json:"concurrency"`
+			// GapMinSeconds/GapMaxSeconds 号与号之间的随机间隔区间（秒），只在任务未被打满时生效。
+			// 用区间而不是固定值：固定节拍本身就是特征。两者相等 = 固定间隔（一般不要）。
+			GapMinSeconds float64 `json:"gap_min_seconds"`
+			GapMaxSeconds float64 `json:"gap_max_seconds"`
+		} `json:"balance_refresh"`
 	} `json:"schedule"`
 
 	Upstream struct {
@@ -157,6 +171,10 @@ func Default() *Config {
 	c.Schedule.KeepaliveEnabled = true
 	c.Schedule.BalanceRefreshEnabled = true
 	c.Schedule.BalanceRefreshMinutes = 5
+	// 节奏默认 = 迁移前的内置行为（串行、号间 1~2 秒），老配置读进来行为不变。
+	c.Schedule.BalanceRefresh.Concurrency = 1
+	c.Schedule.BalanceRefresh.GapMinSeconds = 1
+	c.Schedule.BalanceRefresh.GapMaxSeconds = 2
 	c.Upstream.TimeoutSeconds = 120
 	c.Pool.MaxInFlight = 3
 	c.Pool.BreakerThreshold = 3
@@ -472,6 +490,29 @@ func (c *Config) normalize() error {
 	}
 	if len(c.Schedule.KeepaliveHours) == 0 {
 		c.Schedule.KeepaliveHours = []int{3}
+	}
+	// 节奏参数无论开关开没开都要归一化：开关关着时也要保留用户填的值（重启后不会退回默认），
+	// 而且面板改这两个值会顺带让调度器重新计时（见 Scheduler.ApplySchedule 的 force 参数）。
+	br := &c.Schedule.BalanceRefresh
+	if br.Concurrency <= 0 {
+		br.Concurrency = 1
+	}
+	if br.Concurrency > 8 {
+		return fmt.Errorf("schedule.balance_refresh.concurrency: %d 过大（上限 8；"+
+			"余额接口对并发很敏感，并发高了会被按频率回 403）", br.Concurrency)
+	}
+	if br.GapMinSeconds <= 0 {
+		br.GapMinSeconds = 1
+	}
+	if br.GapMaxSeconds <= 0 {
+		br.GapMaxSeconds = 2
+	}
+	if br.GapMaxSeconds < br.GapMinSeconds {
+		return fmt.Errorf("schedule.balance_refresh: 间隔上限 %.2fs 小于下限 %.2fs",
+			br.GapMaxSeconds, br.GapMinSeconds)
+	}
+	if br.GapMaxSeconds > 300 {
+		return fmt.Errorf("schedule.balance_refresh.gap_max_seconds: %.2fs 过大（上限 300s）", br.GapMaxSeconds)
 	}
 	if c.Schedule.BalanceRefreshEnabled {
 		if c.Schedule.BalanceRefreshMinutes <= 0 {

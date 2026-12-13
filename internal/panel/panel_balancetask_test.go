@@ -3,7 +3,6 @@ package panel
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/pool"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/scheduler"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/upstream"
 )
 
@@ -184,21 +184,52 @@ func TestBalanceStatusSettleOnlyWhileRunning(t *testing.T) {
 	}
 }
 
-// TestBalanceGapJitter：间隔必须在 [1s, 2s] 内且不是恒定值（固定节拍本身就是特征）。
-func TestBalanceGapJitter(t *testing.T) {
-	if g := gapOf(0); g != 0 {
-		t.Errorf("首个号不应等待：%v", g)
-	}
+// TestPaceGapJitter：间隔必须在 [1s, 2s] 内且不是恒定值（固定节拍本身就是特征）。
+// 节奏定义在 scheduler.Pace，周期刷新与面板队列共用同一份。
+func TestPaceGapJitter(t *testing.T) {
+	pace := scheduler.Pace{Concurrency: 1, GapMin: time.Second, GapMax: 2 * time.Second}.Normalize()
 	seen := map[time.Duration]bool{}
-	for i := 1; i < 200; i++ {
-		g := gapOf(i)
-		if g < balanceGapMin || g > balanceGapMax {
+	for i := 0; i < 200; i++ {
+		g := pace.Gap()
+		if g < pace.GapMin || g > pace.GapMax {
 			t.Fatalf("间隔越界：%v", g)
 		}
 		seen[g/time.Millisecond] = true
 	}
 	if len(seen) < 100 {
 		t.Errorf("间隔几乎没抖动（只有 %d 种取值）", len(seen))
+	}
+	// 零值/非法值必须兜底成最保守的形状，而不是「并发 0」「间隔负数」。
+	z := scheduler.Pace{}.Normalize()
+	if z.Concurrency != 1 || z.GapMin < 0 || z.GapMax < z.GapMin {
+		t.Errorf("零值 Pace 没有兜底：%+v", z)
+	}
+	if fixed := (scheduler.Pace{Concurrency: 1, GapMin: 3 * time.Second, GapMax: 3 * time.Second}).Normalize(); fixed.Gap() != 3*time.Second {
+		t.Errorf("上下限相等时应是固定间隔：%v", fixed.Gap())
+	}
+}
+
+// TestBalancePaceFromConfig：面板队列的节奏必须取自调度器（与周期刷新同源），
+// 不是面板自己写死的一对常量。
+func TestBalancePaceFromConfig(t *testing.T) {
+	// 假上游每次请求睡 200ms：真实接口也要 0.3s 左右，太快的话前一个请求在下一次
+	// 发号之前就返回了，并发数根本考不出来（会把「测试环境太快」误判成「并发没生效」）。
+	pn, _, maxInflight := balTestPanel(t, 6, func(w http.ResponseWriter, r *http.Request) bool {
+		time.Sleep(200 * time.Millisecond)
+		return false
+	})
+	pn.cfg.Scheduler = scheduler.New(scheduler.Config{
+		Pool: pn.cfg.Pool, Upstream: pn.cfg.Upstream,
+		BalancePace: scheduler.Pace{Concurrency: 3, GapMin: 0, GapMax: 0},
+	})
+	j := pn.BalanceStart()
+	if j.Concurrency != 3 {
+		t.Fatalf("快照里的并发数应来自配置：%+v", j)
+	}
+	waitJob(t, pn, 30*time.Second)
+	// 并发 3 时必须真的并行过（否则配置只是显示、没生效）。
+	if maxInflight.Load() < 2 {
+		t.Errorf("配置并发 3，但观测到的最大在途只有 %d", maxInflight.Load())
 	}
 }
 
@@ -235,11 +266,10 @@ func TestBalanceTagUsesHeaderIndex(t *testing.T) {
 	if !strings.Contains(html, `<th data-sort="status">状态</th>`) {
 		t.Fatal("账号表头里找不到「状态」列，balStatusCell 依赖这段文字定位")
 	}
-	js, err := os.ReadFile("app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(js)
+	// 用 go:embed 进来的同一份 appJS，而不是 os.ReadFile("app.js")：
+	// 后者依赖当前工作目录，`go test -c` 产出的二进制换目录跑就必然失败
+	// （看起来像测试挂了，其实读的是别处的文件）。
+	src := string(appJS)
 	if strings.Contains(src, "tr.children[3]") {
 		t.Error("balMarkRow 又按固定下标取单元格了")
 	}

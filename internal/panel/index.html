@@ -698,6 +698,12 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .bal-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .bal-txt b { color: var(--ink); font-weight: 550; }
 .bal-num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink); }
+/* 节奏标记：并发不全是 1 时给个提示色——用户应当一眼看出「现在不是最保守的串行」。 */
+.bal-pace {
+  font-family: var(--mono); font-size: 11.5px; white-space: nowrap; color: var(--ink-3);
+  padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px;
+}
+.bal-pace.fast { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
 .bal-num .f { color: var(--bad); }
 .bal-num .s { color: var(--ink-3); }
 @media (prefers-reduced-motion: reduce) { .bal-dot { animation: none; } }
@@ -952,6 +958,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <i class="bal-fill" id="balFill"></i>
           <span class="bal-dot" id="balDot" aria-hidden="true"></span>
           <span class="bal-txt" id="balTxt">刷新积分</span>
+          <span class="bal-pace" id="balPace" title="本轮使用的节奏（来自设置页：同时刷新账号数 + 号间间隔区间）"></span>
           <span class="grow"></span>
           <span class="bal-num" id="balNum"></span>
           <button class="xs ghost" id="btnBalStop" title="中止：当前这个号跑完就停，不再取下一个">中止</button>
@@ -1066,9 +1073,21 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             <div class="grid3">
               <label class="fld"><span class="lb">刷新间隔（分钟）</span>
                 <input name="balance_refresh_minutes" type="number" min="1" placeholder="5">
-                <span class="hint">两次签到之间也保持余额新鲜</span></label>
+                <span class="hint">两次签到之间也保持余额新鲜。全池跑一轮需要的时长见下方说明</span></label>
             </div>
-            <div class="hint">签到错过时点会在进程启动时补跑一轮；周期刷新只更新余额，<b>不解除</b>熔断/降权/权益冷却。</div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">同时刷新账号数</span>
+                <input name="balance_refresh_concurrency" type="number" min="1" max="8" step="1" placeholder="1">
+                <span class="hint">1 = 严格串行（最稳）。余额接口对并发很敏感，2~3 只在未触发风控时用</span></label>
+              <label class="fld"><span class="lb">号间间隔下限（秒）</span>
+                <input name="balance_refresh_gap_min" type="number" min="0.1" max="300" step="0.1" placeholder="1">
+                <span class="hint">每个号开始前随机等待，区间内取值</span></label>
+              <label class="fld"><span class="lb">号间间隔上限（秒）</span>
+                <input name="balance_refresh_gap_max" type="number" min="0.1" max="300" step="0.1" placeholder="2">
+                <span class="hint">与下限相等 = 固定间隔；建议保留抖动，固定节拍更易被识别</span></label>
+            </div>
+            <div class="hint" id="balPaceHint">签到错过时点会在进程启动时补跑一轮；周期刷新只更新余额，<b>不解除</b>熔断/降权/权益冷却。
+              周期刷新与账号池的「刷新积分」共用同一套节奏，且同一时刻只会有一条在跑。</div>
           </div>
         </div>
 

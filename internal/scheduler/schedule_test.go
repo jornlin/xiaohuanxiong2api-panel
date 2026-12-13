@@ -15,7 +15,7 @@ func TestWakeBroadcast(t *testing.T) {
 	s := New(Config{})
 	first, second := s.wakeup(), s.wakeup()
 
-	s.ApplySchedule(false, nil, false, nil, 0)
+	s.ApplySchedule(false, nil, false, nil, 0, Pace{}, false)
 	for i, ch := range []<-chan struct{}{first, second} {
 		select {
 		case <-ch:
@@ -26,7 +26,7 @@ func TestWakeBroadcast(t *testing.T) {
 
 	// 换代之后重新取的通道还能收到下一次广播（不能等已关闭的旧 chan）。
 	third := s.wakeup()
-	s.ApplySchedule(true, []int{9}, true, []int{3}, time.Minute)
+	s.ApplySchedule(true, []int{9}, true, []int{3}, time.Minute, Pace{}, false)
 	select {
 	case <-third:
 	case <-time.After(time.Second):
@@ -61,7 +61,7 @@ func TestApplyScheduleHot(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	sch.ApplySchedule(true, []int{9}, true, []int{3}, time.Minute)
+	sch.ApplySchedule(true, []int{9}, true, []int{3}, time.Minute, Pace{}, false)
 	st := sch.Status()
 	if !st.CheckinEnabled || !st.KeepaliveEnabled {
 		t.Fatalf("开关没热生效: %+v", st)
@@ -79,8 +79,8 @@ func TestApplyScheduleHot(t *testing.T) {
 	// 连改两次：close+换代，不阻塞。
 	freed := make(chan struct{})
 	go func() {
-		sch.ApplySchedule(false, nil, true, []int{4}, 0)
-		sch.ApplySchedule(true, []int{10}, false, nil, 2*time.Minute)
+		sch.ApplySchedule(false, nil, true, []int{4}, 0, Pace{}, false)
+		sch.ApplySchedule(true, []int{10}, false, nil, 2*time.Minute, Pace{}, false)
 		close(freed)
 	}()
 	select {
