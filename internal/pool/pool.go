@@ -390,6 +390,13 @@ func (p *Pool) ApplyLimits(l Limits) {
 	if l.SoftCooldownMax > 0 {
 		cur.SoftCooldownMax = l.SoftCooldownMax
 	}
+	// PreferDaily 是 bool，零值「未设置」与显式 false 无法区分；调用点只有 limitsOf
+	// （启动 + 面板保存）一处，整结构体来自配置，直接覆盖即可。以前漏了这两行，
+	// 面板「优先消耗每日/限时积分」开关永远写不进内存。
+	cur.PreferDaily = l.PreferDaily
+	if l.DailyTailPoints >= 0 {
+		cur.DailyTailPoints = l.DailyTailPoints
+	}
 	p.lim = cur
 }
 
@@ -544,10 +551,13 @@ var minPickGap = 100 * time.Millisecond
 // 国际版免费号 credits 恒 0，在乘性权重下权重恒 0，更是永久饿死。
 // 加权随机把「积分高的号分到更多流量」变成概率而非独占。
 func (p *Pool) drawLocked(cands []*entry, now time.Time) *entry {
-	var maxCredits int64
+	var maxCredits, maxDaily int64
 	for _, e := range cands {
 		if c := e.spendableCredits(); c > maxCredits {
 			maxCredits = c
+		}
+		if d := e.daily; d > maxDaily {
+			maxDaily = d
 		}
 	}
 	type weighted struct {
@@ -556,7 +566,7 @@ func (p *Pool) drawLocked(cands []*entry, now time.Time) *entry {
 	}
 	ws := make([]weighted, 0, len(cands))
 	for _, e := range cands {
-		ws = append(ws, weighted{e: e, w: p.weight(e, maxCredits, now)})
+		ws = append(ws, weighted{e: e, w: p.weight(e, maxCredits, maxDaily, now)})
 	}
 	// 权重降序 + uid 兜底：抽签按前缀和取，顺序决定「r=0 时谁中签」，
 	// 排序使注入定值随机源的测试得到确定的 argmax 语义（见 pickRandInt64N）。
@@ -669,13 +679,13 @@ func (e *entry) spendableCredits() int64 {
 //	           随机抽签下不存在「重启打乱固定顺序」的问题。
 //
 // 权重只影响抽中概率，不影响正确性：真正没额度的号会在 1005 时被硬冷却踢出候选。
-func (p *Pool) weight(e *entry, maxCredits int64, now time.Time) float64 {
+func (p *Pool) weight(e *entry, maxCredits, maxDaily int64, now time.Time) float64 {
 	w := 1.0
-	// 每日赠送/限时积分优先：只要这一桶还有「像样」的余额（> 尾巴阈值），就显著
-	// 加权，让消耗落在会过期的积分上；用完（≤阈值）后自然回落，不会为了几十分
-	// 把号钉死。拆分来自 v1 balance；拿不到快照时 daily=0，等同于关闭该策略。
-	if p.lim.PreferDaily && e.unit != "usd" && e.daily > p.lim.DailyTailPoints {
-		w += 25
+	// 每日赠送/限时积分优先：按 daily 占候选池内最大 daily 的比例加权（0~25），
+	// 每日分越多的号越先被选中；用完（≤尾巴阈值）后自然回落，不会为了几十分把号
+	// 钉死。拆分来自 v1 balance；拿不到快照时 daily=0，等同于关闭该策略。
+	if p.lim.PreferDaily && e.unit != "usd" && e.daily > p.lim.DailyTailPoints && maxDaily > 0 {
+		w += float64(e.daily) / float64(maxDaily) * 25
 	}
 	switch {
 	case e.unit == "usd" && e.limitUSD > 0:

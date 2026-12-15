@@ -108,8 +108,8 @@ func TestLatencyWeight(t *testing.T) {
 	}
 	now := time.Now()
 	p.mu.RLock()
-	wf := p.weight(p.byUID["fast"], 0, now)
-	ws := p.weight(p.byUID["slow"], 0, now)
+	wf := p.weight(p.byUID["fast"], 0, 0, now)
+	ws := p.weight(p.byUID["slow"], 0, 0, now)
 	p.mu.RUnlock()
 	if wf <= ws {
 		t.Fatalf("快账号权重应更高：fast=%v slow=%v", wf, ws)
