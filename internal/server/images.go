@@ -2,7 +2,7 @@
 //
 // 与 chatCompletions 共用同一套账号池（选号 / 在途名额 / 冷却 / 轮转），只是出站换成
 // upstream.ImageGen。三条与对话不同的地方：
-//   - 超时：生图 17–85s，upstream 侧用独立的 300s，不占用 chat 的短请求超时；
+//   - 超时：生图 low 17–35s / high 110–260s，upstream 侧用独立 300s 与独立 Transport；
 //   - 失败语义：上游繁忙回 502，这是可重试错误 → 换号退避，而不是罚号；
 //   - 台账：生图也计积分（上游 usage 里有 image_tokens），必须记进 usage，否则面板漏账。
 package server
@@ -23,14 +23,13 @@ import (
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/usage"
 )
 
-// imageRequest 入站体（OpenAI 兼容）。model 上游不认，只为兼容与台账留痕。
+// imageRequest 入站体。只声明网关真正会读的字段：model / n / response_format
+// 上游都不认（n 恒为 1 —— 上游多张无效；response_format 恒为 b64_json —— 上游
+// url 字段实测恒为 null），json.Unmarshal 默认忽略未知字段，不声明也能收。
 type imageRequest struct {
-	Prompt         string `json:"prompt"`
-	Model          string `json:"model"`
-	Size           string `json:"size"`
-	Quality        string `json:"quality"`
-	N              int    `json:"n"`
-	ResponseFormat string `json:"response_format"`
+	Prompt  string `json:"prompt"`
+	Size    string `json:"size"`
+	Quality string `json:"quality"`
 }
 
 // maxImageEditsBytes 图生图请求体上限：一张 1024² PNG 约 1–2MB，多图参考按 24MB 兜底。
