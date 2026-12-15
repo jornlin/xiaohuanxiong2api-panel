@@ -92,6 +92,9 @@ func NewHandler(cfg Config) *Handler {
 	// Claude Code 会先问上下文占多少 token 再决定要不要压缩；上游没有计数接口，本地估算。
 	h.mux.HandleFunc("POST /v1/messages/count_tokens", h.withAnthropicAuth(h.countTokens))
 	h.mux.HandleFunc("POST /messages/count_tokens", h.withAnthropicAuth(h.countTokens))
+	// 生图：与 chat 共用账号池，但出站走 upstream.ImageGen（独立 300s 超时）。
+	h.mux.HandleFunc("POST /v1/images/generations", h.withAuth(h.imagesGenerations))
+	h.mux.HandleFunc("POST /v1/images/edits", h.withAuth(h.imagesEdits))
 	h.mux.HandleFunc("GET /v1/models", h.withAuth(h.models))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
@@ -256,6 +259,17 @@ func (h *Handler) modelList() []map[string]any {
 			"credits":           mi.Credits,
 		})
 	}
+	// 生图模型：上游目录里没有（它不在 chat 目录里），但客户端要能在 /v1/models 里
+	// 发现它才能选。capability 标 image_generation，与 chat 模型区分开。
+	out = append(out, map[string]any{
+		"id":         upstream.ImageModel,
+		"object":     "model",
+		"created":    1753600000,
+		"owned_by":   "raccoon-cn",
+		"capability": "image_generation",
+		"vision":     false,
+		"reasoning":  false,
+	})
 	return out
 }
 
@@ -293,6 +307,16 @@ func (h *Handler) Models() []map[string]any {
 		}
 		out = append(out, entry)
 	}
+	// 生图模型同样要出现在面板「模型」页：它不是 chat 目录的一部分，单独补一条。
+	out = append(out, map[string]any{
+		"id":             upstream.ImageModel,
+		"name":           "生图（Azure OpenAI ImageGen）",
+		"object":         "model",
+		"function":       "raccoon",
+		"capability":     "image_generation",
+		"supports_image": false,
+		"credits":        "x1.0",
+	})
 	return out
 }
 

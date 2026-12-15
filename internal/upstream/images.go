@@ -1,0 +1,130 @@
+// images.go 生图转发：小浣熊 /api/web/llm/v2/images/gen 与 /images/edits 的代理。
+//
+// 上游形态（2026-12 实测）：POST {llm_base}/images/gen，JSON 体 {prompt,size,quality,n}，
+// 返回 OpenAI 风格 {created,data:[{b64_json,...}],size,quality,usage}。后端是 LiteLLM 的
+// raccoon-image-gen 模型组（Azure OpenAI ImageGen），**不认 model 字段**——传什么模型名都
+// 走同一套生图后端。因此网关对外暴露的是「一个固定模型 raccoon-image-gen」，与 chat 目录解耦。
+//
+// 三个必须记住的实测约束：
+//   - size 有最小像素预算：512x512 直接 400（"below the current minimum pixel budget"）。
+//   - 耗时 17–85s（quality=low/high），远超声明的短请求超时 120s，所以单独用 ImageTimeout。
+//   - 上游繁忙时回 502 "The service is temporarily busy"，是可重试错误，交由 handler 换号退避。
+package upstream
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
+)
+
+const (
+	// ImageGenPath 文生图；ImageEditPath 图生图（multipart：image/prompt/size）。
+	ImageGenPath  = "/images/gen"
+	ImageEditPath = "/images/edits"
+
+	// ImageModel 是对外暴露的固定模型名。上游不认 model，这个名字只是给客户端与台账一个
+	// 稳定标识（/v1/models 里也用它），换成别的名字不影响出图。
+	ImageModel = "raccoon-image-gen"
+
+	// ImageTimeout 生图总超时。实测 high 质量 85s、加上上游排队会逼近 2 分钟，
+	// 留到 300s；不能沿用 chat 的短请求超时（120s 对 high 不够）。
+	ImageTimeout = 300 * time.Second
+
+	// imageBodyLimit 单次生图响应上限：1024² 的 b64 约 1.4MB，1536² 更大。
+	// 默认 4MiB（do 的限长）够用，但这里显式声明意图，便于以后调大。
+	imageBodyLimit = 16 << 20
+)
+
+// ImageGen 转发一次文生图请求，返回补齐了 model/request_id 的响应体。
+//
+// payload 是已由调用方校验并序列化的 JSON（prompt/size/quality/n/response_format）。
+// 上游 4xx 归 ErrClient（提示词/size 非法，换号无意义），5xx/502 归 ErrGateway
+// （上游繁忙，可换号退避重试）。
+func (c *Client) ImageGen(ctx context.Context, a *auth.Auth, payload []byte) ([]byte, error) {
+	return c.doImage(ctx, a, ImageGenPath, "application/json", bytes.NewReader(payload), len(payload))
+}
+
+// ImageEdit 转发一次图生图请求（multipart 体由调用方拼好）。
+func (c *Client) ImageEdit(ctx context.Context, a *auth.Auth, contentType string, body []byte) ([]byte, error) {
+	return c.doImage(ctx, a, ImageEditPath, contentType, bytes.NewReader(body), len(body))
+}
+
+// doImage 是两条生图路径的共用实现：鉴权头、客户端身份头、独立超时、错误分类、元数据补齐。
+func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType string, body io.Reader, size int) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, ImageTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.llmBase()+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.JWT())
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/json")
+	if size > 0 {
+		req.Header.Set("Content-Length", fmt.Sprintf("%d", size))
+	}
+	// 与 chat 同一套客户端身份头：上游按设备/版本风控，生图与对话共用一份身份才不会
+	// 出现「对话能过、生图被判异常」。
+	for key, value := range c.clientIDHeaders() {
+		req.Header.Set(key, value)
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", c.currentUA())
+	}
+
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			// 超时：生图可能已在上游开始执行（已扣积分），归 ErrGateway 让调用方决定。
+			return nil, &Error{Kind: ErrGateway, Status: http.StatusGatewayTimeout,
+				Msg: "生图请求超时（" + ImageTimeout.String() + "）"}
+		}
+		return nil, &Error{Kind: ErrServer, Status: http.StatusBadGateway,
+			Msg: "无法连接小浣熊生图服务，请检查网络或代理设置"}
+	}
+	defer resp.Body.Close()
+
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, imageBodyLimit))
+	if readErr != nil {
+		return nil, &Error{Kind: ErrServer, Status: http.StatusBadGateway, Msg: "读取生图响应失败"}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &Error{
+			Kind:   Classify(resp.StatusCode, string(raw)),
+			Status: resp.StatusCode,
+			Msg:    fmt.Sprintf("生图上游 HTTP %d: %s", resp.StatusCode, truncate(errorText(raw), 200)),
+		}
+	}
+	return injectImageMeta(raw, resp.Header.Get("X-Raccoon-Request-Id"))
+}
+
+// injectImageMeta 补齐上游缺失的 model / request_id。
+//
+// 上游响应没有这两个字段，而 gen-image 这类调用方会把它们写进 manifest 做对账：
+// 缺 model 时引擎会回退到命令行传入的名字，缺 request_id 则整列是 null，事后无法
+// 用请求号去上游账单里对这笔消耗。补齐成本几乎为零，收益是「每张图都能追溯」。
+func injectImageMeta(raw []byte, raccoonRequestID string) ([]byte, error) {
+	var v map[string]any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		// 不是 JSON（理论上不会发生）：原样返回，别把能用的响应弄坏。
+		return raw, nil
+	}
+	if _, ok := v["model"]; !ok {
+		v["model"] = ImageModel
+	}
+	if _, ok := v["request_id"]; !ok {
+		v["request_id"] = raccoonRequestID
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return raw, nil
+	}
+	return out, nil
+}
