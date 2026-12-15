@@ -308,6 +308,10 @@ type Client struct {
 	// v1 流水同批（2026-11-19 实测）。签到与到期推算已全走 v2；继续每号重打 v1
 	// 只是白送请求，还会把网关风控窗口越撑越长。
 	billsBlockedUntil time.Time
+	// imageMu/imageHTTP 生图专用 client（见 imageHTTPClient）。
+	imageMu   sync.Mutex
+	imageHTTP *http.Client
+
 	// settingBlockedUntil setting_info 也 403 后的短熔断（10 分钟）：两个余额接口
 	// 同时被网关拦时，全池逐号重打只是继续喂风控。
 	settingBlockedUntil time.Time

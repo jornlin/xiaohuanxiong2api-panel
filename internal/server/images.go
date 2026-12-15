@@ -102,6 +102,11 @@ func (h *Handler) imagesEdits(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byte, model, contentType string) {
 	tried := map[string]bool{}
 	var lastErr error
+	// 请求记录（面板运行日志 / 请求表）与 chat 同一套 reqTrace：模型名写进 trace，
+	// 否则那两页里生图请求的模型列是空的。
+	if tr := traceFrom(r); tr != nil {
+		tr.Model = model
+	}
 	for i := 0; i < h.cfg.MaxRotate; i++ {
 		if r.Context().Err() != nil {
 			return
@@ -113,55 +118,73 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 		tried[acct.UID] = true
 		started := time.Now()
 
-		// 生图与对话一样要保证 token 有效：过期号会让上游直接 401，白等一次 300s 超时。
-		if _, err := h.cfg.Upstream.RefreshTokenIfNeeded(acct, h.cfg.RefreshSkew); err != nil {
+		// 与 chat 一致：闸门 + 最小出站间隔。生图虽慢但同样会触发上游频率限制，
+		// 高并发时不排队会成批吃 429/502（chat 早已用这两道闸门摊平并发尖峰）。
+		h.cfg.Upstream.WaitSendSlot(r.Context())
+		if r.Context().Err() != nil {
 			release()
-			lastErr = err
-			var ue *upstream.Error
-			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-				h.cfg.Pool.NoteSessionDead(acct.UID)
-			} else {
-				h.cfg.Pool.NoteError(acct.UID)
-			}
-			continue
-		}
-
-		var out []byte
-		var err error
-		if contentType == "" {
-			out, err = h.cfg.Upstream.ImageGen(r.Context(), acct, payload)
-		} else {
-			// 图生图：multipart 体原样转发，字段名 image/prompt/size 两边一致。
-			out, err = h.cfg.Upstream.ImageEdit(r.Context(), acct, contentType, payload)
-		}
-		release()
-		if err == nil {
-			h.cfg.Pool.NoteSuccess(acct.UID)
-			h.noteImageUsage(acct.UID, model, started, true, out)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(out)
 			return
 		}
-		lastErr = err
-		var ue *upstream.Error
-		if errors.As(err, &ue) {
-			h.noteImageUsage(acct.UID, model, started, false, nil)
-			// 复用对话那套分类：只有真账号故障才罚号，5xx/繁忙/超时一律不罚
-			// （上游繁忙是模型侧窗口，罚号会把整池推向熔断）。
-			h.noteFailure(acct.UID, ue.Kind, ue.RetryAfterSecs)
-			// 参数/size/提示词被拒：换号也没用，如实回给调用方。
-			if ue.Kind == upstream.ErrClient || ue.Kind == upstream.ErrNone {
-				writeOpenAIError(w, ue.Status, "upstream_rejected", ue.Msg)
+
+		// 出站、记账、释放都在这个闭包里完成：release 用 defer，panic 也不会漏在途名额
+		// （与 chat 的 attempt 同一写法——顺序 release 遇到 panic 会把名额永久占住）。
+		var out []byte
+		var err error
+		func() {
+			defer release()
+			// 生图与对话一样要保证 token 有效：过期号会让上游直接 401。
+			if _, rerr := h.cfg.Upstream.RefreshTokenIfNeeded(acct, h.cfg.RefreshSkew); rerr != nil {
+				err = rerr
 				return
 			}
-			// 鉴权失效：换号有意义，继续轮转。
+			if contentType == "" {
+				out, err = h.cfg.Upstream.ImageGen(r.Context(), acct, payload)
+			} else {
+				out, err = h.cfg.Upstream.ImageEdit(r.Context(), acct, contentType, payload)
+			}
+		}()
+		if err != nil {
+			var ue *upstream.Error
+			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
+				// 刷新 token 失败（ErrSessionDead）才记账号失效；出站 401 也走这里。
+				h.cfg.Pool.NoteSessionDead(acct.UID)
+			} else if errors.As(err, &ue) && ue.Kind != upstream.ErrClient && ue.Kind != upstream.ErrNone {
+				// 非业务错误：按分类表罚号（5xx/繁忙/超时都不罚，见 noteFailure）。
+				h.noteFailure(acct.UID, ue.Kind, ue.RetryAfterSecs)
+			} else if !errors.As(err, &ue) {
+				h.noteFailure(acct.UID, upstream.ErrServer, 0)
+			}
+			h.noteImageUsage(acct.UID, model, started, false, nil)
+			if tr := traceFrom(r); tr != nil && tr.Account == "" {
+				tr.Account = accountLabel(acct.UID, acct.Nickname)
+			}
+			lastErr = err
+			if errors.As(err, &ue) {
+				// 参数/size/提示词被拒：换号也没用，如实回给调用方。
+				if ue.Kind == upstream.ErrClient || ue.Kind == upstream.ErrNone {
+					writeOpenAIError(w, ue.Status, "upstream_rejected", ue.Msg)
+					return
+				}
+			}
+			// 鉴权失效 / 上游繁忙 / 超时：换号有意义，继续轮转。
 			continue
 		}
-		h.noteImageUsage(acct.UID, model, started, false, nil)
-		h.noteFailure(acct.UID, upstream.ErrServer, 0)
+		h.cfg.Pool.NoteSuccess(acct.UID)
+		h.noteImageUsage(acct.UID, model, started, true, out)
+		if tr := traceFrom(r); tr != nil {
+			tr.Account = accountLabel(acct.UID, acct.Nickname)
+			if tr.TTFBMs == 0 {
+				tr.TTFBMs = time.Since(tr.Start).Milliseconds()
+			}
+			if tr.UpTTFBMs == 0 {
+				tr.UpTTFBMs = time.Since(started).Milliseconds()
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(out)
+		return
 	}
-
 	msg := "all accounts unavailable (cooling/disabled)"
 	if lastErr != nil {
 		msg += ": " + lastErr.Error()
