@@ -115,6 +115,9 @@ func tracedPath(p string) bool {
 	switch p {
 	case "/v1/chat/completions", "/v1/responses", "/v1/messages", "/messages":
 		return true
+	// 生图：面板「运行日志」与请求记录同样要能看到（与 chat 共用 feed）。
+	case "/v1/images/generations", "/v1/images/edits":
+		return true
 	}
 	return false
 }

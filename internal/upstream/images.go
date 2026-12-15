@@ -79,7 +79,7 @@ func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType st
 		req.Header.Set("User-Agent", c.currentUA())
 	}
 
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.imageHTTPClient().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			// 超时：生图可能已在上游开始执行（已扣积分），归 ErrGateway 让调用方决定。
@@ -127,4 +127,29 @@ func injectImageMeta(raw []byte, raccoonRequestID string) ([]byte, error) {
 		return raw, nil
 	}
 	return out, nil
+}
+
+// imageHTTPClient 生图专用 HTTP client：**不复用 c.HTTP**。
+//
+// 必须独立：c.HTTP.Transport 的 ResponseHeaderTimeout 是 chat 的 120s，而 quality=high
+// 实测 258s（low 也要 17–85s）。复用会让网关在 120s 被 Transport 掐断、永远拿不到图
+// （2026-12-15 实测：直达 258s/112s 均成功，经网关 280s 无响应）。这里把首字节超时
+// 放到与总超时同一档（ImageTimeout），总超时由 ctx 兜。
+//
+// 连接池复用 c.HTTP 的 Transport 设置（MaxIdleConns 等），只覆盖 ResponseHeaderTimeout。
+func (c *Client) imageHTTPClient() *http.Client {
+	c.imageMu.Lock()
+	defer c.imageMu.Unlock()
+	if c.imageHTTP != nil {
+		return c.imageHTTP
+	}
+	tr := &http.Transport{
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: ImageTimeout,
+		ForceAttemptHTTP2:     true,
+	}
+	c.imageHTTP = &http.Client{Transport: tr}
+	return c.imageHTTP
 }
