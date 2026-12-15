@@ -30,7 +30,9 @@ func TestImageSizeUsable(t *testing.T) {
 // 过小的 size 必须被替换成默认值，且 n 恒为 1、response_format 恒为 b64_json
 // （上游 url 字段实测恒为 null，只有 b64 可用）。
 func TestImageUpstreamPayloadNormalizes(t *testing.T) {
-	out := imageUpstreamPayload(imageRequest{Prompt: "a cat", Size: "512x512", N: 3})
+	// 入站体不带 n / response_format 这些字段（imageRequest 不声明它们，
+	// 出站体恒固定为 n=1 / b64_json）。
+	out := imageUpstreamPayload(imageRequest{Prompt: "a cat", Size: "512x512"})
 	if out["size"] != defaultImageSize {
 		t.Errorf("size = %v, want %s", out["size"], defaultImageSize)
 	}

@@ -233,6 +233,19 @@ wire_api = "responses"
 
 **任何 OpenAI SDK**：`base_url=http://127.0.0.1:7867/v1`。
 
+**生图**（OpenAI 兼容，模型名 `raccoon-image-gen`，与 chat 共用账号池与鉴权）：
+
+```bash
+curl -X POST http://127.0.0.1:7867/v1/images/generations \
+  -H "Authorization: Bearer <api_key>" -H "Content-Type: application/json" \
+  -d '{"prompt":"a red apple","size":"1024x1024","quality":"low"}'
+```
+
+- `size` 有最小像素预算（约 1024²，更小的 512x512 会被上游拒绝，网关自动归一）；
+- `quality` 支持 `low`（17–35s）/ `high`（110–260s，质量显著更高）；
+- 图生图用 `POST /v1/images/edits`（multipart：`image` / `prompt` / `size`）；
+- 返回 `data[0].b64_json`；`model` / `request_id` 由网关补齐（上游不返回）。
+
 ## 安全与合规
 
 - **非官方、未获授权**：本文与上游服务商无任何关系，仅用于**本人授权账号**在本机 / 私有环境下的协议互操作。

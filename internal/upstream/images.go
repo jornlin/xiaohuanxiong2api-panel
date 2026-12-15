@@ -7,7 +7,7 @@
 //
 // 三个必须记住的实测约束：
 //   - size 有最小像素预算：512x512 直接 400（"below the current minimum pixel budget"）。
-//   - 耗时 17–85s（quality=low/high），远超声明的短请求超时 120s，所以单独用 ImageTimeout。
+//   - 耗时 low 17–35s、high 110–260s（实测），远超短请求超时 120s，所以单独用 ImageTimeout。
 //   - 上游繁忙时回 502 "The service is temporarily busy"，是可重试错误，交由 handler 换号退避。
 package upstream
 
@@ -32,12 +32,12 @@ const (
 	// 稳定标识（/v1/models 里也用它），换成别的名字不影响出图。
 	ImageModel = "raccoon-image-gen"
 
-	// ImageTimeout 生图总超时。实测 high 质量 85s、加上上游排队会逼近 2 分钟，
-	// 留到 300s；不能沿用 chat 的短请求超时（120s 对 high 不够）。
+	// ImageTimeout 生图总超时。实测 high 110–260s、low 17–35s（再加排队），
+	// 留到 300s；不能沿用 chat 的 120s 短请求超时（high 必然超）。
 	ImageTimeout = 300 * time.Second
 
-	// imageBodyLimit 单次生图响应上限：1024² 的 b64 约 1.4MB，1536² 更大。
-	// 默认 4MiB（do 的限长）够用，但这里显式声明意图，便于以后调大。
+	// imageBodyLimit 单次生图响应上限：1024² low 约 1.4MB、high 约 2.2MB。
+	// 默认 4MiB（do 的限长）对 high 已偏紧，这里留 16MiB。
 	imageBodyLimit = 16 << 20
 )
 
@@ -131,12 +131,13 @@ func injectImageMeta(raw []byte, raccoonRequestID string) ([]byte, error) {
 
 // imageHTTPClient 生图专用 HTTP client：**不复用 c.HTTP**。
 //
-// 必须独立：c.HTTP.Transport 的 ResponseHeaderTimeout 是 chat 的 120s，而 quality=high
-// 实测 258s（low 也要 17–85s）。复用会让网关在 120s 被 Transport 掐断、永远拿不到图
-// （2026-12-15 实测：直达 258s/112s 均成功，经网关 280s 无响应）。这里把首字节超时
-// 放到与总超时同一档（ImageTimeout），总超时由 ctx 兜。
+// 必须独立：c.HTTP.Transport 的 ResponseHeaderTimeout 是 chat 的 120s，而 high
+// 实测 110–260s（low 17–35s）。复用会让网关在 120s 被 Transport 掐断、永远拿不到图
+// （实测：直达 258s/112s 均成功，经网关 280s 无响应）。这里把首字节超时放到与
+// 总超时同一档（ImageTimeout），总超时由 ctx 兜。
 //
-// 连接池复用 c.HTTP 的 Transport 设置（MaxIdleConns 等），只覆盖 ResponseHeaderTimeout。
+// 独立的 http.Transport：连接池参数（MaxIdleConns 等）按生图并发度自行设定，
+// 与 chat 的连接池完全隔离（生图长连接不会挤占 chat 的连接额度）。
 func (c *Client) imageHTTPClient() *http.Client {
 	c.imageMu.Lock()
 	defer c.imageMu.Unlock()
