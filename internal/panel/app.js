@@ -2715,7 +2715,7 @@ function renderChallengeRewards() {
     const nut = p.nut_total ? ' · ' + fmtNum(p.nut_total) + ' 坚果' : '';
     const src = (p.lottery_count ? '抽奖 ' + p.lottery_count : '') + (p.stage_count ? (p.lottery_count ? ' · ' : '') + '阶段 ' + p.stage_count : '');
     return '<div class="chal-prize" title="' + esc(p.prize_name + ' · ' + (src || '—') + ' · 最近 ' + fmtChalTime(p.last_at)) + '">' +
-      (p.image_url ? '<img src="' + esc(p.image_url) + '" alt="" loading="lazy" onerror="this.style.display=\'none\'">'
+      (p.image_url ? '<img src="' + esc(p.image_url) + '" alt="" loading="lazy" data-prize-img="1">'
         : '<span class="ph">' + esc((p.prize_name || '?').slice(0, 1)) + '</span>') +
       '<div style="min-width:0"><div class="n">' + esc(p.prize_name) + '</div>' +
       '<div class="m"><b>×' + p.count + '</b><span>' + p.accounts + ' 个号</span>' +
@@ -2781,6 +2781,16 @@ function renderChallengeRewards() {
   }).join('');
 }
 PG_RENDER.chalRw = renderChallengeRewards;
+// CSP 禁止内联 onerror：奖品图加载失败时在事件委托里替换为字母占位块
+document.addEventListener('error', ev => {
+  const img = ev.target;
+  if (img && img.tagName === 'IMG' && img.dataset && img.dataset.prizeImg) {
+    const ph = document.createElement('span');
+    ph.className = 'ph';
+    ph.textContent = (img.alt || '?').slice(0, 1) || '?';
+    if (img.parentNode) img.parentNode.replaceChild(ph, img);
+  }
+}, true);
 
 // openChallengeDetail 单号详情：汇总 chips + 本周日历 + 阶段奖励 + 抽奖/奖励记录
 async function openChallengeDetail(uid) {
