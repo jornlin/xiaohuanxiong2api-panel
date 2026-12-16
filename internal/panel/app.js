@@ -2448,10 +2448,11 @@ function renderChallenge() {
   const cacheTxt = cacheAt
     ? ' · 缓存 ' + String(cacheAt.getHours()).padStart(2, '0') + ':' + String(cacheAt.getMinutes()).padStart(2, '0')
     : '';
-  $('chalNote').textContent = '活动 ' + ((chalData && chalData.activity) || '2026-winter') +
-    ' · ' + (chalData && chalData.today ? chalData.today + ' ' : '') +
-    '· 共 ' + (s.accounts || 0) + ' 个号 · 今日已打卡 ' + (s.checked_today || 0) +
+  $('chalNote').textContent = (s.accounts || 0) + ' 个号 · 已打卡 ' + (s.checked_today || 0) +
     ' · 未打卡 ' + (s.not_checked_today || 0) + cacheTxt;
+  $('chalNote').title = '活动 ' + ((chalData && chalData.activity) || '2026-winter') +
+    (chalData && chalData.today ? ' · ' + chalData.today : '') +
+    (cacheAt ? ' · 数据缓存于 ' + cacheAt.toLocaleString('zh-CN') + '，点「刷新」强制同步' : '');
   $('chalStats').innerHTML =
     usKpi(String(s.checked_today || 0) + ' / ' + String(s.accounts || 0), '今日已打卡', 'c-ok', '已完成有效打卡 / 池内账号') +
     usKpi(String(s.not_checked_today || 0), '今日未打卡', 'c-warn', '需在客户端完成今日任务') +
