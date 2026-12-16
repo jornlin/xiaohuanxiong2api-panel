@@ -27,9 +27,6 @@ import (
 )
 
 const (
-	// chalShopGapMin/chalShopGapMax 批量兑换号间间隔（兑换是纯 HTTP，<1s）。
-	chalShopGapMin = 1500 * time.Millisecond
-	chalShopGapMax = 3 * time.Second
 	// chalShopMaxQty 单个账号对单个商品最多兑换次数（兜底，实际上限取 item.per_user_limit）。
 	chalShopMaxQty = 10
 	// chalShopCacheTTL 商店快照缓存时长。
@@ -43,7 +40,6 @@ type chalShopRow struct {
 	Phone      string `json:"phone,omitempty"`
 	NutBalance int64  `json:"nut_balance"`
 	ItemStatus string `json:"item_status"` // available / insufficient_nuts / limit_reached / sold_out / login_required / ended / ""
-	DrawCount  int64  `json:"draw_count,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
@@ -52,7 +48,7 @@ type chalShopItem struct {
 	upstream.ShopItem
 	// AvailableAccounts 该商品当前「可兑换」的账号数（item_status=available）。
 	AvailableAccounts int `json:"available_accounts"`
-	// AffectedAccounts 因坚果不足/达上限/售罄/售罄等不可兑换的账号数。
+	// InsufficientAccounts 因坚果不足不可兑换的账号数。
 	InsufficientAccounts int `json:"insufficient_accounts"`
 	LimitReachedAccounts int `json:"limit_reached_accounts"`
 	// Accounts 逐号状态（前端用于选择兑换账号 / 展示哪些号能兑）。
@@ -251,6 +247,11 @@ func (p *Panel) chalShopExchangeOne(a *auth.Auth, itemCode, requestID string) (b
 	// 2) 兑换（request_id 幂等）
 	res, err := p.cfg.Upstream.ChallengeShopExchange(a, itemCode, requestID)
 	if err != nil {
+		// shop_redeem_code_pending：兑换已成功、兑换码异步发放中（客户端视为成功待查），
+		// 按成功计，避免批量任务把它算成失败/跳过。
+		if be, ok := err.(*upstream.BusinessError); ok && strings.Contains(be.Message, "shop_redeem_code_pending") {
+			return true, "兑换成功（兑换码发放中）", 0
+		}
 		return false, chalShopErrText(err), 0
 	}
 	return true, "兑换成功（订单 " + itoa64(res.RewardOrderID) + "）", res.RewardOrderID
@@ -270,8 +271,6 @@ func chalShopErrText(err error) string {
 			return "商品已下架"
 		case strings.Contains(be.Message, "shop_exchange_ended"):
 			return "兑换已结束"
-		case strings.Contains(be.Message, "shop_redeem_code_pending"):
-			return "兑换成功，兑换码发放中"
 		}
 	}
 	return "兑换失败：" + publicErr(err)
@@ -325,13 +324,7 @@ func (p *Panel) accountChallengeShopExchange(w http.ResponseWriter, r *http.Requ
 		out["last_message"] = msg
 	}
 	out["ok"] = true
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
-	p.chalShop.mu.Lock()
-	p.chalShop.at, p.chalShop.json = time.Time{}, nil
-	p.chalShop.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -409,7 +402,7 @@ func (p *Panel) ChallengeShopTaskStart(itemCode string, quantity int, uids []str
 	t.stop = make(chan struct{})
 	t.st = chalJob{
 		Running: true, Action: "shop:" + itemCode, Total: len(chosen), Skipped: skipped,
-		StartedAt: time.Now(), GapMinSec: chalShopGapMin.Seconds(), GapMaxSec: chalShopGapMax.Seconds(),
+		StartedAt: time.Now(), GapMinSec: chalDrawGapMin.Seconds(), GapMaxSec: chalDrawGapMax.Seconds(),
 	}
 	out := t.st
 	t.mu.Unlock()
@@ -433,13 +426,7 @@ func (p *Panel) runChallengeShopTask(itemCode string, quantity int, uids []strin
 		}
 		s := t.st
 		t.mu.Unlock()
-		p.chalShop.mu.Lock()
-		p.chalShop.at, p.chalShop.json = time.Time{}, nil
-		p.chalShop.mu.Unlock()
-		p.chal.mu.Lock()
-		p.chal.at, p.chal.json = time.Time{}, nil
-		p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-		p.chal.mu.Unlock()
+		p.invalidateChallengeCaches()
 		log.Printf("[challenge] 批量兑换 %s 完成：共 %d 个（成功 %d / 跳过 %d / 失败 %d）%s",
 			itemCode, s.Total, s.OK, s.Skipped, s.Failed, s.Aborted)
 	}()
@@ -524,8 +511,6 @@ func (p *Panel) challengeShopTaskStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := p.ChallengeShopTaskStart(body.ItemCode, body.Quantity, body.UIDs)
-	p.chalShop.mu.Lock()
-	p.chalShop.at, p.chalShop.json = time.Time{}, nil
-	p.chalShop.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }

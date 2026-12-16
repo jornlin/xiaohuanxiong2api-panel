@@ -260,6 +260,18 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 	return out
 }
 
+// invalidateChallengeCaches 统一清空打卡相关三份缓存（概览 / 奖励汇总 / 兑换商店）。
+// 任何改写活动状态的操作（打卡、抽奖、领奖、补卡、兑换、任务开始/中止）都必须调用它，
+// 否则「刷新」后可能读到旧快照。
+func (p *Panel) invalidateChallengeCaches() {
+	p.chal.mu.Lock()
+	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
+	p.chal.mu.Unlock()
+	p.chalShop.mu.Lock()
+	p.chalShop.at, p.chalShop.json = time.Time{}, nil
+	p.chalShop.mu.Unlock()
+}
 
 // ChallengeTaskStatus 返回任务快照。
 func (p *Panel) ChallengeTaskStatus() chalJob {

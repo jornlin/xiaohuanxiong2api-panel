@@ -126,3 +126,37 @@ func TestShopBatchTaskSkipsUnavailable(t *testing.T) {
 		t.Errorf("exchanges = %d, want 0", *ex)
 	}
 }
+
+// TestShopRedeemCodePendingTreatedAsSuccess 兑换响应 shop_redeem_code_pending（兑换成功、
+// 兑换码发放中）应视为成功，而不是失败/跳过。
+func TestShopRedeemCodePendingTreatedAsSuccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/community/v1/shop/items":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"items":[{"item_code":"winter_coupon_65","name":"会员 6.5 折优惠券","nut_price":28,"per_user_limit":1,"item_status":"available"}]}}`)
+		case "/api/web/community/v1/activities/2026-winter/shop/exchanges":
+			_, _ = io.WriteString(w, `{"biz_code":"shop_redeem_code_pending","message":"兑换码发放中"}`)
+		default:
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"items":[]}}`)
+		}
+	}))
+	defer srv.Close()
+	up := upstream.New()
+	up.SetAgentHosts(srv.URL, srv.URL)
+	up.SetAPIHosts(srv.URL, srv.URL)
+	up.SetCommunityBase(srv.URL + "/api/web/community/v1")
+	p := pool.New("")
+	p.Add(&auth.Auth{Data: auth.Data{
+		AccessToken: "t", RefreshToken: "r",
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+		DeviceID:  "d-1", UID: "u-1",
+	}})
+	pn := New(Config{Pool: p, Upstream: up, AuthDir: t.TempDir(), Version: "test"})
+	_, body := call(t, pn, http.MethodPost, "/panel/api/accounts/u-1/challenge/shop/exchange", `{"item_code":"winter_coupon_65"}`)
+	if body["ok"] != true {
+		t.Fatalf("ok = %v, want true (兑换码发放中应算成功): %v", body["ok"], body)
+	}
+	if body["last_message"] != "兑换成功（兑换码发放中）" {
+		t.Errorf("last_message = %v", body["last_message"])
+	}
+}
