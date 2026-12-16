@@ -582,7 +582,7 @@ func (c *Client) ChallengeCheckinChat(a *auth.Auth, sessionID, turnID, prompt st
 
 // ChallengeCheckinResult 服务端打卡的结果。
 type ChallengeCheckinResult struct {
-	Status    string `json:"status"`     // already_checked | first_success | already_done | pending | ineligible | failed
+	Status    string `json:"status"` // already_checked | first_success | already_done | pending | ineligible | failed
 	ReceiptID string `json:"receipt_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 	TurnID    string `json:"turn_id,omitempty"`
@@ -641,7 +641,13 @@ func (c *Client) ChallengeCheckin(a *auth.Auth) (ChallengeCheckinResult, error) 
 				return ChallengeCheckinResult{Status: st, ReceiptID: receipt, SessionID: sid, TurnID: tid}, nil
 			}
 			if st == "ineligible" {
-				return ChallengeCheckinResult{Status: st, SessionID: sid, TurnID: tid, Error: "账号未满足活动参与条件"}, nil
+				// 上游在 chat 后可能先报 ineligible（turn 尚未被判定为有效打卡）；
+				// 给几秒缓冲再确认，仍 ineligible 就返回（避免每个失败号多耗 30 秒）。
+				if i+1 < 5 {
+					continue
+				}
+				return ChallengeCheckinResult{Status: st, SessionID: sid, TurnID: tid,
+					Error: "上游判定本次打卡未生效（ineligible，turn 未被识别为有效打卡）；可稍后在客户端「打卡抽好礼」确认"}, nil
 			}
 		}
 		time.Sleep(time.Second)
