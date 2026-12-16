@@ -167,6 +167,8 @@ func sourceLabel(source, text string) string {
 		return "阶段奖励"
 	case "makeup":
 		return "补卡"
+	case "shop":
+		return "商店兑换"
 	}
 	return source
 }

@@ -342,7 +342,13 @@ function go(v) {
   if (v === 'challenge') {
     loadChallenge();
     if (chalRwSub === 'rewards') loadChallengeRewards(false);
-    chalTaskPoll().then(j => { if (j && j.running) chalTaskStartPoll(); });
+    if (chalRwSub === 'shop') loadChallengeShop(false);
+    chalTaskPoll().then(j => {
+      if (j && j.running) {
+        if (String(j.action || '').startsWith('shop:')) { shopTaskStartPoll(); renderShopBar(j); }
+        else chalTaskStartPoll();
+      }
+    });
   }
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'usage') loadUsage(true);
@@ -2624,7 +2630,9 @@ function chalRwSetSub(sub) {
   document.querySelectorAll('#chalSubTabs button').forEach(b => b.classList.toggle('on', b.dataset.sub === sub));
   $('chalPaneList').hidden = sub !== 'list';
   $('chalPaneRewards').hidden = sub !== 'rewards';
+  $('chalPaneShop').hidden = sub !== 'shop';
   if (sub === 'rewards') loadChallengeRewards(false);
+  if (sub === 'shop') { loadChallengeShop(false); shopTaskPoll(); }
 }
 
 // 奖品类型标签
@@ -2636,7 +2644,7 @@ function chalPrizeTypeTag(t) {
 }
 // 来源标签
 function chalSourceTag(s, label) {
-  const lb = label || ({ lottery: '抽奖获得', checkin: '阶段奖励', stage: '阶段奖励' }[s] || s || '—');
+  const lb = label || ({ lottery: '抽奖获得', checkin: '阶段奖励', stage: '阶段奖励', shop: '商店兑换' }[s] || s || '—');
   return s === 'lottery' ? tag('ok', lb) : tag('free', lb);
 }
 // 金额/数量文本（坚果数量）
@@ -2673,7 +2681,7 @@ function chalRwRows() {
       if (!hay.includes(q)) return false;
     }
     if (chalRwFilter === 'lottery') return it.source === 'lottery';
-    if (chalRwFilter === 'stage') return it.source_label === '阶段奖励' || (it.source && it.source !== 'lottery');
+    if (chalRwFilter === 'stage') return it.source_label === '阶段奖励' || ['stage', 'checkin', 'stage_reward', 'checkin_reward'].includes(it.source);
     if (chalRwFilter === 'virtual') return it.prize_type === 'virtual' || it.prize_type === 'coupon';
     if (chalRwFilter === 'physical') return it.prize_type === 'physical';
     return true;
@@ -2730,7 +2738,7 @@ function renderChallengeRewards() {
   const cnt = {
     all: items.length,
     lottery: items.filter(i => i.source === 'lottery').length,
-    stage: items.filter(i => i.source_label === '阶段奖励' || (i.source && i.source !== 'lottery')).length,
+    stage: items.filter(i => i.source_label === '阶段奖励' || ['stage', 'checkin', 'stage_reward', 'checkin_reward'].includes(i.source)).length,
     virtual: items.filter(i => i.prize_type === 'virtual' || i.prize_type === 'coupon').length,
     physical: items.filter(i => i.prize_type === 'physical').length,
   };
@@ -2785,6 +2793,265 @@ function renderChallengeRewards() {
   }).join('');
 }
 PG_RENDER.chalRw = renderChallengeRewards;
+
+/* ── 打卡挑战 · 兑换商店（坚果兑换商品）────────────────────────────────
+   数据：GET challenge/shop（服务端并发拉全池 /shop/items，含每号 item_status，3 分钟缓存）。
+   兑换：单号 POST accounts/{uid}/challenge/shop/exchange；批量 POST challenge/shop/task/start，
+   复用 /challenge/task/status 轮询（action=shop:<item_code>）。 */
+let shopData = null, shopAt = 0, shopLoading = false, shopSub = 'list';
+let shopPick = null; // 当前选号弹窗的商品（含 UI 状态）
+let shopTimer = null, shopJobSnap = null;
+const SHOP_CACHE_KEY = 'xhx.challenge.shop.v1';
+
+function shopCacheLoad() {
+  try {
+    const raw = localStorage.getItem(SHOP_CACHE_KEY);
+    if (!raw) return;
+    const v = JSON.parse(raw);
+    if (!(v && v.data && v.at)) return;
+    const bjToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    if (v.data.today && v.data.today !== bjToday) return;
+    shopData = v.data; shopAt = v.at;
+  } catch (e) { /* 缓存损坏当没有 */ }
+}
+function shopCacheSave() {
+  try { localStorage.setItem(SHOP_CACHE_KEY, JSON.stringify({ at: shopAt, data: shopData })); } catch (e) {}
+}
+async function loadChallengeShop(force) {
+  shopCacheLoad();
+  if (!force && shopData) { renderChallengeShop(); return; }
+  if (shopLoading) return;
+  shopLoading = true;
+  $('chalShopGrid').innerHTML = '<div class="empty" style="grid-column:1/-1">加载中…（逐号拉取商品可兑换状态，约需数十秒）</div>';
+  try {
+    shopData = await api('challenge/shop' + (force ? '?force=1' : ''));
+    shopAt = Date.now();
+    shopCacheSave();
+    renderChallengeShop();
+  } catch (e) {
+    $('chalShopGrid').innerHTML = '<div class="empty" style="grid-column:1/-1">' + esc(e.message) + '</div>';
+  } finally { shopLoading = false; }
+}
+
+// shopItemStatusLabel 商品 item_status → 中文标签
+function shopItemStatusLabel(st) {
+  return ({ available: '可兑换', insufficient_nuts: '坚果不足', limit_reached: '已达上限', sold_out: '已售罄', login_required: '未登录', ended: '已结束' }[st] || st || '—');
+}
+
+function renderChallengeShop() {
+  const d = shopData || {};
+  const items = d.items || [];
+  const cacheAt = shopAt ? new Date(shopAt) : null;
+  const hhmm = dt => String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0');
+  const nt = $('chalShopNote');
+  if (nt) nt.textContent = (cacheAt ? '缓存 ' + hhmm(cacheAt) + ' · ' : '') + '点「刷新」同步上游';
+  $('chalShopErr').textContent = d.ok === false ? ('加载失败：' + (d.error || '')) : '';
+  $('chalShopNuts').innerHTML = '全池坚果合计 <b>' + fmtNum(d.nuts_total || 0) + '</b>' + (d.accounts ? ' · ' + d.accounts + ' 个号' : '');
+  if (!items.length) {
+    $('chalShopGrid').innerHTML = '<div class="empty" style="grid-column:1/-1">' +
+      (d.ok === false ? esc(d.error || '加载失败') : '暂无商品数据，点「刷新」同步') + '</div>';
+    return;
+  }
+  const nutTotal = d.nuts_total || 0;
+  $('chalShopGrid').innerHTML = items.map(it => {
+    const avail = it.available_accounts || 0;
+    const off = it.stock_remaining <= 0 || it.item_status === 'sold_out' || it.item_status === 'ended' || avail <= 0;
+    const cat = it.category_label || it.category || '';
+    const ptype = it.good_type === 'physical' ? '实物' : '虚拟';
+    const m = '<div class="m"><b>' + it.nut_price + ' 坚果</b><span>' + esc(cat) + '</span><span>限 ' + it.per_user_limit + ' 次/号</span><span>库存 ' + fmtNum(it.stock_remaining) + '</span><span>' + ptype + '</span></div>';
+    return '<div class="chal-shop-item' + (off && it.item_status !== 'available' ? ' off' : '') + '">' +
+      '<div class="row1">' +
+      (it.image_url ? '<img src="' + esc(it.image_url) + '" alt="" loading="lazy" data-prize-img="1">' : '<span class="ph">' + esc((it.name || '?').slice(0, 1)) + '</span>') +
+      '<div style="min-width:0"><div class="n" title="' + esc(it.name + ' · ' + (it.item_code || '')) + '">' + esc(it.name) + '</div>' + m + '</div>' +
+      '</div>' +
+      '<div class="row2"><span class="okn' + (avail ? '' : ' zero') + '">可兑换 <b>' + avail + '</b> 个号' +
+      (avail < (d.accounts || 0) ? '<span class="hint">（其余坚果不足 / 已达上限 / 售罄）</span>' : '') + '</span>' +
+      (avail > 0
+        ? '<button class="xs act-primary" data-shop-buy="' + esc(it.item_code) + '">选择账号兑换</button>'
+        : '<button class="xs" disabled>暂无可兑换账号</button>') +
+      '</div></div>';
+  }).join('');
+
+  // 如果商店弹窗开着且选号列表显示的商品还在，刷新其数据
+  if (shopPick && $('shopVeil').classList.contains('on')) renderShopPick();
+}
+
+/* 选号弹窗：列出该商品逐号状态，可勾选可兑换账号、选每号次数 */
+function openShopPick(code) {
+  const d = shopData || {};
+  const it = (d.items || []).find(x => x.item_code === code);
+  if (!it) { toast('商品不存在', 'err'); return; }
+  shopPick = {
+    item: it,
+    qty: 1,
+    selected: new Set((it.accounts || []).filter(r => r.item_status === 'available' && r.nut_balance >= it.nut_price).map(r => r.uid)),
+  };
+  $('shopDlgName').textContent = it.name;
+  $('shopDlgSub').textContent = it.item_code + ' · ' + (it.category_label || it.category || '') + ' · ' + it.nut_price + ' 坚果/次 · 每号限 ' + it.per_user_limit + ' 次 · 库存 ' + it.stock_remaining;
+  // 数量下拉 1..min(per_user_limit, 10)
+  const maxQ = Math.min(Number(it.per_user_limit) || 1, 10);
+  let opt = '';
+  for (let q = 1; q <= maxQ; q++) opt += '<option value="' + q + '">' + q + '</option>';
+  $('shopQty').innerHTML = opt;
+  $('shopQty').value = '1';
+  $('shopQtyHint').textContent = '每号最多 ' + maxQ + ' 次（= 每人限购）';
+  $('shopVeil').classList.add('on');
+  renderShopPick();
+}
+
+function renderShopPick() {
+  const sp = shopPick;
+  if (!sp) return;
+  const it = sp.item;
+  const rows = (it.accounts || []);
+  const qty = sp.qty;
+  const payable = rows.filter(r => sp.selected.has(r.uid)).length;
+  $('shopDlgOrder').innerHTML = '单价 <b>' + it.nut_price + '</b> 坚果 × 每号 <b>' + qty + '</b> 次 · 已选 <b>' + payable + '</b> 个号 · 预计消耗 <b>' + fmtNum(payable * qty * it.nut_price) + '</b> 坚果';
+  $('shopSelCount').textContent = '已选 ' + payable + ' / ' + rows.length + ' 个号';
+  $('shopAcctList').innerHTML = rows.map(r => {
+    const can = r.item_status === 'available' && r.nut_balance >= it.nut_price;
+    const on = sp.selected.has(r.uid);
+    const stTxt = r.item_status === 'available'
+      ? (r.nut_balance >= it.nut_price ? '可兑换' : '坚果不足')
+      : shopItemStatusLabel(r.item_status);
+    return '<label class="shop-acct' + (can ? '' : ' dis') + '" title="' + esc(r.nickname + ' · ' + r.uid + ' · 坚果 ' + r.nut_balance + (r.error ? ' · ' + r.error : '')) + '">' +
+      '<input type="checkbox" data-shop-uid="' + esc(r.uid) + '"' + (on ? ' checked' : '') + (can ? '' : ' disabled') + '>' +
+      '<span class="who">' + esc(r.nickname || r.uid) + '<small>' + esc(r.uid) + '</small></span>' +
+      '<span class="st ' + (can ? 'ok' : 'no') + '">' + esc(stTxt) + ' · 坚果 ' + fmtNum(r.nut_balance) + '</span>' +
+      '</label>';
+  }).join('') || '<div class="empty">没有账号数据</div>';
+  // 提示：已选账号里坚果是否够（按剩次数）
+  $('shopDlgPay').innerHTML = payable
+    ? '将兑换 <b>' + payable * qty + '</b> 次 · 消耗 <b>' + fmtNum(payable * qty * it.nut_price) + '</b> 坚果'
+    : '<span class="warn">请先勾选要兑换的账号</span>';
+  const goBtn = $('btnShopGo');
+  goBtn.disabled = payable === 0;
+  goBtn.textContent = payable > 1 ? '批量兑换 ' + payable + ' 个号' : '确认兑换';
+}
+
+async function shopConfirm() {
+  const sp = shopPick;
+  if (!sp) return;
+  const uids = [...sp.selected];
+  if (!uids.length) return;
+  const it = sp.item;
+  const qty = sp.qty;
+  const tip = '确认兑换「' + it.name + '」？\n\n' + uids.length + ' 个账号 × 每号 ' + qty + ' 次 = ' + (uids.length * qty) + ' 次\n预计消耗 ' + fmtNum(uids.length * qty * it.nut_price) + ' 坚果（兑换后不可撤销）';
+  if (!confirm(tip)) return;
+  const btn = $('btnShopGo');
+  btn.disabled = true;
+  try {
+    if (uids.length === 1) {
+      // 单号：直接走单号接口（支持 quantity）
+      const r = await api('accounts/' + encodeURIComponent(uids[0]) + '/challenge/shop/exchange', {
+        method: 'POST', body: JSON.stringify({ item_code: it.item_code, quantity: qty }),
+      });
+      if (r.ok) {
+        toast('兑换成功 ' + (r.exchanged || 0) + ' 次（订单 ' + ((r.orders || []).join(', ') || '—') + '）', 'ok');
+        $('shopVeil').classList.remove('on');
+      } else {
+        toast('兑换失败：' + (r.error || '未知'), 'err');
+      }
+      await loadChallengeShop(true);
+      renderShopPick();
+    } else {
+      // 批量：启动后台串行任务，进度看商店页顶部进度条
+      const r = await api('challenge/shop/task/start', {
+        method: 'POST', body: JSON.stringify({ item_code: it.item_code, quantity: qty, uids }),
+      });
+      const job = r.job || {};
+      $('shopVeil').classList.remove('on');
+      if (!String(job.action || '').startsWith('shop:')) {
+        // 已有其它批量任务（打卡/抽奖）在跑：不启动兑换，提示稍后再试
+        toast('已有批量任务在运行（' + (job.action || '') + ' ' + (job.done || 0) + '/' + (job.total || 0) + '），请先等它结束', 'err');
+        return;
+      }
+      if (!job.total) {
+        toast('没有可兑换的账号（快照已更新，请重试）', 'err');
+        await loadChallengeShop(true);
+        return;
+      }
+      shopJobSnap = job;
+      renderShopBar(job);
+      shopTaskStartPoll();
+      toast('已开始批量兑换「' + it.name + '」：' + job.total + ' 个号', 'ok');
+    }
+  } catch (e) { toast(e.message, 'err'); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+/* 批量兑换进度条（复用 /challenge/task/status 轮询） */
+function renderShopBar(job) {
+  const bar = $('shopBar');
+  if (!bar) return;
+  if (!job || (!job.running && !job.ended_at)) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const total = Number(job.total || 0), done = Number(job.done || 0);
+  const ok = Number(job.ok || 0), failed = Number(job.failed || 0), skipped = Number(job.skipped || 0);
+  const pct = total > 0 ? Math.min(100, Math.round(done / total * 100)) : (job.running ? 0 : 100);
+  $('shopFill').style.width = pct + '%';
+  bar.classList.toggle('done', !job.running && !job.aborted);
+  bar.classList.toggle('err', !job.running && !!job.aborted);
+  const label = String(job.action || '').replace('shop:', '');
+  let txt;
+  if (job.running) {
+    const cur = job.current ? String(job.current).split(' · ')[0] : '';
+    txt = '正在批量兑换 ' + esc(label) + ' <b>' + esc(cur || '…') + '</b>';
+    if (job.last) txt += ' · ' + esc(job.last);
+  } else if (job.aborted) {
+    txt = '已中止：' + esc(job.aborted);
+  } else {
+    txt = '批量兑换完成' + (job.last ? ' · ' + esc(job.last) : '');
+  }
+  $('shopBarTxt').innerHTML = txt;
+  $('shopNum').innerHTML = done + ' / ' + total +
+    (ok ? ' <span class="s">成功 ' + ok + '</span>' : '') +
+    (skipped ? ' <span class="s">跳过 ' + skipped + '</span>' : '') +
+    (failed ? ' <span class="f">失败 ' + failed + '</span>' : '');
+  const pace = $('shopPace');
+  if (pace) pace.textContent = '串行 · 间隔 ' + (job.gap_min_sec || 0) + '~' + (job.gap_max_sec || 0) + 's';
+  $('btnShopStop').hidden = !job.running;
+}
+
+async function shopTaskPoll() {
+  let d;
+  try { d = await api('challenge/task/status'); } catch (e) { return null; }
+  const job = d.job || {};
+  if (!String(job.action || '').startsWith('shop:')) {
+    // 非商店任务：交给 chal 模块渲染，停掉自己的轮询
+    if (shopTimer) { clearInterval(shopTimer); shopTimer = null; }
+    renderShopBar(null);
+    return job;
+  }
+  const wasRunning = !!(shopJobSnap && shopJobSnap.running);
+  shopJobSnap = job;
+  renderShopBar(job);
+  if (!job.running && wasRunning) {
+    if (shopTimer) { clearInterval(shopTimer); shopTimer = null; }
+    if (String(job.action || '').startsWith('shop:')) {
+      toast('批量兑换结束：成功 ' + (job.ok || 0) + ' · 跳过 ' + (job.skipped || 0) + ' · 失败 ' + (job.failed || 0) +
+        (job.aborted ? '（已中止）' : ''), job.aborted || job.failed ? 'err' : 'ok');
+      loadChallengeShop(true);
+      loadChallenge(true);
+      if (chalRwSub === 'rewards') loadChallengeRewards(true);
+    }
+  }
+  return job;
+}
+function shopTaskStartPoll() {
+  if (chalTimer) { clearInterval(chalTimer); chalTimer = null; }
+  if (!shopTimer) shopTimer = setInterval(shopTaskPoll, 1000);
+}
+
+async function shopTaskStop() {
+  try {
+    const d = await api('challenge/task/stop', { method: 'POST', body: '{}' });
+    renderShopBar(d.job || {});
+  } catch (e) { toast(e.message, 'err'); }
+}
 // CSP 禁止内联 onerror：奖品图加载失败时在事件委托里替换为字母占位块
 document.addEventListener('error', ev => {
   const img = ev.target;
@@ -3008,6 +3275,13 @@ async function chalTaskPoll() {
   let d;
   try { d = await api('challenge/task/status'); } catch (e) { return null; }
   const job = d.job || {};
+  if (String(job.action || '').startsWith('shop:')) {
+    // 商店批量兑换任务：由 shop 模块接管（进度条在商店页）
+    shopJobSnap = job;
+    renderShopBar(job);
+    if (job.running) shopTaskStartPoll();
+    return job;
+  }
   const wasRunning = !!(chalJob && chalJob.running);
   chalTaskRender(job);
   if (!job.running) {
@@ -3641,6 +3915,7 @@ function grantsMsg(gs) {
   $('btnChalReload').onclick = () => {
     loadChallenge(true);
     if (chalRwSub === 'rewards') loadChallengeRewards(true);
+    if (chalRwSub === 'shop') loadChallengeShop(true);
   };
   // 二级页签：账号列表 / 奖励汇总
   $('chalSubTabs').addEventListener('click', ev => {
@@ -3716,6 +3991,27 @@ function grantsMsg(gs) {
     try { await chalAction(b.dataset.ca, b.dataset.u, b.dataset.rid); }
     finally { b.disabled = false; }
   });
+  // 兑换商店：商品卡点击 → 选号弹窗；数量/勾选/确认/取消/批量中止
+  $('chalShopGrid').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-shop-buy]');
+    if (b) openShopPick(b.dataset.shopBuy);
+  });
+  $('btnShopClose').onclick = $('btnShopCancel').onclick = () => $('shopVeil').classList.remove('on');
+  $('shopQty').onchange = () => { if (shopPick) { shopPick.qty = Number($('shopQty').value) || 1; renderShopPick(); } };
+  $('shopAcctList').addEventListener('change', ev => {
+    const c = ev.target.closest('input[data-shop-uid]');
+    if (!c || !shopPick) return;
+    if (c.checked) shopPick.selected.add(c.dataset.shopUid); else shopPick.selected.delete(c.dataset.shopUid);
+    renderShopPick();
+  });
+  $('btnShopSelAll').onclick = () => {
+    if (!shopPick) return;
+    shopPick.selected = new Set((shopPick.item.accounts || []).filter(r => r.item_status === 'available' && r.nut_balance >= shopPick.item.nut_price).map(r => r.uid));
+    renderShopPick();
+  };
+  $('btnShopSelNone').onclick = () => { if (!shopPick) return; shopPick.selected.clear(); renderShopPick(); };
+  $('btnShopGo').onclick = shopConfirm;
+  $('btnShopStop').onclick = shopTaskStop;
   $('inviteWho').onchange = () => {
     inviteUID = $('inviteWho').value;
     inviteOffset = 0;

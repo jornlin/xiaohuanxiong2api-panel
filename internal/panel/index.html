@@ -928,6 +928,34 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
   .chal-rw-tbl { table-layout: auto; }
   .chal-rw-tbl th:nth-child(n) { width: auto; }
 }
+/* 兑换商店：商品卡 */
+.chal-shop-item { border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.chal-shop-item.off { opacity: .62; }
+.chal-shop-item .row1 { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.chal-shop-item img { width: 42px; height: 42px; border-radius: 8px; object-fit: cover; flex: none; background: var(--surface); }
+.chal-shop-item .ph { width: 42px; height: 42px; border-radius: 8px; flex: none; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: 16px; font-weight: 650; }
+.chal-shop-item .n { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chal-shop-item .m { font-size: 11px; color: var(--ink-3); margin-top: 3px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chal-shop-item .m b { color: var(--accent); font-family: var(--mono); font-weight: 600; }
+.chal-shop-item .row2 { display: flex; align-items: center; gap: 8px; }
+.chal-shop-item .okn { font-size: 11.5px; color: var(--ink-3); flex: 1; }
+.chal-shop-item .okn b { color: var(--ok); font-family: var(--mono); font-weight: 600; }
+.chal-shop-item .okn.zero b { color: var(--ink-3); }
+/* 选号弹窗：账号复选列表 */
+.shop-acct-list { max-height: 300px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 9px; }
+.shop-acct { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; cursor: pointer; }
+.shop-acct:last-child { border-bottom: none; }
+.shop-acct:hover { background: var(--surface-2); }
+.shop-acct input { margin: 0; }
+.shop-acct .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shop-acct .who small { color: var(--ink-3); font-family: var(--mono); margin-left: 6px; }
+.shop-acct .st { font-size: 11px; white-space: nowrap; }
+.shop-acct .st.ok { color: var(--ok); }
+.shop-acct .st.no { color: var(--ink-3); }
+.shop-acct.dis { cursor: default; opacity: .7; }
+.shop-total { display: flex; align-items: center; gap: 10px; padding: 9px 0 4px; font-size: 12.5px; color: var(--ink-3); flex-wrap: wrap; }
+.shop-total b { color: var(--ink); font-family: var(--mono); }
+.shop-total .warn { color: var(--warn); }
 </style>
 </head>
 <body>
@@ -1038,6 +1066,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <span class="vtabs" id="chalSubTabs">
             <button data-sub="list" class="on">账号列表</button>
             <button data-sub="rewards">奖励汇总<span class="cnt" id="chalSubRewardsCnt">0</span></button>
+            <button data-sub="shop">兑换商店</button>
           </span>
         </div>
         <div id="chalPaneList">
@@ -1122,7 +1151,27 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <tbody id="chalRwBody"></tbody>
             </table>
           </div>
-        </div>
+        </div><!-- /chalPaneRewards -->
+
+        <!-- 兑换商店：坚果兑换商品（卡片 + 选账号 + 批量兑换） -->
+        <div id="chalPaneShop" hidden>
+          <div class="bal-bar" id="shopBar" hidden>
+            <i class="bal-fill" id="shopFill"></i>
+            <span class="bal-dot" id="shopDot" aria-hidden="true"></span>
+            <span class="bal-txt" id="shopBarTxt">批量兑换</span>
+            <span class="bal-pace" id="shopPace"></span>
+            <span class="grow"></span>
+            <span class="bal-num" id="shopNum"></span>
+            <button class="xs ghost" id="btnShopStop" title="中止：当前这个号跑完就停">中止</button>
+          </div>
+          <div class="chal-fbar" style="padding-top:4px">
+            <span class="chal-chip" id="chalShopNuts"></span>
+            <span class="note" id="chalShopNote">—</span>
+            <span class="grow"></span>
+            <span class="note" id="chalShopErr" style="color:var(--warn)"></span>
+          </div>
+          <div class="chal-prizes" id="chalShopGrid"></div>
+        </div><!-- /chalPaneShop -->
       </div>
     </section>
 
@@ -1825,6 +1874,41 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
         </div>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- 兑换商店：选账号 + 数量 -->
+<div class="veil" id="shopVeil">
+  <div class="dlg chal-dlg" style="width:560px;max-width:96vw;max-height:92vh">
+    <header>
+      <div class="chal-dlg-who">
+        <div class="chal-dlg-name" id="shopDlgName"></div>
+        <div class="chal-dlg-sub" id="shopDlgSub"></div>
+      </div>
+      <span class="grow"></span>
+      <button id="btnShopClose">关闭</button>
+    </header>
+    <div class="body">
+      <div class="shop-total" id="shopDlgOrder"></div>
+      <div class="shop-total" style="padding-top:0">
+        <label for="shopQty">每号兑换次数</label>
+        <select id="shopQty" aria-label="每号兑换次数"></select>
+        <span id="shopQtyHint" class="hint"></span>
+      </div>
+      <div class="shop-total" style="padding-top:0">
+        <button class="xs ghost" id="btnShopSelAll">全选可兑换</button>
+        <button class="xs ghost" id="btnShopSelNone">清空</button>
+        <span class="grow"></span>
+        <span id="shopSelCount"></span>
+      </div>
+      <div class="shop-acct-list" id="shopAcctList"></div>
+    </div>
+    <footer>
+      <span class="shop-total" id="shopDlgPay" style="padding:0"></span>
+      <span class="grow"></span>
+      <button class="xs" id="btnShopCancel">取消</button>
+      <button class="xs primary" id="btnShopGo">确认兑换</button>
+    </footer>
   </div>
 </div>
 
