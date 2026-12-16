@@ -38,7 +38,7 @@ var indexHTML = func() []byte {
 // 按阿里云域整体放行是最小必要，其余仍锁死同源。
 const csp = "default-src 'none'; script-src 'self' https://*.alicdn.com; style-src 'self' 'unsafe-inline' https://*.alicdn.com; " +
 	"connect-src 'self' data: https://*.aliyuncs.com https://*.alicdn.com; " +
-	"img-src 'self' data: https://*.alicdn.com https://*.aliyuncs.com; " +
+	"img-src 'self' data: https://*.alicdn.com https://*.aliyuncs.com https://sta-volc.xiaohuanxiong.com; " +
 	"font-src 'self' data: https://*.alicdn.com; " +
 	"frame-src https://*.aliyuncs.com https://*.alicdn.com; form-action 'none'; " +
 	"frame-ancestors 'none'; base-uri 'none'"
