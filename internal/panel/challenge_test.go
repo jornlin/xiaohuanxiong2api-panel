@@ -162,3 +162,28 @@ func TestChallengeCheckinEndpoint(t *testing.T) {
 		t.Errorf("result = %v", res)
 	}
 }
+
+func TestChallengeTaskStartStatusStop(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	code, body := call(t, pn, http.MethodPost, "/panel/api/challenge/task/start", `{"action":"checkin"}`)
+	if code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("start: %d %v", code, body)
+	}
+	job, _ := body["job"].(map[string]any)
+	if job["action"] != "checkin" {
+		t.Errorf("job.action = %v", job["action"])
+	}
+	code, body = call(t, pn, http.MethodGet, "/panel/api/challenge/task/status", "")
+	if code != http.StatusOK {
+		t.Fatalf("status: %d", code)
+	}
+	code, body = call(t, pn, http.MethodPost, "/panel/api/challenge/task/stop", "{}")
+	if code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("stop: %d %v", code, body)
+	}
+	// 非法 action
+	code, _ = call(t, pn, http.MethodPost, "/panel/api/challenge/task/start", `{"action":"nope"}`)
+	if code != http.StatusBadRequest {
+		t.Errorf("非法 action 应 400，实际 %d", code)
+	}
+}

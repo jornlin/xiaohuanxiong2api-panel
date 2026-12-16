@@ -339,7 +339,7 @@ function go(v) {
   if (!ready) return;                    // 认证探测通过后 start() 会再调一次
   if (v === 'accounts') { loadOverview(true); balanceFollow(); }
   if (v === 'invites') loadInvites();
-  if (v === 'challenge') loadChallenge();
+  if (v === 'challenge') { loadChallenge(); chalTaskPoll().then(j => { if (j && j.running) chalTaskStartPoll(); }); }
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'usage') loadUsage(true);
   if (v === 'config') loadConfig();
@@ -2347,31 +2347,54 @@ async function loadInviteRecords() {
 }
 
 /* ── 21 天打卡挑战（2026-winter） ──────────────────────────────────────
-   全池概览：/panel/api/challenge（3 分钟缓存，逐号查社区接口）
+   全池概览：/panel/api/challenge（服务端 3 分钟缓存，逐号查社区接口）
    单号明细与动作：/panel/api/accounts/{uid}/challenge[/consent|/draw|/claim-rewards|/makeup|/records]
-   打卡本身要在「商汤小浣熊」客户端里完成（活动页/客户端「打卡抽好礼」→ 同意 → 发送任务）；
-   面板只做查看/同意规则/抽奖/领阶段奖励/补卡。 */
+   批量任务：/panel/api/challenge/task/{start,status,stop}（服务端串行队列，见 challenge_task.go）
+
+   **列表默认读本地缓存，不再每次进页面都同步上游**：全池概览要逐号打 3 个社区接口
+   （144 个号约 20~40 秒、且每次都留下上游请求痕迹）。现在：
+     - 有本地缓存 → 直接渲染，note 显示「缓存 · HH:MM」
+     - 没有缓存（首次） → 拉一次
+     - 只有点「刷新」/ 批量任务结束后才强制同步 */
 let chalData = null;
 let chalAt = 0;
 let chalLoading = false;
 let chalUID = '';
-const CHAL_TTL = 3 * 60 * 1000;
+const CHAL_CACHE_KEY = 'xhx.challenge.v1';
 
 function chalStageOf(days) {
   return days >= 21 ? '21 天' : days >= 14 ? '14 天' : days >= 7 ? '7 天' : days >= 3 ? '3 天' : '';
 }
 
+// chalCacheLoad / chalCacheSave 本地缓存全池概览（localStorage，刷新页面后仍可直接渲染）。
+function chalCacheLoad() {
+  if (chalData) return;
+  try {
+    const raw = localStorage.getItem(CHAL_CACHE_KEY);
+    if (!raw) return;
+    const v = JSON.parse(raw);
+    if (v && v.data && v.at) { chalData = v.data; chalAt = v.at; }
+  } catch (e) { /* 缓存损坏当没有 */ }
+}
+function chalCacheSave() {
+  try {
+    localStorage.setItem(CHAL_CACHE_KEY, JSON.stringify({ at: chalAt, data: chalData }));
+  } catch (e) { /* 隐私模式 / 超配额：缓存失败不影响功能 */ }
+}
+
 async function loadChallenge(force) {
-  if (!force && chalData && Date.now() - chalAt < CHAL_TTL) {
-    renderChallenge();
-    return;
+  chalCacheLoad();
+  if (!force) {
+    // 默认只用缓存：没有缓存才自动拉一次（首次进入）。
+    if (chalData) { renderChallenge(); return; }
   }
   if (chalLoading) return;
   chalLoading = true;
-  $('chalBody').innerHTML = '<tr><td colspan="9"><div class="empty">加载中…（逐号查询社区活动接口，约需数秒；3 分钟内命中缓存）</div></td></tr>';
+  $('chalBody').innerHTML = '<tr><td colspan="9"><div class="empty">加载中…（逐号查询社区活动接口，约需数十秒）</div></td></tr>';
   try {
     chalData = await api('challenge' + (force ? '?force=1' : ''));
     chalAt = Date.now();
+    chalCacheSave();
     renderChallenge();
   } catch (e) {
     $('chalBody').innerHTML = '<tr><td colspan="9"><div class="empty">' + esc(e.message) + '</div></td></tr>';
@@ -2421,10 +2444,14 @@ function chalRewardsCell(r) {
 
 function renderChallenge() {
   const s = (chalData && chalData.summary) || {};
+  const cacheAt = chalAt ? new Date(chalAt) : null;
+  const cacheTxt = cacheAt
+    ? ' · 缓存 ' + String(cacheAt.getHours()).padStart(2, '0') + ':' + String(cacheAt.getMinutes()).padStart(2, '0')
+    : '';
   $('chalNote').textContent = '活动 ' + ((chalData && chalData.activity) || '2026-winter') +
     ' · ' + (chalData && chalData.today ? chalData.today + ' ' : '') +
     '· 共 ' + (s.accounts || 0) + ' 个号 · 今日已打卡 ' + (s.checked_today || 0) +
-    ' · 未打卡 ' + (s.not_checked_today || 0);
+    ' · 未打卡 ' + (s.not_checked_today || 0) + cacheTxt;
   $('chalStats').innerHTML =
     usKpi(String(s.checked_today || 0) + ' / ' + String(s.accounts || 0), '今日已打卡', 'c-ok', '已完成有效打卡 / 池内账号') +
     usKpi(String(s.not_checked_today || 0), '今日未打卡', 'c-warn', '需在客户端完成今日任务') +
@@ -2607,6 +2634,110 @@ async function chalAction(a, uid, rid) {
     }
     await loadChallenge(true);
     if (chalUID === uid && $('chalVeil').classList.contains('on')) openChallengeDetail(uid);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ── 打卡挑战：批量打卡 / 批量抽奖（服务端串行任务 + 进度条）─────────
+   服务端串行跑，号间随机间隔（打卡 3~6s，抽奖 1.5~3s），连续失败 5 个自动中止。
+   前端只负责「看」：1 秒轮询 /challenge/task/status 画进度条；结束后强制刷新一次概览。 */
+let chalJob = null;
+let chalTimer = null;
+
+function chalTaskRender(job) {
+  chalJob = job;
+  const bar = $('chalBar');
+  if (!bar) return;
+  if (!job || (!job.running && !job.ended_at)) {
+    bar.hidden = true;
+    $('btnChalCheckinAll').disabled = false;
+    $('btnChalDrawAll').disabled = false;
+    return;
+  }
+  bar.hidden = false;
+  const total = Number(job.total || 0), done = Number(job.done || 0);
+  const ok = Number(job.ok || 0), failed = Number(job.failed || 0), skipped = Number(job.skipped || 0);
+  const pct = total > 0 ? Math.min(100, Math.round(done / total * 100)) : (job.running ? 0 : 100);
+  $('chalFill').style.width = pct + '%';
+  bar.classList.toggle('done', !job.running && !job.aborted);
+  bar.classList.toggle('err', !job.running && !!job.aborted);
+  const label = job.action === 'draw' ? '抽奖' : '打卡';
+  let txt;
+  if (job.running) {
+    const cur = job.current ? String(job.current).split(' · ')[0] : '';
+    const at = job.current_at ? Date.parse(job.current_at) : 0;
+    const waited = at ? Math.round((Date.now() - at) / 1000) : 0;
+    txt = '正在批量' + label + ' <b>' + esc(cur || '…') + '</b>' + (cur && waited >= 6 ? '（已等 ' + waited + ' 秒）' : '');
+    if (job.last) txt += ' · ' + esc(job.last);
+  } else if (job.aborted) {
+    txt = '已中止：' + esc(job.aborted);
+  } else {
+    txt = '批量' + label + '完成' + (job.last ? ' · ' + esc(job.last) : '');
+  }
+  $('chalBarTxt').innerHTML = txt;
+  $('chalNum').innerHTML = done + ' / ' + total +
+    (ok ? ' <span class="s">成功 ' + ok + '</span>' : '') +
+    (skipped ? ' <span class="s">跳过 ' + skipped + '</span>' : '') +
+    (failed ? ' <span class="f">失败 ' + failed + '</span>' : '');
+  const paceEl = $('chalPace');
+  if (paceEl) {
+    const lo = Number(job.gap_min_sec || 0), hi = Number(job.gap_max_sec || 0);
+    const gap = lo === hi ? lo + 's' : lo + '~' + hi + 's';
+    paceEl.textContent = '串行 · 间隔 ' + gap;
+    paceEl.title = '一次只跑 1 个账号，号间随机等 ' + gap + '，连续失败 5 个自动中止（防限流/风控）';
+  }
+  $('btnChalStop').hidden = !job.running;
+  $('btnChalCheckinAll').disabled = !!job.running;
+  $('btnChalDrawAll').disabled = !!job.running;
+}
+
+async function chalTaskPoll() {
+  let d;
+  try { d = await api('challenge/task/status'); } catch (e) { return null; }
+  const job = d.job || {};
+  const wasRunning = !!(chalJob && chalJob.running);
+  chalTaskRender(job);
+  if (!job.running) {
+    if (chalTimer) { clearInterval(chalTimer); chalTimer = null; }
+    if (wasRunning) {
+      toast('批量' + (job.action === 'draw' ? '抽奖' : '打卡') + '结束：成功 ' + (job.ok || 0) +
+        ' · 跳过 ' + (job.skipped || 0) + ' · 失败 ' + (job.failed || 0) +
+        (job.aborted ? '（已中止）' : ''), job.aborted || job.failed ? 'err' : 'ok');
+      loadChallenge(true); // 任务改动了服务端状态，强制同步一次
+    }
+  }
+  return job;
+}
+
+function chalTaskStartPoll() {
+  if (!chalTimer) chalTimer = setInterval(chalTaskPoll, 1000);
+}
+
+async function chalTaskStart(action) {
+  if (chalJob && chalJob.running) {
+    toast('批量任务已经在跑（' + chalJob.done + '/' + chalJob.total + '）', 'err');
+    return;
+  }
+  const label = action === 'draw' ? '抽奖' : '打卡';
+  const tip = action === 'draw'
+    ? '批量抽奖：串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）。确认开始？'
+    : '批量打卡：串行给所有今日未打卡的账号打卡（每号一次模型生成，号间 3~6 秒；当日首轮通常免积分）。确认开始？';
+  if (!confirm(tip)) return;
+  try {
+    const d = await api('challenge/task/start', { method: 'POST', body: JSON.stringify({ action }) });
+    chalTaskRender(d.job || {});
+    if ((d.job || {}).running) {
+      chalTaskStartPoll();
+      toast('已开始批量' + label + '，进度见列表上方', 'ok');
+    }
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function chalTaskStop() {
+  try {
+    const d = await api('challenge/task/stop', { method: 'POST', body: '{}' });
+    chalTaskRender(d.job || {});
+    if (chalTimer) { clearInterval(chalTimer); chalTimer = null; }
+    loadChallenge(true);
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -3186,6 +3317,9 @@ function grantsMsg(gs) {
   // 打卡挑战：筛选 / 刷新 / 动作按钮（同意/抽奖/领阶段奖/详情） / 关闭详情
   $('chalFilter').onchange = renderChallenge;
   $('btnChalReload').onclick = () => loadChallenge(true);
+  $('btnChalCheckinAll').onclick = () => chalTaskStart('checkin');
+  $('btnChalDrawAll').onclick = () => chalTaskStart('draw');
+  $('btnChalStop').onclick = chalTaskStop;
   $('btnChalClose').onclick = () => $('chalVeil').classList.remove('on');
   $('chalBody').addEventListener('click', async ev => {
     const b = ev.target.closest('button[data-ca]');
