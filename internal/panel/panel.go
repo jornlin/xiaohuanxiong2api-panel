@@ -92,6 +92,8 @@ type Panel struct {
 	chal challengeState
 	// chalTask 批量打卡 / 批量抽奖后台任务（串行 + 号间间隔）。
 	chalTask chalTask
+	// chalShop 兑换商店（2026-winter 坚果商店）全池快照缓存（3 分钟）。
+	chalShop chalShopState
 }
 
 // New 构建面板。Logs 为空时自建一个环，但 main 应传入和标准日志共用的那个。
@@ -189,6 +191,9 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/challenge/records", p.withAuth(p.accountChallengeRecords))
 	// 批量打卡 / 批量抽奖（后台串行任务 + 进度轮询 + 中止）
 	p.mux.HandleFunc("GET /panel/api/challenge/rewards", p.withAuth(p.challengeRewardsOverview))
+	p.mux.HandleFunc("GET /panel/api/challenge/shop", p.withAuth(p.challengeShopOverview))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/shop/exchange", p.withAuth(p.accountChallengeShopExchange))
+	p.mux.HandleFunc("POST /panel/api/challenge/shop/task/start", p.withAuth(p.challengeShopTaskStart))
 	p.mux.HandleFunc("POST /panel/api/challenge/task/start", p.withAuth(p.challengeTaskStart))
 	p.mux.HandleFunc("GET /panel/api/challenge/task/status", p.withAuth(p.challengeTaskStatus))
 	p.mux.HandleFunc("POST /panel/api/challenge/task/stop", p.withAuth(p.challengeTaskStop))
