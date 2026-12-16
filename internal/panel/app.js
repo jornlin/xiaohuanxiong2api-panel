@@ -2363,10 +2363,6 @@ let chalLoading = false;
 let chalUID = '';
 const CHAL_CACHE_KEY = 'xhx.challenge.v1';
 
-function chalStageOf(days) {
-  return days >= 21 ? '21 天' : days >= 14 ? '14 天' : days >= 7 ? '7 天' : days >= 3 ? '3 天' : '';
-}
-
 // chalCacheLoad / chalCacheSave 本地缓存全池概览（localStorage，刷新页面后仍可直接渲染）。
 function chalCacheLoad() {
   if (chalData) return;
