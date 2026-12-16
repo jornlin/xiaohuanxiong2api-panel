@@ -239,6 +239,9 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | `POST /panel/api/accounts/{uid}/challenge/makeup` | 补卡（body `{target_date}`） |
 | `GET /panel/api/accounts/{uid}/challenge/records` | 抽奖记录 / 奖励单 / 坚果流水 |
 | `GET /panel/api/challenge/rewards` | 全池奖励汇总（抽奖记录 + 奖励单聚合；3 分钟缓存，`?force=1` 强制刷新） |
+| `GET /panel/api/challenge/shop` | 兑换商店快照（全池 `/shop/items` + 每号 `item_status`；3 分钟缓存，`?force=1` 强制刷新） |
+| `POST /panel/api/accounts/{uid}/challenge/shop/exchange` | 单号兑换（body `{item_code, quantity}`；兑换前校验 `item_status`，`request_id` 幂等） |
+| `POST /panel/api/challenge/shop/task/start` | 批量兑换（body `{item_code, quantity, uids?}`，串行 + 连败中止） |
 | `POST /panel/api/challenge/task/start` | 批量任务（body `{action:"checkin"\|"draw"}`） |
 | `GET /panel/api/challenge/task/status` | 批量任务进度 |
 | `POST /panel/api/challenge/task/stop` | 中止批量任务 |
@@ -247,9 +250,11 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 按概览快照预筛候选（只跑今日未打卡 / 有抽奖次数的号）。瞬时失败（503/超时）自动重试 1 次；
 429/200109 风控号冷却 3 小时，下次批量打卡优先只重试失败队列（已打卡的自动跳过），快照字段 `prev_failed` / `retry_left`。
 
-面板「打卡挑战」页：二级页签「账号列表 / 奖励汇总」，列表默认读本地缓存（`localStorage`，跨天作废），点「刷新」才强制同步上游。
+面板「打卡挑战」页：二级页签「账号列表 / 奖励汇总 / 兑换商店」，列表默认读本地缓存（`localStorage`，跨天作废），点「刷新」才强制同步上游。
 「奖励汇总」为全池抽奖 + 阶段奖励台账：奖品聚合卡（出现次数/账号数/坚果数）、来源与类型筛选、搜索、
 虚拟券兑换码一键复制、明细表含过期时间与物流单号。
+「兑换商店」= 坚果兑换商品：商品卡（价格/限购/库存/可兑换号数）+ 选账号弹窗（仅可兑换账号可勾选、全选、
+每号次数、预计坚果消耗）+ 批量进度条；兑换真扣坚果不可撤销，数量受商品 `per_user_limit` 约束。
 
 ## 接入客户端
 
