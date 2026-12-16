@@ -2348,7 +2348,8 @@ async function loadInviteRecords() {
 
 /* ── 21 天打卡挑战（2026-winter） ──────────────────────────────────────
    全池概览：/panel/api/challenge（服务端 3 分钟缓存，逐号查社区接口）
-   单号明细与动作：/panel/api/accounts/{uid}/challenge[/consent|/draw|/claim-rewards|/makeup|/records]
+   单号明细与动作：/panel/api/accounts/{uid}/challenge[/draw|/claim-rewards|/makeup|/checkin|/records]
+   活动规则同意：无独立入口，打卡（单号/批量）时服务端自动同意（每号一次，永久有效）
    批量任务：/panel/api/challenge/task/{start,status,stop}（服务端串行队列，见 challenge_task.go）
 
    **列表默认读本地缓存，不再每次进页面都同步上游**：全池概览要逐号打 3 个社区接口
@@ -2460,7 +2461,7 @@ function renderChallenge() {
   $('chalStats').innerHTML =
     usKpi(String(s.checked_today || 0) + ' / ' + String(s.accounts || 0), '今日已打卡', 'c-ok', '已完成有效打卡 / 池内账号') +
     usKpi(String(s.not_checked_today || 0), '今日未打卡', 'c-warn', '需在客户端完成今日任务') +
-    usKpi(String(s.consented || 0), '已同意规则', 'c-soft', '首次打卡前必须同意') +
+    usKpi(String(s.consented || 0), '已同意规则', 'c-soft', '打卡时自动同意') +
     usKpi(String(s.draws_total || 0), '可用抽奖次数', 'c-accent', '每日打卡 +1 / 邀请 / 投稿') +
     usKpi(fmtNum(s.nuts_total || 0), '坚果余额合计', 'c-soft', '抽奖获得的坚果') +
     usKpi(String(s.rewards_available || 0), '可领阶段奖励', (s.rewards_available ? 'c-ok' : 'c-mute'), '3/7/14/21 天档位') +
@@ -2497,7 +2498,6 @@ function renderChallenge() {
     const pct = Math.min(100, Math.round(days / 21 * 100));
     const acts = [];
     if (a.today_status !== 'checked') acts.push('<button class="xs" data-ca="checkin" data-u="' + esc(a.uid) + '" title="服务端完成今日打卡：发今日案例 prompt 生成一次（首轮通常免积分）">打卡</button>');
-    if (!a.consent) acts.push('<button class="xs" data-ca="consent" data-u="' + esc(a.uid) + '" title="同意活动规则（首次打卡前）">同意规则</button>');
     if (draws > 0) acts.push('<button class="xs" data-ca="draw" data-u="' + esc(a.uid) + '" title="消耗 1 次机会抽奖">抽奖</button>');
     if ((a.rewards_available || 0) > 0) acts.push('<button class="xs" data-ca="claim" data-u="' + esc(a.uid) + '" title="领取已达成的阶段奖励">领阶段奖</button>');
     acts.push('<button class="xs ghost" data-ca="detail" data-u="' + esc(a.uid) + '" title="查看日历/奖励/记录">详情</button>');
@@ -2602,20 +2602,18 @@ function renderChallengeDetail(uid, d) {
     : '<tr><td colspan="4"><div class="empty">暂无奖励</div></td></tr>';
 }
 
-// chalAction 动作按钮统一入口（同意规则 / 抽奖 / 领阶段奖）
+// chalAction 动作按钮统一入口（打卡 / 抽奖 / 领阶段奖）
+// 活动规则同意不需要单独入口：服务端 ChallengeCheckin 会在未同意时自动同意（每号一次，永久有效）。
 async function chalAction(a, uid, rid) {
   const u = encodeURIComponent(uid);
   try {
-    if (a === 'consent') {
-      const r = await api('accounts/' + u + '/challenge/consent', { method: 'POST', body: '{}' });
-      toast(r.accepted ? '已同意活动规则' : '同意规则失败', r.accepted ? 'ok' : 'err');
-    } else if (a === 'draw') {
+    if (a === 'draw') {
       if (!confirm('消耗 1 次机会抽奖（不可撤销）？')) return;
       const r = await api('accounts/' + u + '/challenge/draw', { method: 'POST', body: '{}' });
       const d = r.draw || {};
       toast('抽奖成功：' + (d.prize_name || '?') + '（剩余 ' + (d.draw_count || 0) + ' 次，坚果 ' + (d.nut_balance || 0) + '）', 'ok');
     } else if (a === 'checkin') {
-      if (!confirm('服务端完成今日打卡：用今日案例 prompt 生成一次对话（当日首轮通常免积分，已用掉首轮则可能扣积分）。确认打卡？')) return;
+      if (!confirm('服务端完成今日打卡（首次打卡会自动同意活动规则）：用当日案例 prompt 生成一次对话（当日首轮通常免积分，已用掉首轮则可能扣积分）。确认打卡？')) return;
       toast('打卡中：登记 turn → 生成回复 → 等服务端确认…', 'ok');
       const r = await api('accounts/' + u + '/challenge/checkin', { method: 'POST', body: '{}' });
       const res = r.result || {};

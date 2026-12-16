@@ -224,7 +224,7 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
    日历当日变 `checked_auto`，`me/assets` 的 `draw_count +1`
 
 坑：`X-RACCOON-Session-ID` 必须用**明文** session_id（`acp-v1-<base64>` 形式会一直 pending）；
-未同意规则（`winter/consent`）时 status 是 `ineligible`；近期触发 200109 风控的号会立刻 429。
+未同意规则（`winter/consent`）时 status 是 `ineligible`（服务端打卡会自动同意，每号一次永久有效）；近期触发 200109 风控的号会立刻 429。
 
 ### 面板接口
 
@@ -233,7 +233,7 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | `GET /panel/api/challenge` | 全池概览（服务端 3 分钟缓存；`?force=1` 强制刷新） |
 | `GET /panel/api/accounts/{uid}/challenge` | 单号明细（日历/资产/阶段奖励/抽奖记录/邀请） |
 | `POST /panel/api/accounts/{uid}/challenge/checkin` | 服务端完成今日打卡（上述三步） |
-| `POST /panel/api/accounts/{uid}/challenge/consent` | 同意活动规则 |
+| `POST /panel/api/accounts/{uid}/challenge/consent` | 同意活动规则（一般无需单独调：打卡时服务端会自动同意，每号一次永久有效） |
 | `POST /panel/api/accounts/{uid}/challenge/draw` | 抽奖 1 次 |
 | `POST /panel/api/accounts/{uid}/challenge/claim-rewards` | 领阶段奖励（body `{reward_id}` 可选） |
 | `POST /panel/api/accounts/{uid}/challenge/makeup` | 补卡（body `{target_date}`） |
