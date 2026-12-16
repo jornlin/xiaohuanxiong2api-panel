@@ -65,30 +65,31 @@ type chalPrizeAgg struct {
 
 // chalRewardSummary 汇总指标（页面顶部 KPI）。
 type chalRewardSummary struct {
-	Accounts      int   `json:"accounts"`       // 参与统计的账号数
-	AccountsWith  int   `json:"accounts_with"`  // 有奖励记录的账号数
-	TotalCount    int   `json:"total_count"`    // 明细条数（抽奖记录条数）
-	OrderCount    int   `json:"order_count"`    // 奖励单条数
-	LotteryCount  int   `json:"lottery_count"`  // 抽奖来源条数
-	StageCount    int   `json:"stage_count"`    // 阶段奖励条数
-	NutTotal      int64 `json:"nut_total"`      // 坚果合计（记录里的坚果数量）
-	VirtualCount  int   `json:"virtual_count"`  // 虚拟券张数
-	PhysicalCount int   `json:"physical_count"` // 实物件数
-	RedeemLeft    int   `json:"redeem_left"`    // 未过期的虚拟券
-	UpdatedAt     string `json:"updated_at"`    // 汇总生成时间（北京时间）
+	Accounts      int    `json:"accounts"`       // 参与统计的账号数
+	AccountsWith  int    `json:"accounts_with"`  // 有奖励记录的账号数
+	TotalCount    int    `json:"total_count"`    // 明细条数（抽奖记录条数）
+	OrderCount    int    `json:"order_count"`    // 奖励单条数
+	LotteryCount  int    `json:"lottery_count"`  // 抽奖来源条数
+	StageCount    int    `json:"stage_count"`    // 阶段奖励条数
+	NutTotal      int64  `json:"nut_total"`      // 坚果合计（记录里的坚果数量）
+	VirtualCount  int    `json:"virtual_count"`  // 虚拟券张数
+	PhysicalCount int    `json:"physical_count"` // 实物件数
+	RedeemLeft    int    `json:"redeem_left"`    // 未过期的虚拟券
+	UpdatedAt     string `json:"updated_at"`     // 汇总生成时间（北京时间）
 }
 
 // chalRewardOverview 全池奖励汇总响应。
 type chalRewardOverview struct {
-	OK        bool                `json:"ok"`
-	Activity  string              `json:"activity"`
-	Today     string              `json:"today"`
-	UpdatedAt string              `json:"updated_at"`
-	Summary   chalRewardSummary   `json:"summary"`
-	Prizes    []chalPrizeAgg      `json:"prizes"`
-	Items     []chalRewardDetail  `json:"items"`
-	Errors    map[string]string   `json:"errors,omitempty"` // uid -> 拉取失败原因（不阻断整页）
-	CachedAt  time.Time           `json:"cached_at,omitzero"`
+	OK        bool               `json:"ok"`
+	Activity  string             `json:"activity"`
+	Today     string             `json:"today"`
+	UpdatedAt string             `json:"updated_at"`
+	Summary   chalRewardSummary  `json:"summary"`
+	Prizes    []chalPrizeAgg     `json:"prizes"`
+	Items     []chalRewardDetail `json:"items"`
+	Errors    map[string]string  `json:"errors,omitempty"`   // uid -> 整号失败原因（不阻断整页）
+	Partials  map[string]string  `json:"partials,omitempty"` // uid -> 部分数据缺失（已兜底）
+	CachedAt  time.Time          `json:"cached_at,omitzero"`
 }
 
 func chalStr(m map[string]any, k string) string {
@@ -175,9 +176,10 @@ func prizeBaseName(name string) string {
 
 // chalRewardOne 单号拉取结果。
 type chalRewardOne struct {
-	items  []chalRewardDetail
-	images map[string]string // prize_name -> image_url
-	err    string
+	items   []chalRewardDetail
+	images  map[string]string // prize_name -> image_url
+	err     string            // 整号失败（抽奖记录与奖励单都拿不到）
+	partial string            // 部分缺失（如奖励单失败但抽奖记录可用），提示用
 }
 
 // chalRewardCollect 逐号并发拉奖励记录并聚合。
@@ -201,12 +203,15 @@ func (p *Panel) chalRewardCollect() *chalRewardOverview {
 
 	out := &chalRewardOverview{OK: true, Activity: "2026-winter", Today: bjToday()}
 	errors := map[string]string{}
+	partials := map[string]string{}
 	all := make([]chalRewardDetail, 0, 256)
 	images := map[string]string{}
 	for i := range accounts {
 		r := results[i]
 		if r.err != "" {
 			errors[accounts[i].UID] = r.err
+		} else if r.partial != "" {
+			partials[accounts[i].UID] = r.partial
 		}
 		all = append(all, r.items...)
 		for name, img := range r.images {
@@ -217,6 +222,9 @@ func (p *Panel) chalRewardCollect() *chalRewardOverview {
 	}
 	if len(errors) > 0 {
 		out.Errors = errors
+	}
+	if len(partials) > 0 {
+		out.Partials = partials
 	}
 	sort.SliceStable(all, func(i, j int) bool {
 		if all[i].ObtainedAt == all[j].ObtainedAt {
@@ -245,6 +253,11 @@ func (p *Panel) chalRewardOne(uid, nick, phone string) chalRewardOne {
 	if orderErr != nil && recErr != nil {
 		one.err = publicErr(orderErr)
 		return one
+	}
+	if orderErr != nil {
+		// 奖励单拉不到（个别号上游 authorization verify failed）：用抽奖记录兜底，
+		// 记在 partial 里只做提示，不能当整号失败。
+		one.partial = "奖励单缺失（" + shortErr(orderErr) + "），已用抽奖记录兜底"
 	}
 	seen := map[string]bool{} // 按 "名称+时间" 去重（抽奖记录没有 id）
 	for _, o := range orders {
@@ -289,15 +302,30 @@ func (p *Panel) chalRewardOne(uid, nick, phone string) chalRewardOne {
 		seen[key] = true
 		one.items = append(one.items, chalRewardDetail{
 			UID: uid, Nickname: nick, Phone: phone,
-			PrizeName:  rw.PrizeName,
-			PrizeType:  inferPrizeType(rw.PrizeName),
-			Source:     "lottery",
+			PrizeName:   rw.PrizeName,
+			PrizeType:   inferPrizeType(rw.PrizeName),
+			Source:      "lottery",
 			SourceLabel: "抽奖获得",
-			ObtainedAt: rw.CreatedAt,
+			ObtainedAt:  rw.CreatedAt,
 		})
 	}
 	sort.SliceStable(one.items, func(i, j int) bool { return one.items[i].ObtainedAt > one.items[j].ObtainedAt })
 	return one
+}
+
+// shortErr 取错误摘要（一行，最多 80 字符），给汇总页的错误提示用。
+func shortErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := publicErr(err)
+	if i := strings.IndexAny(msg, "\n"); i >= 0 {
+		msg = msg[:i]
+	}
+	if len(msg) > 80 {
+		msg = msg[:80] + "…"
+	}
+	return msg
 }
 
 func firstNonEmpty(a, b string) string {
