@@ -157,6 +157,47 @@ func (p *Panel) challengeRowOf(uid string) challengeRow {
 	return row
 }
 
+// challengeRowsCached 返回全池打卡快照：3 分钟缓存命中就直接复用，否则现查一轮。
+// 批量任务用它预筛候选（只跑「今日未打卡」或「有抽奖次数」的号），避免对 100+ 个
+// 无次数/已打卡的号白等一轮间隔。
+func (p *Panel) challengeRowsCached() []challengeRow {
+	p.chal.mu.Lock()
+	if len(p.chal.json) > 0 && time.Since(p.chal.at) < challengeCacheTTL {
+		raw := p.chal.json
+		p.chal.mu.Unlock()
+		var cached struct {
+			Accounts []challengeRow `json:"accounts"`
+		}
+		if err := json.Unmarshal(raw, &cached); err == nil && len(cached.Accounts) > 0 {
+			return cached.Accounts
+		}
+	} else {
+		p.chal.mu.Unlock()
+	}
+	return p.challengeRowsBuild()
+}
+
+// challengeRowsBuild 逐号现查一遍（并发 challengeConc）。
+func (p *Panel) challengeRowsBuild() []challengeRow {
+	accounts := p.cfg.Pool.List()
+	rows := make([]challengeRow, len(accounts))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, challengeConc)
+	for i := range accounts {
+		uid := accounts[i].UID
+		wg.Add(1)
+		go func(i int, uid string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			rows[i] = p.challengeRowOf(uid)
+		}(i, uid)
+	}
+	wg.Wait()
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].UID < rows[j].UID })
+	return rows
+}
+
 // challengeOverview 全池打卡概览：GET /panel/api/challenge（?force=1 绕过缓存）。
 func (p *Panel) challengeOverview(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") != ""
