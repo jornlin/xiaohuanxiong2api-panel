@@ -182,6 +182,7 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/consent", p.withAuth(p.accountChallengeConsent))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/draw", p.withAuth(p.accountChallengeDraw))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/claim-rewards", p.withAuth(p.accountChallengeClaimRewards))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/checkin", p.withAuth(p.accountChallengeCheckin))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/makeup", p.withAuth(p.accountChallengeMakeup))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/challenge/records", p.withAuth(p.accountChallengeRecords))
 	return p

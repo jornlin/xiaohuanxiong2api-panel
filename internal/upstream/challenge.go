@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 )
@@ -466,4 +467,198 @@ func asMap(v any) map[string]any {
 func asSlice(v any) []any {
 	s, _ := v.([]any)
 	return s
+}
+
+// ── 服务端打卡（21 天挑战）─────────────────────────────────────────────
+//
+// 打卡判定链（2026-12-16 实测）：
+//   1) 客户端把 {activity_code, session_id, turn_id} 登记到
+//      POST /api/web/office/v3/activity_cases/local_turns
+//   2) 该账号在 LLM 网关完成一次带 X-RACCOON-Session-ID(=session_id 明文) /
+//      X-RACCOON-Turn-ID(=turn_id) 头的 chat/completions 生成
+//   3) 轮询 POST …/local_turns/status → checkin.status = first_success
+//
+// 三步都能走纯 HTTP（不需要桌面客户端）：登记 → 带头的 chat → 查状态。
+// 实测成功的组合：session 头用 local_turns 登记的明文 session_id（不是 acp-v1-<b64> 形式）。
+
+// ChallengeCase 是某天的打卡案例（activity_cases 返回的日案例）。
+type ChallengeCase struct {
+	Date      string `json:"date"`
+	ExampleID string `json:"example_id"`
+	Name      string `json:"name"`
+	Prompt    string `json:"prompt"`
+	Available bool   `json:"available"`
+}
+
+// ChallengeTodayCase 取某天（YYYY-MM-DD）的打卡案例。
+func (c *Client) ChallengeTodayCase(a *auth.Auth, date string) (ChallengeCase, error) {
+	url := c.originBase() + "/api/web/office/v3/activity_cases?activity_code=" + WinterActivityCode + "&date=" + date
+	resp, err := c.doJSON(http.MethodGet, url, nil, c.authHeader(a))
+	if err != nil {
+		return ChallengeCase{}, err
+	}
+	data, err := payloadOf(resp, "每日打卡案例查询")
+	if err != nil {
+		return ChallengeCase{}, err
+	}
+	for _, raw := range asSlice(data["cases"]) {
+		obj := asMap(raw)
+		if obj == nil {
+			continue
+		}
+		if text(obj, "date") == date && boolOf(obj["available"]) {
+			return ChallengeCase{
+				Date:      text(obj, "date"),
+				ExampleID: text(obj, "example_id"),
+				Name:      text(obj, "name"),
+				Prompt:    text(obj, "prompt"),
+				Available: true,
+			}, nil
+		}
+	}
+	return ChallengeCase{}, &BusinessError{Code: 0, Message: "今日暂无可用打卡案例"}
+}
+
+// localTurnsPath / localTurnsStatusPath 在 office v3 域。
+const (
+	localTurnsPath       = "/api/web/office/v3/activity_cases/local_turns"
+	localTurnsStatusPath = "/api/web/office/v3/activity_cases/local_turns/status"
+)
+
+// ChallengeRegisterTurn 登记一个本地时代 turn：POST activity_cases/local_turns。
+func (c *Client) ChallengeRegisterTurn(a *auth.Auth, sessionID, turnID string) error {
+	body := map[string]any{"activity_code": WinterActivityCode, "session_id": sessionID, "turn_id": turnID}
+	resp, err := c.doJSON(http.MethodPost, c.originBase()+localTurnsPath, body, c.authHeader(a))
+	if err != nil {
+		return err
+	}
+	_, err = payloadOf(resp, "打卡 turn 登记")
+	return err
+}
+
+// ChallengeTurnStatus 查询 turn 的打卡结果：POST activity_cases/local_turns/status。
+// 返回 checkin.status（first_success / already_done / pending / ineligible）与 receipt。
+func (c *Client) ChallengeTurnStatus(a *auth.Auth, sessionID, turnID string) (string, string, error) {
+	body := map[string]any{"activity_code": WinterActivityCode, "session_id": sessionID, "turn_id": turnID}
+	resp, err := c.doJSON(http.MethodPost, c.originBase()+localTurnsStatusPath, body, c.authHeader(a))
+	if err != nil {
+		return "", "", err
+	}
+	data, err := payloadOf(resp, "打卡 turn 状态查询")
+	if err != nil {
+		return "", "", err
+	}
+	checkin := asMap(data["checkin"])
+	return text(checkin, "status"), text(checkin, "receipt_id"), nil
+}
+
+// ChallengeCheckinChat 发一次带打卡关联头的 chat/completions（非流式）。
+// 头 X-RACCOON-Session-ID / X-RACCOON-Turn-ID 是服务端把这次生成关联到 local_turns 的唯一凭据。
+func (c *Client) ChallengeCheckinChat(a *auth.Auth, sessionID, turnID, prompt string) error {
+	body := map[string]any{
+		"model":      DefaultConfigName,
+		"messages":   []map[string]any{{"role": "user", "content": prompt}},
+		"stream":     false,
+		"max_tokens": 2048,
+	}
+	headers := c.clientIDHeaders()
+	headers["Accept"] = "*/*"
+	headers["Cache-Control"] = "no-cache"
+	headers["Accept-Encoding"] = "identity"
+	headers["User-Agent"] = c.currentUA()
+	headers["Authorization"] = "Bearer " + a.JWT()
+	headers["X-RACCOON-Session-ID"] = sessionID
+	headers["X-RACCOON-Turn-ID"] = turnID
+	resp, err := c.doJSON(http.MethodPost, c.llmBase()+ChatPath, body, headers)
+	if err != nil {
+		return err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return &Error{Kind: Classify(resp.Status, string(resp.Body)), Status: resp.Status,
+			Msg: fmt.Sprintf("小浣熊打卡生成失败（HTTP %d）: %s", resp.Status, truncate(errorText(resp.Body), 200))}
+	}
+	return nil
+}
+
+// ChallengeCheckinResult 服务端打卡的结果。
+type ChallengeCheckinResult struct {
+	Status    string `json:"status"`     // already_checked | first_success | already_done | pending | ineligible | failed
+	ReceiptID string `json:"receipt_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	TurnID    string `json:"turn_id,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// ChallengeCheckin 纯 HTTP 完成今日打卡：登记 turn → 带关联头发 chat → 轮询 turn 状态。
+//
+// 先查日历今日状态，已打卡返回 already_checked（不重复消耗）；未同意规则先同意。
+func (c *Client) ChallengeCheckin(a *auth.Auth) (ChallengeCheckinResult, error) {
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	// 1) 今日已打卡？
+	if cal, err := c.ChallengeCalendar(a); err == nil {
+		for _, cy := range cal.Cycles {
+			for _, d := range cy.Days {
+				if d.Date == today && (d.Status == "checked_auto" || d.Status == "checked_makeup") {
+					return ChallengeCheckinResult{Status: "already_checked"}, nil
+				}
+			}
+		}
+	}
+	// 2) 规则同意
+	if ok, err := c.ChallengeConsent(a); err == nil && !ok {
+		if _, err := c.ChallengeAcceptRules(a); err != nil {
+			return ChallengeCheckinResult{Status: "failed", Error: publicErr(err)}, err
+		}
+	}
+	// 3) 今日案例
+	tc, err := c.ChallengeTodayCase(a, today)
+	if err != nil {
+		return ChallengeCheckinResult{Status: "failed", Error: publicErr(err)}, err
+	}
+	// 4) 登记 turn
+	sid, tid := randomUUIDOrEmpty(), randomUUIDOrEmpty()
+	if sid == "" || tid == "" {
+		return ChallengeCheckinResult{Status: "failed", Error: "uuid 生成失败"}, fmt.Errorf("uuid generation failed")
+	}
+	if err := c.ChallengeRegisterTurn(a, sid, tid); err != nil {
+		return ChallengeCheckinResult{Status: "failed", Error: publicErr(err)}, err
+	}
+	// 5) 带头生成
+	if err := c.ChallengeCheckinChat(a, sid, tid, tc.Prompt); err != nil {
+		return ChallengeCheckinResult{Status: "failed", SessionID: sid, TurnID: tid, Error: publicErr(err)}, err
+	}
+	// 6) 轮询 turn 状态（最多约 30s）
+	last := "pending"
+	receipt := ""
+	for i := 0; i < 30; i++ {
+		st, rc, err := c.ChallengeTurnStatus(a, sid, tid)
+		if err == nil {
+			last = st
+			if rc != "" {
+				receipt = rc
+			}
+			if st == "first_success" || st == "already_done" {
+				return ChallengeCheckinResult{Status: st, ReceiptID: receipt, SessionID: sid, TurnID: tid}, nil
+			}
+			if st == "ineligible" {
+				return ChallengeCheckinResult{Status: st, SessionID: sid, TurnID: tid, Error: "账号未满足活动参与条件"}, nil
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	return ChallengeCheckinResult{Status: last, ReceiptID: receipt, SessionID: sid, TurnID: tid}, nil
+}
+
+// publicErr 给调用方拼错误文案（upstream 包内没有 publicErr，用本地简化版）。
+func publicErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	if ue, ok := err.(*Error); ok {
+		if ue.Msg != "" {
+			return ue.Msg
+		}
+		return fmt.Sprintf("upstream %s http %d", ue.Kind, ue.Status)
+	}
+	return err.Error()
 }

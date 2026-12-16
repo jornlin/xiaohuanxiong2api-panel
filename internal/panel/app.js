@@ -2464,6 +2464,7 @@ function renderChallenge() {
     const nuts = as.nut_balance || 0;
     const pct = Math.min(100, Math.round(days / 21 * 100));
     const acts = [];
+    if (a.today_status !== 'checked') acts.push('<button class="xs" data-ca="checkin" data-u="' + esc(a.uid) + '" title="服务端完成今日打卡：发今日案例 prompt 生成一次（首轮通常免积分）">打卡</button>');
     if (!a.consent) acts.push('<button class="xs" data-ca="consent" data-u="' + esc(a.uid) + '" title="同意活动规则（首次打卡前）">同意规则</button>');
     if (draws > 0) acts.push('<button class="xs" data-ca="draw" data-u="' + esc(a.uid) + '" title="消耗 1 次机会抽奖">抽奖</button>');
     if ((a.rewards_available || 0) > 0) acts.push('<button class="xs" data-ca="claim" data-u="' + esc(a.uid) + '" title="领取已达成的阶段奖励">领阶段奖</button>');
@@ -2581,6 +2582,18 @@ async function chalAction(a, uid, rid) {
       const r = await api('accounts/' + u + '/challenge/draw', { method: 'POST', body: '{}' });
       const d = r.draw || {};
       toast('抽奖成功：' + (d.prize_name || '?') + '（剩余 ' + (d.draw_count || 0) + ' 次，坚果 ' + (d.nut_balance || 0) + '）', 'ok');
+    } else if (a === 'checkin') {
+      if (!confirm('服务端完成今日打卡：用今日案例 prompt 生成一次对话（当日首轮通常免积分，已用掉首轮则可能扣积分）。确认打卡？')) return;
+      toast('打卡中：登记 turn → 生成回复 → 等服务端确认…', 'ok');
+      const r = await api('accounts/' + u + '/challenge/checkin', { method: 'POST', body: '{}' });
+      const res = r.result || {};
+      if (r.ok) {
+        const msg = res.status === 'already_checked' ? '今日已打卡（无需重复）'
+          : '打卡成功' + (res.receipt_id ? '（凭证 ' + res.receipt_id + '）' : '');
+        toast(msg, 'ok');
+      } else {
+        toast('打卡未成功：' + (r.error || res.error || res.status || '未知'), 'err');
+      }
     } else if (a === 'claim') {
       const r = await api('accounts/' + u + '/challenge/claim-rewards', {
         method: 'POST', body: JSON.stringify(rid ? { reward_id: Number(rid) } : {}),

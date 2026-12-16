@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
@@ -136,5 +137,57 @@ func TestChallengeAcceptRules(t *testing.T) {
 	}
 	if seen["accepted"] != true {
 		t.Fatalf("accept body 错误: %v", seen)
+	}
+}
+
+// TestChallengeCheckinServerSide 校验服务端打卡三步：登记 turn → 带 X-RACCOON 头 chat → 轮询 status。
+func TestChallengeCheckinServerSide(t *testing.T) {
+	var chatHeaders http.Header
+	var chatBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/office/v3/activity_cases":
+			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{"cases":[{"date":"2026-12-16","example_id":"ex-1","name":"今日任务","prompt":"今日任务的完整 prompt","available":true}]}}`)
+		case "/api/web/office/v3/activity_cases/local_turns":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["activity_code"] != "2026-winter" || body["session_id"] == "" || body["turn_id"] == "" {
+				t.Errorf("local_turns body 错误: %v", body)
+			}
+			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{}}`)
+		case "/api/web/office/v3/activity_cases/local_turns/status":
+			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{"checkin":{"status":"first_success","receipt_id":"r-1"}}}`)
+		case "/api/web/llm/v2/chat/completions":
+			chatHeaders = r.Header.Clone()
+			_ = json.NewDecoder(r.Body).Decode(&chatBody)
+			_, _ = io.WriteString(w, `{"id":"resp_1","choices":[{"message":{"content":"ok"}}]}`)
+		case "/api/web/community/v1/winter/consent":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"accepted":true}}`)
+		case "/api/web/community/v1/activities/2026-winter/checkin/calendar":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_status":"active","cycles":[{"cycle_index":1,"days":[{"date":"2026-12-16","status":"today"}]}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	up := New()
+	up.SetAgentHosts(srv.URL+"/api/web/llm/v2", srv.URL)
+	up.SetAPIHosts(srv.URL, srv.URL)
+	up.SetCommunityBase(srv.URL + "/api/web/community/v1")
+
+	res, err := up.ChallengeCheckin(newChallengeAuth())
+	if err != nil {
+		t.Fatalf("ChallengeCheckin: %v", err)
+	}
+	if res.Status != "first_success" || res.ReceiptID != "r-1" {
+		t.Fatalf("res = %+v", res)
+	}
+	if chatHeaders.Get("X-RACCOON-Session-ID") != res.SessionID || chatHeaders.Get("X-RACCOON-Turn-ID") != res.TurnID {
+		t.Errorf("chat 关联头错误: sess=%q turn=%q res=%+v",
+			chatHeaders.Get("X-RACCOON-Session-ID"), chatHeaders.Get("X-RACCOON-Turn-ID"), res)
+	}
+	if !strings.Contains(chatBody["messages"].([]any)[0].(map[string]any)["content"].(string), "今日任务的完整 prompt") {
+		t.Errorf("chat 未发今日案例 prompt: %v", chatBody)
 	}
 }
