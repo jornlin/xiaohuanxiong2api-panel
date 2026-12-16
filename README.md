@@ -224,7 +224,9 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
    日历当日变 `checked_auto`，`me/assets` 的 `draw_count +1`
 
 坑：`X-RACCOON-Session-ID` 必须用**明文** session_id（`acp-v1-<base64>` 形式会一直 pending）；
-未同意规则（`winter/consent`）时 status 是 `ineligible`（服务端打卡会自动同意，每号一次永久有效）；近期触发 200109 风控的号会立刻 429。
+`ineligible` 是 turn 级状态（登记后、未被判定为有效打卡时都会是它，不是账号资格门槛；服务端遇它会再轮询约 5 秒确认，
+批量打卡里计为「跳过」）；未同意规则（`winter/consent`）时同样返回 `ineligible`（服务端打卡会自动同意，每号一次永久有效）；
+近期触发 200109 风控的号会立刻 429。
 
 ### 面板接口
 
@@ -249,6 +251,7 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 批量任务：服务端串行 + 频次限制（打卡号间随机 3~6 秒、抽奖 1.5~3 秒；失败号记入重试队列，本轮继续跑完不中止），
 按概览快照预筛候选（只跑今日未打卡 / 有抽奖次数的号）。瞬时失败（503/超时）自动重试 1 次；
 429/200109 风控号冷却 3 小时，下次批量打卡优先只重试失败队列（已打卡的自动跳过），快照字段 `prev_failed` / `retry_left`。
+候选排序：冷却中的风控号排最后，其余按累计打卡天数升序；`ineligible`（turn 级状态，非账号资格问题）计「跳过」不进重试队列。
 
 面板「打卡挑战」页：二级页签「账号列表 / 奖励汇总 / 兑换商店」，列表默认读本地缓存（`localStorage`，跨天作废），点「刷新」才强制同步上游。
 「奖励汇总」为全池抽奖 + 阶段奖励台账：奖品聚合卡（出现次数/账号数/坚果数）、来源与类型筛选、搜索、
