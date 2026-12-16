@@ -59,7 +59,10 @@ type chalTask struct {
 	mu      sync.Mutex
 	st      chalJob
 	running bool
-	stop    chan struct{}
+	// busy 后台 goroutine 还在跑（含「用户已点中止、当前号请求未返回」的收尾期）：
+	// 收尾期里不能再起新任务，否则两轮 goroutine 会同时写同一份 st。
+	busy bool
+	stop chan struct{}
 }
 
 // chalGap 返回该动作的随机间隔。
@@ -82,8 +85,18 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 		t.mu.Unlock()
 		return s
 	}
+	if t.busy {
+		// 上一轮已请求中止但当前号请求还没返回：不能起新任务（会并发写同一份状态）。
+		s := t.st
+		s.Running = false
+		t.mu.Unlock()
+		return s
+	}
+	t.mu.Unlock()
+
 	// 用概览快照预筛候选：抽奖只跑有次数的号，打卡只跑今日未打卡的号。
 	// 否则会对 130+ 个「无次数/已打卡」的号白等一轮间隔（实测抽奖空跑 142 个号要 6 分钟）。
+	// **必须在锁外调用**：缓存过期时这会现查全池（约 7 秒），持锁会卡住 /task/status 轮询。
 	rows := p.challengeRowsCached()
 	byUID := make(map[string]challengeRow, len(rows))
 	for _, rw := range rows {
@@ -117,7 +130,16 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 	if action == "draw" {
 		lo, hi = chalDrawGapMin, chalDrawGapMax
 	}
+	t.mu.Lock()
+	if t.busy || t.running {
+		// 并发两次点「开始」：后到的直接返回已启动的那一轮。
+		s := t.st
+		s.Running = t.running
+		t.mu.Unlock()
+		return s
+	}
 	t.running = true
+	t.busy = true
 	t.stop = make(chan struct{})
 	t.st = chalJob{
 		Running: true, Action: action, Total: len(uids), Skipped: skipped,
@@ -168,6 +190,7 @@ func (p *Panel) runChallengeTask(action string, uids []string) {
 	defer func() {
 		t.mu.Lock()
 		t.running = false
+		t.busy = false
 		t.st.Running = false
 		t.st.Current = ""
 		t.st.CurrentAt = time.Time{}
