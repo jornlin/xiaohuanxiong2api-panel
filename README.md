@@ -241,12 +241,12 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | `GET /panel/api/challenge/rewards` | 全池奖励汇总（抽奖记录 + 奖励单聚合；3 分钟缓存，`?force=1` 强制刷新） |
 | `GET /panel/api/challenge/shop` | 兑换商店快照（全池 `/shop/items` + 每号 `item_status`；3 分钟缓存，`?force=1` 强制刷新） |
 | `POST /panel/api/accounts/{uid}/challenge/shop/exchange` | 单号兑换（body `{item_code, quantity}`；兑换前校验 `item_status`，`request_id` 幂等） |
-| `POST /panel/api/challenge/shop/task/start` | 批量兑换（body `{item_code, quantity, uids?}`，串行 + 连败中止） |
+| `POST /panel/api/challenge/shop/task/start` | 批量兑换（body `{item_code, quantity, uids?}`，串行） |
 | `POST /panel/api/challenge/task/start` | 批量任务（body `{action:"checkin"\|"draw"}`） |
 | `GET /panel/api/challenge/task/status` | 批量任务进度 |
 | `POST /panel/api/challenge/task/stop` | 中止批量任务 |
 
-批量任务：服务端串行 + 频次限制（打卡号间随机 3~6 秒、抽奖 1.5~3 秒、连续失败 5 个自动中止），
+批量任务：服务端串行 + 频次限制（打卡号间随机 3~6 秒、抽奖 1.5~3 秒；失败号记入重试队列，本轮继续跑完不中止），
 按概览快照预筛候选（只跑今日未打卡 / 有抽奖次数的号）。瞬时失败（503/超时）自动重试 1 次；
 429/200109 风控号冷却 3 小时，下次批量打卡优先只重试失败队列（已打卡的自动跳过），快照字段 `prev_failed` / `retry_left`。
 

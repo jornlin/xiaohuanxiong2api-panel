@@ -221,3 +221,20 @@ func TestChalRetrySelectsOnlyFailedForCheckin(t *testing.T) {
 		t.Errorf("Total = %d, want 0 (已打卡跳过)", job.Total)
 	}
 }
+
+// TestChalRetryCooldownFallsBackToFullScan 冷却中的风控号不算可重试队列：
+// 队列只剩冷却号时必须回落到全量扫描未打卡（否则下次批量打卡永远只跑这几个号）。
+func TestChalRetryCooldownFallsBackToFullScan(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	pn.chalTask.failed = map[string]chalFail{
+		"u-1": {At: time.Now(), RateLimited: true}, // 风控冷却中
+	}
+	job := pn.ChallengeTaskStart("checkin")
+	if job.PrevFailed != 0 {
+		t.Errorf("PrevFailed = %d, want 0（冷却号不算可重试，应全量扫描）", job.PrevFailed)
+	}
+	// u-1 今日已打卡 → 全量扫描也应跳过它（Total=0，Skipped>=1）。
+	if job.Total != 0 {
+		t.Errorf("Total = %d, want 0（已打卡跳过）", job.Total)
+	}
+}

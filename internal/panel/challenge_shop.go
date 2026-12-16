@@ -8,7 +8,7 @@
 //     兑换真扣坚果、不可撤销，所以：
 //     1) 单号兑换前再拉一次该号 /shop/items 校验 item_status == available（防快照过期）；
 //     2) 数量受 per_user_limit 与坚果余额双重约束（单号最多 per_user_limit 次）；
-//     3) 批量兑换走串行任务（号间 1.5~3 秒随机），连续失败 5 个自动中止（风控/接口异常时止损）。
+//     3) 批量兑换走串行任务（号间 1.5~3 秒随机），失败号记入快照、本轮继续跑完。
 //   - 结果里带上 reward_order_id，兑换后的奖品会出现在「奖励汇总」页（source_type=shop）。
 package panel
 
@@ -443,7 +443,6 @@ func (p *Panel) runChallengeShopTask(itemCode string, quantity int, uids []strin
 		log.Printf("[challenge] 批量兑换 %s 完成：共 %d 个（成功 %d / 跳过 %d / 失败 %d）%s",
 			itemCode, s.Total, s.OK, s.Skipped, s.Failed, s.Aborted)
 	}()
-	streak := 0
 	for i, uid := range uids {
 		if i > 0 && !p.chalSleep(chalGap("shop"), stop) {
 			return
@@ -496,14 +495,8 @@ func (p *Panel) runChallengeShopTask(itemCode string, quantity int, uids []strin
 		t.st.Failed += failedN
 		t.st.Last = label + "：" + lastMsg
 		if failedN > 0 {
-			streak++
 			t.st.Error = label + "：" + lastMsg
-			if streak >= chalAbortStreak {
-				t.st.Aborted = "连续 " + itoa(streak) + " 个账号失败（疑似触发上游风控），已提前停止"
-				stop = closedChan()
-			}
-		} else {
-			streak = 0
+			// 不再「连续 N 个失败自动中止」：前 N 个恰好不可兑换/风控时会卡死整轮。
 		}
 		t.mu.Unlock()
 
