@@ -339,7 +339,11 @@ function go(v) {
   if (!ready) return;                    // 认证探测通过后 start() 会再调一次
   if (v === 'accounts') { loadOverview(true); balanceFollow(); }
   if (v === 'invites') loadInvites();
-  if (v === 'challenge') { loadChallenge(); chalTaskPoll().then(j => { if (j && j.running) chalTaskStartPoll(); }); }
+  if (v === 'challenge') {
+    loadChallenge();
+    if (chalRwSub === 'rewards') loadChallengeRewards(false);
+    chalTaskPoll().then(j => { if (j && j.running) chalTaskStartPoll(); });
+  }
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'usage') loadUsage(true);
   if (v === 'config') loadConfig();
@@ -2578,6 +2582,205 @@ function renderChallenge() {
 }
 PG_RENDER.chal = renderChallenge;
 
+/* ── 打卡挑战 · 奖励汇总（全池抽奖 + 阶段奖励台账）────────────────────
+   数据来自 GET challenge/rewards（服务端并发拉全池 lottery-records + reward-orders，
+   3 分钟缓存 + 前端 localStorage 缓存）。与账号列表共用「刷新」按钮与缓存时间。 */
+let chalRwData = null, chalRwAt = 0, chalRwLoading = false, chalRwFilter = 'all', chalRwSub = 'list';
+const CHAL_RW_CACHE_KEY = 'xhx.challenge.rewards.v1';
+
+function chalRwCacheLoad() {
+  try {
+    const raw = localStorage.getItem(CHAL_RW_CACHE_KEY);
+    if (!raw) return;
+    const v = JSON.parse(raw);
+    if (!(v && v.data && v.at)) return;
+    const bjToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    if (v.data.today && v.data.today !== bjToday) return;
+    chalRwData = v.data; chalRwAt = v.at;
+  } catch (e) { /* 缓存损坏当没有 */ }
+}
+function chalRwCacheSave() {
+  try { localStorage.setItem(CHAL_RW_CACHE_KEY, JSON.stringify({ at: chalRwAt, data: chalRwData })); } catch (e) {}
+}
+async function loadChallengeRewards(force) {
+  chalRwCacheLoad();
+  if (!force && chalRwData) { renderChallengeRewards(); return; }
+  if (chalRwLoading) return;
+  chalRwLoading = true;
+  $('chalRwBody').innerHTML = '<tr><td colspan="6"><div class="empty">加载中…（逐号拉取抽奖记录与奖励单，约需数十秒）</div></td></tr>';
+  try {
+    chalRwData = await api('challenge/rewards' + (force ? '?force=1' : ''));
+    chalRwAt = Date.now();
+    chalRwCacheSave();
+    renderChallengeRewards();
+  } catch (e) {
+    $('chalRwBody').innerHTML = '<tr><td colspan="6"><div class="empty">' + esc(e.message) + '</div></td></tr>';
+  } finally { chalRwLoading = false; }
+}
+
+// chalRwSetSub 切换二级页签（账号列表 / 奖励汇总）
+function chalRwSetSub(sub) {
+  chalRwSub = sub;
+  document.querySelectorAll('#chalSubTabs button').forEach(b => b.classList.toggle('on', b.dataset.sub === sub));
+  $('chalPaneList').hidden = sub !== 'list';
+  $('chalPaneRewards').hidden = sub !== 'rewards';
+  if (sub === 'rewards') loadChallengeRewards(false);
+}
+
+// 奖品类型标签
+function chalPrizeTypeTag(t) {
+  if (t === 'nut') return tag('ok', '坚果');
+  if (t === 'virtual' || t === 'coupon') return tag('free', '虚拟券');
+  if (t === 'physical') return tag('warn', '实物');
+  return t ? tag('mute', t) : '<span class="hint">—</span>';
+}
+// 来源标签
+function chalSourceTag(s, label) {
+  const lb = label || ({ lottery: '抽奖获得', checkin: '阶段奖励', stage: '阶段奖励' }[s] || s || '—');
+  return s === 'lottery' ? tag('ok', lb) : tag('free', lb);
+}
+// 金额/数量文本（坚果数量）
+function chalNutCount(name) {
+  const m = /[×x]\s*(\d+)/.exec(name || '');
+  return m ? Number(m[1]) : 0;
+}
+function fmtChalTime(iso) {
+  if (!iso) return '—';
+  const t = Date.parse(iso);
+  if (!t) return String(iso).replace('T', ' ').slice(0, 16);
+  const d = new Date(t);
+  const p = n => String(n).padStart(2, '0');
+  return (d.getMonth() + 1 + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()));
+}
+
+const CHAL_RW_SORT = {
+  prize: a => (a.prize_name || '').toLowerCase(),
+  type: a => a.prize_type || '',
+  source: a => a.source || '',
+  account: a => ((a.nickname || '') + ' ' + a.uid).toLowerCase(),
+  time: a => a.obtained_at || '',
+  code: a => (a.redeem_code || a.logistics_no || ''),
+};
+
+function chalRwRows() {
+  const d = chalRwData || {};
+  const items = d.items || [];
+  const q = ($('chalRwQ') ? $('chalRwQ').value : '').trim().toLowerCase();
+  return items.filter(it => {
+    if (q) {
+      const hay = ((it.prize_name || '') + ' ' + (it.nickname || '') + ' ' + it.uid + ' ' +
+        (it.phone || '') + ' ' + (it.redeem_code || '') + ' ' + (it.prize_code || '')).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (chalRwFilter === 'lottery') return it.source === 'lottery';
+    if (chalRwFilter === 'stage') return it.source_label === '阶段奖励' || (it.source && it.source !== 'lottery');
+    if (chalRwFilter === 'virtual') return it.prize_type === 'virtual' || it.prize_type === 'coupon';
+    if (chalRwFilter === 'physical') return it.prize_type === 'physical';
+    return true;
+  });
+}
+
+function renderChallengeRewards() {
+  const d = chalRwData || {};
+  const s = d.summary || {};
+  const items = d.items || [];
+  const prizes = d.prizes || [];
+  const cacheAt = chalRwAt ? new Date(chalRwAt) : null;
+  const hhmm = dt => String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0');
+  const cntEl = $('chalSubRewardsCnt');
+  if (cntEl) cntEl.textContent = items.length;
+  if ($('chalNote')) $('chalNote').textContent = (cacheAt ? '缓存 ' + hhmm(cacheAt) + ' · ' : '') + '点「刷新」同步上游';
+
+  // 主卡：奖励总数 + 来源构成
+  const lt = s.lottery_count || 0, stg = s.stage_count || 0, tot = Math.max(1, lt + stg);
+  $('chalRwProgress').innerHTML =
+    '<div class="t">全池奖励台账（抽奖 + 阶段奖励）</div>' +
+    '<div class="v">' + (items.length || 0) + '<small> 条记录 · ' + (s.accounts_with || 0) + ' 个账号</small></div>' +
+    '<div class="pbar"><i style="width:' + Math.round(lt / tot * 100) + '%"></i></div>' +
+    '<div class="s"><span>抽奖 <b>' + lt + '</b></span><span>阶段奖励 <b>' + stg + '</b></span>' +
+      '<span>虚拟券 <b>' + (s.redeem_left || 0) + ' 张可用</b></span>' +
+      (d.errors && Object.keys(d.errors).length ? '<span style="color:var(--warn)">拉取失败 ' + Object.keys(d.errors).length + ' 号</span>' : '') +
+    '</div>';
+
+  // 指标卡
+  $('chalRwStats').innerHTML =
+    usKpi(String(lt), '抽奖所得', 'c-accent', '转盘抽奖记录') +
+    usKpi(String(stg), '阶段奖励', 'c-soft', '3/7/14/21 天档位') +
+    usKpi(fmtNum(s.nut_total || 0), '坚果合计', 'c-soft', '按奖品数量汇总') +
+    usKpi(String(s.virtual_count || 0), '虚拟券', (s.redeem_left ? 'c-warn' : 'c-soft'), (s.redeem_left || 0) + ' 张未过期');
+
+  // 奖品聚合卡（按奖品）：显示出现次数 + 账号数 + 坚果数
+  $('chalRwPrizes').innerHTML = prizes.map(p => {
+    const nut = p.nut_total ? ' · ' + fmtNum(p.nut_total) + ' 坚果' : '';
+    const src = (p.lottery_count ? '抽奖 ' + p.lottery_count : '') + (p.stage_count ? (p.lottery_count ? ' · ' : '') + '阶段 ' + p.stage_count : '');
+    return '<div class="chal-prize" title="' + esc(p.prize_name + ' · ' + (src || '—') + ' · 最近 ' + fmtChalTime(p.last_at)) + '">' +
+      (p.image_url ? '<img src="' + esc(p.image_url) + '" alt="" loading="lazy" onerror="this.style.display=\'none\'">'
+        : '<span class="ph">' + esc((p.prize_name || '?').slice(0, 1)) + '</span>') +
+      '<div style="min-width:0"><div class="n">' + esc(p.prize_name) + '</div>' +
+      '<div class="m"><b>×' + p.count + '</b><span>' + p.accounts + ' 个号</span>' +
+      (src ? '<span class="sub">' + esc(src) + '</span>' : '') + (nut ? '<span class="sub">' + esc(nut) + '</span>' : '') + '</div></div></div>';
+  }).join('') || '<div class="empty" style="grid-column:1/-1">暂无奖品记录</div>';
+
+  // 筛选 counting
+  const cnt = {
+    all: items.length,
+    lottery: items.filter(i => i.source === 'lottery').length,
+    stage: items.filter(i => i.source_label === '阶段奖励' || (i.source && i.source !== 'lottery')).length,
+    virtual: items.filter(i => i.prize_type === 'virtual' || i.prize_type === 'coupon').length,
+    physical: items.filter(i => i.prize_type === 'physical').length,
+  };
+  $('chalRwCntAll').textContent = cnt.all;
+  $('chalRwCntLottery').textContent = cnt.lottery;
+  $('chalRwCntStage').textContent = cnt.stage;
+  $('chalRwCntVirtual').textContent = cnt.virtual;
+  $('chalRwCntPhysical').textContent = cnt.physical;
+  document.querySelectorAll('#chalRwTabs button').forEach(b => b.classList.toggle('on', b.dataset.rf === chalRwFilter));
+
+  const filtered = chalRwRows();
+  // chalRw 表格用固定布局，排序字段与 CHAL_RW_SORT 对应
+  pgSig('chalRw', chalRwFilter + '|' + ($('chalRwQ') ? $('chalRwQ').value : ''));
+  const rows = sortApply('chalRw', filtered, CHAL_RW_SORT, 'time', -1);
+  LAST.chalRw = rows;
+  const page = pgApply('chalRwBody', 'chalRw', rows);
+  sortMark('chalRwBody', 'chalRw');
+  if (!rows.length) {
+    const q = ($('chalRwQ') ? $('chalRwQ').value : '').trim();
+    $('chalRwBody').innerHTML = '<tr><td colspan="6"><div class="empty">' +
+      (items.length ? '没有匹配的奖励记录（换个筛选或搜索词）' : '还没有奖励记录（抽奖或达成阶段奖励后会出现在这里）') +
+      (q || chalRwFilter !== 'all' ? '<div style="margin-top:10px"><button class="xs" data-rwreset="1">清除筛选与搜索</button></div>' : '') +
+      '</div></td></tr>';
+    return;
+  }
+  const now = Date.now();
+  $('chalRwBody').innerHTML = page.map(it => {
+    const exp = it.redeem_expire_at && Date.parse(it.redeem_expire_at) < now;
+    let codeCell = '';
+    if (it.redeem_code) {
+      codeCell = '<span class="code' + (exp ? ' exp' : '') + '">' + esc(it.redeem_code) +
+        '<button data-copy="' + esc(it.redeem_code) + '" title="复制兑换码">复制</button></span>' +
+        (it.redeem_expire_at ? '<div class="sub' + (exp ? ' exp' : '') + '">' +
+          (exp ? '已过期 ' : '有效至 ') + fmtChalTime(it.redeem_expire_at) + '</div>' : '');
+    } else if (it.logistics_no) {
+      codeCell = '<span class="code">' + esc(it.logistics_no) + '</span>' +
+        (it.logistics_company ? '<div class="sub">' + esc(it.logistics_company) + '</div>' : '');
+    } else if (it.prize_type === 'physical') {
+      codeCell = it.address_filled ? '<span class="sub">已填收货地址</span>' : '<span class="sub" style="color:var(--warn)">未填收货地址</span>';
+    } else {
+      codeCell = '<span class="hint">—</span>';
+    }
+    return '<tr>' +
+      '<td><div class="pn">' + esc(it.prize_name || '—') + '</div>' +
+        (it.days ? '<div class="sub">满 ' + it.days + ' 天档</div>' : '') + '</td>' +
+      '<td>' + chalPrizeTypeTag(it.prize_type) + '</td>' +
+      '<td>' + chalSourceTag(it.source, it.source_label) + '</td>' +
+      '<td><div class="nm">' + esc(it.nickname || it.uid) + '</div><div class="id">' + esc(it.uid) + '</div></td>' +
+      '<td class="tm">' + esc(fmtChalTime(it.obtained_at)) + '</td>' +
+      '<td>' + codeCell + '</td>' +
+      '</tr>';
+  }).join('');
+}
+PG_RENDER.chalRw = renderChallengeRewards;
+
 // openChallengeDetail 单号详情：汇总 chips + 本周日历 + 阶段奖励 + 抽奖/奖励记录
 async function openChallengeDetail(uid) {
   chalUID = uid;
@@ -3420,7 +3623,51 @@ function grantsMsg(gs) {
     clearTimeout(chalQTimer);
     chalQTimer = setTimeout(() => { if (PG.chal) PG.chal.page = 0; renderChallenge(); }, 140);
   });
-  $('btnChalReload').onclick = () => loadChallenge(true);
+  $('btnChalReload').onclick = () => {
+    loadChallenge(true);
+    if (chalRwSub === 'rewards') loadChallengeRewards(true);
+  };
+  // 二级页签：账号列表 / 奖励汇总
+  $('chalSubTabs').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-sub]');
+    if (b) chalRwSetSub(b.dataset.sub);
+  });
+  $('chalRwTabs').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-rf]');
+    if (!b) return;
+    chalRwFilter = b.dataset.rf;
+    if (PG.chalRw) PG.chalRw.page = 0;
+    renderChallengeRewards();
+  });
+  let chalRwQTimer = null;
+  $('chalRwQ').addEventListener('input', () => {
+    clearTimeout(chalRwQTimer);
+    chalRwQTimer = setTimeout(() => { if (PG.chalRw) PG.chalRw.page = 0; renderChallengeRewards(); }, 140);
+  });
+  $('chalRwBody').addEventListener('click', async ev => {
+    if (ev.target.closest('button[data-rwreset]')) {
+      if ($('chalRwQ')) $('chalRwQ').value = '';
+      chalRwFilter = 'all';
+      if (PG.chalRw) PG.chalRw.page = 0;
+      renderChallengeRewards();
+      return;
+    }
+    const b = ev.target.closest('button[data-copy]');
+    if (!b) return;
+    try {
+      await navigator.clipboard.writeText(b.dataset.copy);
+      toast('已复制兑换码 ' + b.dataset.copy, 'ok');
+    } catch (e) { toast('复制失败：' + e.message, 'err'); }
+  });
+  $('btnChalRwCopy').onclick = async () => {
+    const rows = (LAST.chalRw || []).filter(it => it.redeem_code);
+    if (!rows.length) { toast('当前列表没有虚拟券兑换码', 'err'); return; }
+    const txt = rows.map(it => (it.prize_name || '') + '\t' + (it.nickname || it.uid) + '\t' + it.redeem_code).join('\n');
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast('已复制 ' + rows.length + ' 个兑换码（每行：奖品 账号 兑换码）', 'ok');
+    } catch (e) { toast('复制失败：' + e.message, 'err'); }
+  };
   $('btnChalCheckinAll').onclick = () => chalTaskStart('checkin');
   $('btnChalDrawAll').onclick = () => chalTaskStart('draw');
   $('btnChalStop').onclick = chalTaskStop;

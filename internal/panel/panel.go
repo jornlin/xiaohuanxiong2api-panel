@@ -188,6 +188,7 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/makeup", p.withAuth(p.accountChallengeMakeup))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/challenge/records", p.withAuth(p.accountChallengeRecords))
 	// 批量打卡 / 批量抽奖（后台串行任务 + 进度轮询 + 中止）
+	p.mux.HandleFunc("GET /panel/api/challenge/rewards", p.withAuth(p.challengeRewardsOverview))
 	p.mux.HandleFunc("POST /panel/api/challenge/task/start", p.withAuth(p.challengeTaskStart))
 	p.mux.HandleFunc("GET /panel/api/challenge/task/status", p.withAuth(p.challengeTaskStatus))
 	p.mux.HandleFunc("POST /panel/api/challenge/task/stop", p.withAuth(p.challengeTaskStop))
