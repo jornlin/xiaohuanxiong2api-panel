@@ -2373,7 +2373,11 @@ function chalCacheLoad() {
     const raw = localStorage.getItem(CHAL_CACHE_KEY);
     if (!raw) return;
     const v = JSON.parse(raw);
-    if (v && v.data && v.at) { chalData = v.data; chalAt = v.at; }
+    if (!(v && v.data && v.at)) return;
+    // 跨天缓存作废：缓存里的「今日已打卡」是昨天的状态，不能拿来当今天显示。
+    const bjToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    if (v.data.today && v.data.today !== bjToday) return;
+    chalData = v.data; chalAt = v.at;
   } catch (e) { /* 缓存损坏当没有 */ }
 }
 function chalCacheSave() {
