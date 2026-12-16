@@ -820,6 +820,10 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .chal-row .nm { flex: 1; color: var(--ink); }
 .chal-row .meta { color: var(--ink-3); font-size: 11.5px; }
 .chal-tag-ok { color: var(--ok); } .chal-tag-warn { color: var(--warn); }
+/* 打卡页头部按钮不换行（列宽紧张时「刷新」「批量打卡」会被挤成两行） */
+#view-challenge .box > header button,
+#view-challenge .box > header select { white-space: nowrap; flex: none; }
+#view-challenge .box > header .note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
