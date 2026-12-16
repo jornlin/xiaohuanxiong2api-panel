@@ -187,3 +187,37 @@ func TestChallengeTaskStartStatusStop(t *testing.T) {
 		t.Errorf("非法 action 应 400，实际 %d", code)
 	}
 }
+
+func TestChalRetryQueue(t *testing.T) {
+	// 1) 流水线失败账号记录 → 下次批量打卡只重试失败账号
+	pn, _ := newChallengePanel(t)
+	pn.chalTask.failed = map[string]chalFail{
+		"u-1": {At: time.Now(), RateLimited: false},
+		"u-2": {At: time.Now().Add(-4 * time.Hour), RateLimited: true}, // 冷却已过
+		"u-3": {At: time.Now(), RateLimited: true},                     // 冷却中，不应重试
+	}
+	if got := pn.chalTask.retryCountLocked(); got != 2 {
+		t.Errorf("retryCountLocked = %d, want 2", got)
+	}
+	if !isRateLimited("打卡失败：网关限流 HTTP 429 200109") || isRateLimited("小浣熊打卡生成失败（HTTP 503）") {
+		t.Errorf("isRateLimited mismatch")
+	}
+	// 空队列 → 0
+	pn.chalTask.failed = map[string]chalFail{}
+	if pn.chalTask.retryCountLocked() != 0 {
+		t.Errorf("retryCountLocked after clear = %d", pn.chalTask.retryCountLocked())
+	}
+}
+
+func TestChalRetrySelectsOnlyFailedForCheckin(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	pn.chalTask.failed = map[string]chalFail{"u-1": {At: time.Now()}}
+	// 单号 u-1 今日已打卡 → 重试模式也会跳过（概览快照 checked），Total 应为 0
+	job := pn.ChallengeTaskStart("checkin")
+	if job.PrevFailed != 1 {
+		t.Errorf("PrevFailed = %d, want 1", job.PrevFailed)
+	}
+	if job.Total != 0 {
+		t.Errorf("Total = %d, want 0 (已打卡跳过)", job.Total)
+	}
+}

@@ -994,7 +994,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <span class="grow"></span>
           <span class="note" id="chalNote">—</span>
           <button class="xs" id="btnChalReload" title="强制同步上游活动数据（平时列表读本地缓存，不会自动刷新）">刷新</button>
-          <button class="xs primary" id="btnChalCheckinAll" title="串行给所有今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控）">批量打卡</button>
+          <button class="xs primary" id="btnChalCheckinAll" title="串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控；有失败记录时自动只重试失败账号，已打卡的自动跳过）">批量打卡</button>
           <button class="xs" id="btnChalDrawAll" title="串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）">批量抽奖</button>
         </header>
         <div class="bal-bar" id="chalBar" hidden>
