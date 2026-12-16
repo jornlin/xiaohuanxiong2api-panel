@@ -329,7 +329,7 @@ async function submitKey() {
 }
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', invites: '邀请', models: '模型', usage: '用量', config: '配置', logs: '运行日志' };
+const TITLES = { accounts: '账号池', invites: '邀请', challenge: '打卡挑战', models: '模型', usage: '用量', config: '配置', logs: '运行日志' };
 function go(v) {
   navSet(false);
   view = v;
@@ -339,6 +339,7 @@ function go(v) {
   if (!ready) return;                    // 认证探测通过后 start() 会再调一次
   if (v === 'accounts') { loadOverview(true); balanceFollow(); }
   if (v === 'invites') loadInvites();
+  if (v === 'challenge') loadChallenge();
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'usage') loadUsage(true);
   if (v === 'config') loadConfig();
@@ -2345,6 +2346,257 @@ async function loadInviteRecords() {
   }
 }
 
+/* ── 21 天打卡挑战（2026-winter） ──────────────────────────────────────
+   全池概览：/panel/api/challenge（3 分钟缓存，逐号查社区接口）
+   单号明细与动作：/panel/api/accounts/{uid}/challenge[/consent|/draw|/claim-rewards|/makeup|/records]
+   打卡本身要在「商汤小浣熊」客户端里完成（活动页/客户端「打卡抽好礼」→ 同意 → 发送任务）；
+   面板只做查看/同意规则/抽奖/领阶段奖励/补卡。 */
+let chalData = null;
+let chalAt = 0;
+let chalLoading = false;
+let chalUID = '';
+const CHAL_TTL = 3 * 60 * 1000;
+
+function chalStageOf(days) {
+  return days >= 21 ? '21 天' : days >= 14 ? '14 天' : days >= 7 ? '7 天' : days >= 3 ? '3 天' : '';
+}
+
+async function loadChallenge(force) {
+  if (!force && chalData && Date.now() - chalAt < CHAL_TTL) {
+    renderChallenge();
+    return;
+  }
+  if (chalLoading) return;
+  chalLoading = true;
+  $('chalBody').innerHTML = '<tr><td colspan="9"><div class="empty">加载中…（逐号查询社区活动接口，约需数秒；3 分钟内命中缓存）</div></td></tr>';
+  try {
+    chalData = await api('challenge' + (force ? '?force=1' : ''));
+    chalAt = Date.now();
+    renderChallenge();
+  } catch (e) {
+    $('chalBody').innerHTML = '<tr><td colspan="9"><div class="empty">' + esc(e.message) + '</div></td></tr>';
+  } finally {
+    chalLoading = false;
+  }
+}
+
+function chalRows() {
+  const all = (chalData && chalData.accounts) || [];
+  const f = $('chalFilter') ? $('chalFilter').value : 'all';
+  return all.filter(a => {
+    if (a.error) return false;
+    if (f === 'checked') return a.today_status === 'checked';
+    if (f === 'pending') return a.today_status !== 'checked';
+    if (f === 'reward') return (a.rewards_available || 0) > 0;
+    if (f === 'draw') return !!(a.assets && a.assets.draw_count > 0);
+    return true;
+  });
+}
+
+const CHAL_SORT = {
+  nick: a => (a.nickname || a.uid || '').toLowerCase(),
+  today: a => (a.today_status === 'checked' ? 1 : 0),
+  days: a => (a.assets ? a.assets.total_checkin_days : 0),
+  consec: a => (a.assets ? a.assets.current_cycle_consecutive_days : 0),
+  draws: a => (a.assets ? a.assets.draw_count : 0),
+  nuts: a => (a.assets ? a.assets.nut_balance : 0),
+  rewards: a => (a.rewards_available || 0),
+  lottery: a => a.last_lottery || '',
+};
+
+function chalTodayTag(st) {
+  if (st === 'checked') return tag('ok', '已打卡', '今日已完成有效打卡');
+  if (st === 'today') return tag('warn', '未打卡', '今日还没完成指定案例');
+  return '<span class="hint">—</span>';
+}
+
+function chalRewardsCell(r) {
+  const rws = r.rewards || [];
+  if (!rws.length) return '<span class="hint">—</span>';
+  if (r.rewards_available > 0) return tag('ok', '可领 ' + r.rewards_available, '有已达成的阶段奖励可领取');
+  const claimed = rws.filter(x => x.claimed).length;
+  if (claimed) return tag('mute', '已领 ' + claimed + '/' + rws.length, '阶段奖励领取进度');
+  return '<span class="hint">未达标</span>';
+}
+
+function renderChallenge() {
+  const s = (chalData && chalData.summary) || {};
+  $('chalNote').textContent = '活动 ' + ((chalData && chalData.activity) || '2026-winter') +
+    ' · ' + (chalData && chalData.today ? chalData.today + ' ' : '') +
+    '· 共 ' + (s.accounts || 0) + ' 个号 · 今日已打卡 ' + (s.checked_today || 0) +
+    ' · 未打卡 ' + (s.not_checked_today || 0);
+  $('chalStats').innerHTML =
+    usKpi(String(s.checked_today || 0) + ' / ' + String(s.accounts || 0), '今日已打卡', 'c-ok', '已完成有效打卡 / 池内账号') +
+    usKpi(String(s.not_checked_today || 0), '今日未打卡', 'c-warn', '需在客户端完成今日任务') +
+    usKpi(String(s.consented || 0), '已同意规则', 'c-soft', '首次打卡前必须同意') +
+    usKpi(String(s.draws_total || 0), '可用抽奖次数', 'c-accent', '每日打卡 +1 / 邀请 / 投稿') +
+    usKpi(fmtNum(s.nuts_total || 0), '坚果余额合计', 'c-soft', '抽奖获得的坚果') +
+    usKpi(String(s.rewards_available || 0), '可领阶段奖励', (s.rewards_available ? 'c-ok' : 'c-mute'), '3/7/14/21 天档位') +
+    usKpi(String(s.rewards_claimed || 0), '已领阶段奖励', 'c-soft', '各档限领一次');
+
+  // 阶段奖励档位（公开表）
+  const pub = (chalData && chalData.public_rewards) || [];
+  $('chalStages').innerHTML = pub.map(rw => {
+    return '<div class="chal-stage" title="累计打卡满 ' + rw.days + ' 天可领（每档限领一次，不要求连续）">' +
+      '<div class="d">' + rw.days + '<small>天</small></div>' +
+      '<div><div class="n">' + esc(rw.prize_name) + '</div>' +
+      '<div class="m">' + esc(rw.prize_type === 'physical' ? '实物' : rw.prize_type === 'nut' ? '坚果' : '虚拟') +
+      (rw.sold_out ? ' · 已领完' : '') + '</div></div></div>';
+  }).join('');
+
+  const filtered = chalRows();
+  pgSig('chal', $('chalFilter') ? $('chalFilter').value : 'all');
+  const rows = sortApply('chal', filtered, CHAL_SORT, 'today', -1);
+  LAST.chal = rows;
+  const page = pgApply('chalBody', 'chal', rows);
+  sortMark('chalBody', 'chal');
+  if (!rows.length) {
+    $('chalBody').innerHTML = '<tr><td colspan="9"><div class="empty">没有匹配的账号</div></td></tr>';
+    return;
+  }
+  $('chalBody').innerHTML = page.map(a => {
+    const who = '<div class="nm">' + esc(a.nickname || a.uid) + '</div>' +
+      '<div class="id">' + (a.phone ? esc(a.phone) + ' · ' : '') + esc(a.uid) + '</div>';
+    const as = a.assets || {};
+    const days = as.total_checkin_days || 0;
+    const consec = as.current_cycle_consecutive_days || 0;
+    const draws = as.draw_count || 0;
+    const nuts = as.nut_balance || 0;
+    const pct = Math.min(100, Math.round(days / 21 * 100));
+    const acts = [];
+    if (!a.consent) acts.push('<button class="xs" data-ca="consent" data-u="' + esc(a.uid) + '" title="同意活动规则（首次打卡前）">同意规则</button>');
+    if (draws > 0) acts.push('<button class="xs" data-ca="draw" data-u="' + esc(a.uid) + '" title="消耗 1 次机会抽奖">抽奖</button>');
+    if ((a.rewards_available || 0) > 0) acts.push('<button class="xs" data-ca="claim" data-u="' + esc(a.uid) + '" title="领取已达成的阶段奖励">领阶段奖</button>');
+    acts.push('<button class="xs ghost" data-ca="detail" data-u="' + esc(a.uid) + '" title="查看日历/奖励/记录">详情</button>');
+    return '<tr>' +
+      '<td>' + who + '</td>' +
+      '<td>' + chalTodayTag(a.today_status) + '</td>' +
+      '<td class="num" title="累计 ' + days + ' / 21 天（' + pct + '%）"><div>' + days + ' / 21</div>' +
+        '<div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
+      '<td class="num">' + consec + '</td>' +
+      '<td class="num">' + draws + '</td>' +
+      '<td class="num">' + fmtNum(nuts) + '</td>' +
+      '<td>' + chalRewardsCell(a) + '</td>' +
+      '<td>' + (a.last_lottery ? esc(a.last_lottery) : '<span class="hint">—</span>') + '</td>' +
+      '<td class="c-acts">' + acts.join(' ') + '</td>' +
+      '</tr>';
+  }).join('');
+}
+PG_RENDER.chal = renderChallenge;
+
+// openChallengeDetail 单号详情：日历 + 阶段奖励 + 抽奖记录 + 我的奖励
+async function openChallengeDetail(uid) {
+  chalUID = uid;
+  const row = ((chalData && chalData.accounts) || []).find(a => a.uid === uid);
+  $('chalWho').textContent = row ? ((row.nickname || '') + (row.phone ? ' · ' + row.phone : '') + ' · ' + uid) : uid;
+  $('chalSummary').innerHTML = '<div class="empty" style="padding:20px">加载中…</div>';
+  $('chalCal').innerHTML = ''; $('chalRewards').innerHTML = '';
+  $('chalLottBody').innerHTML = '<tr><td colspan="2"><div class="empty">加载中…</div></td></tr>';
+  $('chalOrdersBody').innerHTML = '<tr><td colspan="4"><div class="empty">加载中…</div></td></tr>';
+  $('chalVeil').classList.add('on');
+  try {
+    const d = await api('accounts/' + encodeURIComponent(uid) + '/challenge');
+    if (chalUID !== uid) return;
+    renderChallengeDetail(uid, d);
+  } catch (e) {
+    $('chalSummary').innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+  }
+}
+
+function renderChallengeDetail(uid, d) {
+  const as = d.assets || {};
+  const today = d.today_date || '';
+  const cal = d.calendar || {};
+  // 汇总
+  const sum = [];
+  sum.push('<div class="chal-chip">累计打卡<b>' + (as.total_checkin_days || 0) + '/21</b></div>');
+  sum.push('<div class="chal-chip">本周连打<b>' + (as.current_cycle_consecutive_days || 0) + '</b></div>');
+  sum.push('<div class="chal-chip">可抽奖<b>' + (as.draw_count || 0) + '</b></div>');
+  sum.push('<div class="chal-chip">坚果<b>' + fmtNum(as.nut_balance || 0) + '</b></div>');
+  sum.push('<div class="chal-chip">补卡额度<b>' + (as.remaining_makeup_quota || 0) + '</b></div>');
+  sum.push('<div class="chal-chip">今日<b>' + (d.today_status === 'checked' ? '<span class="chal-tag-ok">已打卡</span>' : '<span class="chal-tag-warn">未打卡</span>') + '</b></div>');
+  sum.push('<div class="chal-chip">规则同意<b>' + (d.consent ? '<span class="chal-tag-ok">已同意</span>' : '<span class="chal-tag-warn">未同意</span>') + '</b></div>');
+  $('chalSummary').innerHTML = sum.join('');
+
+  // 本周日历
+  const cals = [];
+  let curCyc = null;
+  for (const cy of (cal.cycles || [])) {
+    for (const dy of (cy.days || [])) {
+      if (dy.date <= today) { curCyc = cy; }
+    }
+    if (curCyc === cy) break;
+  }
+  const cyc = curCyc || (cal.cycles || [])[0] || { days: [] };
+  $('chalCalHint').textContent = (cyc.cycle_start ? cyc.cycle_start + ' ~ ' + cyc.cycle_end + ' · ' : '') +
+    '补卡 ' + (cyc.makeup_used || 0) + '/' + (cyc.makeup_limit || 0);
+  $('chalCal').innerHTML = (cyc.days || []).map(dy => {
+    const cls = dy.status === 'checked_auto' || dy.status === 'checked_makeup' ? 'checked'
+      : dy.date === today ? 'today' : dy.status === 'missed' ? 'missed' : '';
+    const lbl = dy.status === 'checked_auto' ? '已打' + (dy.date === today ? ' ✓' : '')
+      : dy.status === 'checked_makeup' ? '补打' : dy.date === today ? '今日' : dy.status === 'missed' ? '漏打'
+      : dy.date > today ? '未到' : '—';
+    return '<div class="chal-day ' + cls + '" title="' + esc(dy.date + ' · ' + dy.status) + '">' +
+      '<div class="d">' + esc(dy.date.slice(5)) + '</div><div class="s">' + lbl + '</div></div>';
+  }).join('') || '<div class="empty">无日历数据</div>';
+
+  // 阶段奖励
+  const rws = d.rewards || [];
+  $('chalRewards').innerHTML = rws.map(rw => {
+    const st = rw.claimed ? tag('ok', '已领')
+      : rw.sold_out ? tag('mute', '已领完')
+      : rw.available ? tag('warn', '可领')
+      : tag('mute', '未达标');
+    const btn = rw.available && !rw.claimed && !rw.sold_out
+      ? '<button class="xs" data-ca="claim" data-u="' + esc(uid) + '" data-rid="' + rw.id + '">领取</button>' : '';
+    return '<div class="chal-row"><span class="nm">' + rw.days + ' 天 · ' + esc(rw.prize_name) + '</span>' +
+      '<span class="meta">' + esc(rw.prize_type) + '</span>' + st + btn + '</div>';
+  }).join('') || '<div class="empty">无阶段奖励</div>';
+
+  // 抽奖记录
+  const recs = d.lottery_records || [];
+  $('chalLottBody').innerHTML = recs.length ? recs.map(r =>
+    '<tr><td>' + esc(r.prize_name) + '</td><td class="mono">' + esc(r.created_at || '') + '</td></tr>').join('')
+    : '<tr><td colspan="2"><div class="empty">暂无抽奖记录</div></td></tr>';
+
+  // 我的奖励
+  const orders = d.reward_orders || [];
+  $('chalOrdersBody').innerHTML = orders.length ? orders.map(o =>
+    '<tr><td>' + esc(o.prize_name || o.prize_code || '—') + '</td>' +
+    '<td>' + esc(o.source_type || '—') + '</td>' +
+    '<td>' + esc(o.delivery_status != null ? String(o.delivery_status) : '—') + '</td>' +
+    '<td class="mono">' + esc(o.created_at || '') + '</td></tr>').join('')
+    : '<tr><td colspan="4"><div class="empty">暂无奖励</div></td></tr>';
+}
+
+// chalAction 动作按钮统一入口（同意规则 / 抽奖 / 领阶段奖）
+async function chalAction(a, uid, rid) {
+  const u = encodeURIComponent(uid);
+  try {
+    if (a === 'consent') {
+      const r = await api('accounts/' + u + '/challenge/consent', { method: 'POST', body: '{}' });
+      toast(r.accepted ? '已同意活动规则' : '同意规则失败', r.accepted ? 'ok' : 'err');
+    } else if (a === 'draw') {
+      if (!confirm('消耗 1 次机会抽奖（不可撤销）？')) return;
+      const r = await api('accounts/' + u + '/challenge/draw', { method: 'POST', body: '{}' });
+      const d = r.draw || {};
+      toast('抽奖成功：' + (d.prize_name || '?') + '（剩余 ' + (d.draw_count || 0) + ' 次，坚果 ' + (d.nut_balance || 0) + '）', 'ok');
+    } else if (a === 'claim') {
+      const r = await api('accounts/' + u + '/challenge/claim-rewards', {
+        method: 'POST', body: JSON.stringify(rid ? { reward_id: Number(rid) } : {}),
+      });
+      if (r.ok) {
+        const names = (r.claimed || []).map(x => x.days + '天 ' + x.prize_name).join('、');
+        toast(names ? '已领取：' + names : '没有可领取的阶段奖励', 'ok');
+      } else {
+        toast('领取失败：' + (r.error || '未知'), 'err');
+      }
+    }
+    await loadChallenge(true);
+    if (chalUID === uid && $('chalVeil').classList.contains('on')) openChallengeDetail(uid);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 // sendSmsCode 发验证码：成功后按上游惯例倒计时 60 秒，避免连点触发风控。
 async function sendSmsCode() {
   const phone = $('smsPhone').value.trim();
@@ -2612,6 +2864,7 @@ function boot() {
   };
   $('btnRefresh').onclick = () => {
     if (view === 'accounts') loadOverview();
+    if (view === 'challenge') loadChallenge(true);
     if (view === 'models') loadModels();
     if (view === 'usage') loadUsage();
     if (view === 'config') loadConfig();
@@ -2917,6 +3170,25 @@ function grantsMsg(gs) {
   $('invFilter').onchange = renderInvites;
   $('btnInvitesReload').onclick = () => loadInvites(true);
   $('btnInviteClose').onclick = () => $('inviteVeil').classList.remove('on');
+  // 打卡挑战：筛选 / 刷新 / 动作按钮（同意/抽奖/领阶段奖/详情） / 关闭详情
+  $('chalFilter').onchange = renderChallenge;
+  $('btnChalReload').onclick = () => loadChallenge(true);
+  $('btnChalClose').onclick = () => $('chalVeil').classList.remove('on');
+  $('chalBody').addEventListener('click', async ev => {
+    const b = ev.target.closest('button[data-ca]');
+    if (!b) return;
+    if (b.dataset.ca === 'detail') { openChallengeDetail(b.dataset.u); return; }
+    b.disabled = true;
+    try { await chalAction(b.dataset.ca, b.dataset.u, b.dataset.rid); }
+    finally { b.disabled = false; }
+  });
+  $('chalRewards').addEventListener('click', async ev => {
+    const b = ev.target.closest('button[data-ca]');
+    if (!b) return;
+    b.disabled = true;
+    try { await chalAction(b.dataset.ca, b.dataset.u, b.dataset.rid); }
+    finally { b.disabled = false; }
+  });
   $('inviteWho').onchange = () => {
     inviteUID = $('inviteWho').value;
     inviteOffset = 0;

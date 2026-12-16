@@ -79,6 +79,8 @@ func applyUpstream(up *upstream.Client, c *Config) {
 		origin = upstream.Origin
 	}
 	up.SetAPIHosts(pointsBase, origin)
+	// 社区活动域基址（打卡挑战）：显式配置优先，留空由 upstream 回落内置常量。
+	up.SetCommunityBase(c.Upstream.CommunityBase)
 }
 
 // usagePathFor 由 state 文件路径推出用量台账路径：同目录、文件名 usage.json。

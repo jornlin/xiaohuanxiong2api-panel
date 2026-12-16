@@ -87,6 +87,9 @@ type Panel struct {
 	// bal 「刷新全部积分」后台任务：串行 + 号间 1~2s 随机间隔，前端轮询进度。
 	// 放在面板而不是调度器：它只为面板按钮服务，且要能被 /balance/stop 中止。
 	bal balTask
+
+	// chal 打卡挑战（2026-winter）全池概览缓存（3 分钟）。
+	chal challengeState
 }
 
 // New 构建面板。Logs 为空时自建一个环，但 main 应传入和标准日志共用的那个。
@@ -172,6 +175,15 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("GET /panel/api/invites", p.withAuth(p.invites))
 	// 邀请记录明细（只读，20 条/页）：官网「赚取积分」邀请列表同款端点
 	p.mux.HandleFunc("GET /panel/api/invite_records", p.withAuth(p.inviteRecords))
+	// 「21 天打卡挑战」（2026-winter）：
+	// 概览（全池逐号状态聚合，3 分钟缓存） + 单号明细/动作（同意规则/抽奖/领阶段奖励/补卡/记录）。
+	p.mux.HandleFunc("GET /panel/api/challenge", p.withAuth(p.challengeOverview))
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/challenge", p.withAuth(p.accountChallenge))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/consent", p.withAuth(p.accountChallengeConsent))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/draw", p.withAuth(p.accountChallengeDraw))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/claim-rewards", p.withAuth(p.accountChallengeClaimRewards))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/makeup", p.withAuth(p.accountChallengeMakeup))
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/challenge/records", p.withAuth(p.accountChallengeRecords))
 	return p
 }
 

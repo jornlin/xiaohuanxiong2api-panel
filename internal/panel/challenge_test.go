@@ -1,0 +1,152 @@
+package panel
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/pool"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/upstream"
+)
+
+// newChallengePanel 组装一个指向假社区接口 + 假上游的面板（单账号 uid=u-1）。
+func newChallengePanel(t *testing.T) (*Panel, *upstream.Client) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/community/v1/activities/2026-winter":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_code":"2026-winter","name":"21天打卡挑战","stage":"in_progress","start_time":"2026-12-14T00:00:00+08:00","end_time":"2027-02-28T23:59:59+08:00","can_submit":true}}`)
+		case "/api/web/community/v1/winter/consent":
+			if r.Method == http.MethodPost {
+				_, _ = io.WriteString(w, `{"biz_code":"success","data":{"accepted":true}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"accepted":false}}`)
+		case "/api/web/community/v1/activities/2026-winter/checkin/calendar":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_status":"active","cycles":[{"cycle_index":1,"cycle_start":"2026-12-14","cycle_end":"2026-12-20","consecutive_days":1,"makeup_used":0,"makeup_limit":2,"days":[{"date":"2026-12-16","status":"checked_auto"}]}]}}`)
+		case "/api/web/community/v1/activities/2026-winter/me/assets":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_code":"2026-winter","draw_count":1,"nut_balance":68,"remaining_checkin_count":0,"total_checkin_days":1,"current_cycle_consecutive_days":1,"remaining_makeup_quota":0,"total_activated_invitations":0}}`)
+		case "/api/web/community/v1/winter/checkin/rewards":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":[{"id":34,"days":3,"prize_name":"10 元会员优惠券","prize_type":"virtual","available":false,"claimed":false,"sold_out":false},{"id":35,"days":7,"prize_name":"坚果 ×40","prize_type":"nut","available":true,"claimed":false,"sold_out":false}]}`)
+		case "/api/web/community/v1/winter/checkin/rewards/public":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":[{"id":34,"days":3,"prize_name":"10 元会员优惠券","prize_type":"virtual","available":false,"claimed":false,"sold_out":false}]}`)
+		case "/api/web/community/v1/winter/checkin/rewards/35/claim":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"reward_order_id":99001}}`)
+		case "/api/web/community/v1/activities/2026-winter/lottery/draw":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_code":"2026-winter","request_id":"r","sector_code":"nut_68","prize_code":"lottery_nut_68","prize_name":"坚果 ×68","prize_type":"nut","draw_count":0,"nut_balance":136,"reward_order_id":573405,"delivery_status":2}}`)
+		case "/api/web/community/v1/activities/2026-winter/me/lottery-records":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"paging":{"offset":0,"limit":20,"total":1},"items":[{"prize_name":"坚果 ×68","created_at":"2026-12-16T11:52:11+08:00"}]}}`)
+		case "/api/web/community/v1/activities/2026-winter/me/reward-orders":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"paging":{"offset":0,"limit":20,"total":1},"items":[{"id":573404,"prize_name":"坚果 ×68","source_type":"lottery","delivery_status":2,"created_at":"2026-12-16T11:52:11+08:00"}]}}`)
+		case "/api/web/community/v1/activities/2026-winter/me/nut-flows":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"paging":{"offset":0,"limit":20,"total":1},"items":[{"change_amount":68,"prize_name":"坚果 ×68"}]}}`)
+		case "/api/web/community/v1/activities/2026-winter/invitations/aggregation":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_code":"2026-winter","invite_code":"ABC123","my_stats":{"total_activated":0,"total_invited":0}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	up := upstream.New()
+	up.SetAgentHosts(srv.URL, srv.URL)
+	up.SetAPIHosts(srv.URL, srv.URL)
+	up.SetCommunityBase(srv.URL + "/api/web/community/v1")
+
+	p := pool.New("")
+	p.Add(&auth.Auth{Data: auth.Data{
+		AccessToken: "ch-token", RefreshToken: "ch-refresh",
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+		DeviceID:  "m-1", UID: "u-1", Nickname: "测试号",
+	}})
+	pn := New(Config{Pool: p, Upstream: up, AuthDir: t.TempDir(), Version: "test"})
+	return pn, up
+}
+
+func TestChallengeOverview(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	code, body := call(t, pn, http.MethodGet, "/panel/api/challenge", "")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", code, body)
+	}
+	accounts := body["accounts"].([]any)
+	if len(accounts) != 1 {
+		t.Fatalf("accounts = %d", len(accounts))
+	}
+	row := accounts[0].(map[string]any)
+	if row["today_status"] != "checked" {
+		t.Errorf("today_status = %v", row["today_status"])
+	}
+	if row["rewards_available"].(float64) != 1 {
+		t.Errorf("rewards_available = %v", row["rewards_available"])
+	}
+	if row["invite_code"] != "ABC123" {
+		t.Errorf("invite_code = %v", row["invite_code"])
+	}
+	summary := body["summary"].(map[string]any)
+	if summary["checked_today"].(float64) != 1 {
+		t.Errorf("summary = %v", summary)
+	}
+	pub, _ := body["public_rewards"].([]any)
+	if len(pub) != 1 {
+		t.Errorf("public_rewards = %v", body["public_rewards"])
+	}
+}
+
+func TestChallengeAccountDetail(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	code, body := call(t, pn, http.MethodGet, "/panel/api/accounts/u-1/challenge", "")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", code, body)
+	}
+	if body["today_status"] != "checked" || body["consent"] != false {
+		t.Errorf("detail = %v", body)
+	}
+	if len(body["lottery_records"].([]any)) != 1 || len(body["reward_orders"].([]any)) != 1 {
+		t.Errorf("records = %v", body)
+	}
+	if body["invitations"].(map[string]any)["invite_code"] != "ABC123" {
+		t.Errorf("invitations = %v", body["invitations"])
+	}
+}
+
+func TestChallengeConsentDrawClaim(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	// 同意规则
+	code, body := call(t, pn, http.MethodPost, "/panel/api/accounts/u-1/challenge/consent", "{}")
+	if code != http.StatusOK || body["accepted"] != true {
+		t.Fatalf("consent: %d %v", code, body)
+	}
+	// 抽奖
+	code, body = call(t, pn, http.MethodPost, "/panel/api/accounts/u-1/challenge/draw", "{}")
+	if code != http.StatusOK {
+		t.Fatalf("draw: %d %v", code, body)
+	}
+	draw := body["draw"].(map[string]any)
+	if draw["prize_name"] != "坚果 ×68" {
+		t.Errorf("draw = %v", draw)
+	}
+	// 领阶段奖励
+	code, body = call(t, pn, http.MethodPost, "/panel/api/accounts/u-1/challenge/claim-rewards", "{}")
+	if code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("claim: %d %v", code, body)
+	}
+	claimed := body["claimed"].([]any)
+	if len(claimed) != 1 || claimed[0].(map[string]any)["days"].(float64) != 7 {
+		t.Errorf("claimed = %v", claimed)
+	}
+}
+
+func TestChallengeRecords(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	code, body := call(t, pn, http.MethodGet, "/panel/api/accounts/u-1/challenge/records", "")
+	if code != http.StatusOK {
+		t.Fatalf("records: %d %v", code, body)
+	}
+	if len(body["lottery_records"].([]any)) != 1 || len(body["nut_flows"].([]any)) != 1 {
+		t.Errorf("records = %v", body)
+	}
+}
