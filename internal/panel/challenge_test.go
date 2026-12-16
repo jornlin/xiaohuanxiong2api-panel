@@ -150,3 +150,15 @@ func TestChallengeRecords(t *testing.T) {
 		t.Errorf("records = %v", body)
 	}
 }
+
+func TestChallengeCheckinEndpoint(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	code, body := call(t, pn, http.MethodPost, "/panel/api/accounts/u-1/challenge/checkin", "{}")
+	if code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("checkin: %d %v", code, body)
+	}
+	res, _ := body["result"].(map[string]any)
+	if res["status"] != "already_checked" {
+		t.Errorf("result = %v", res)
+	}
+}

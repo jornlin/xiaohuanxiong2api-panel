@@ -377,6 +377,34 @@ func (p *Panel) accountChallengeClaimRewards(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "claimed": claimed})
 }
 
+// accountChallengeCheckin 服务端完成今日打卡：
+// POST /panel/api/accounts/{uid}/challenge/checkin
+//
+// 纯 HTTP：登记 local_turns → 带 X-RACCOON-Session-ID/Turn-ID 发今日案例 prompt 的 chat →
+// 轮询 local_turns/status 到 first_success。已打卡直接返回 already_checked。
+// 注意：会真实消耗一次模型生成（当日首轮通常免积分，已被当日对话用掉则可能扣积分）。
+func (p *Panel) accountChallengeCheckin(w http.ResponseWriter, r *http.Request) {
+	uid, ok := p.uidFrom(w, r)
+	if !ok {
+		return
+	}
+	a, ok := p.challengeAuth(w, uid)
+	if !ok {
+		return
+	}
+	res, err := p.cfg.Upstream.ChallengeCheckin(a)
+	p.chal.mu.Lock()
+	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.mu.Unlock()
+	if err != nil {
+		status := http.StatusBadGateway
+		writeJSON(w, status, map[string]any{"ok": false, "result": res, "error": publicErr(err)})
+		return
+	}
+	okStatus := res.Status == "first_success" || res.Status == "already_done" || res.Status == "already_checked"
+	writeJSON(w, http.StatusOK, map[string]any{"ok": okStatus, "result": res})
+}
+
 // accountChallengeMakeup 补卡：POST /panel/api/accounts/{uid}/challenge/makeup body {target_date}
 func (p *Panel) accountChallengeMakeup(w http.ResponseWriter, r *http.Request) {
 	uid, ok := p.uidFrom(w, r)
