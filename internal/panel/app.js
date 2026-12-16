@@ -2728,9 +2728,27 @@ function chalTaskRender(job) {
     bar.hidden = true;
     $('btnChalCheckinAll').disabled = false;
     $('btnChalDrawAll').disabled = false;
+    const left0 = Number((job && job.retry_left) || 0);
+    const b0 = $('btnChalCheckinAll');
+    if (b0) {
+      b0.textContent = left0 > 0 ? '重试失败 ' + left0 : '批量打卡';
+      b0.title = left0 > 0
+        ? '上次批量打卡有 ' + left0 + ' 个账号失败（含风控冷却中的号）；点击只重试这些，已打卡的自动跳过'
+        : '串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控）';
+    }
     return;
   }
   bar.hidden = false;
+  const retryLeft = Number(job.retry_left || 0);
+  const retryTag = Number(job.prev_failed || 0) > 0
+    ? ' · 重试上次失败 <b>' + Number(job.prev_failed) + '</b> 个' : '';
+  const btnChk = $('btnChalCheckinAll');
+  if (btnChk && !job.running && retryLeft > 0) {
+    btnChk.textContent = '重试失败 ' + retryLeft;
+    btnChk.title = '上次批量打卡有 ' + retryLeft + ' 个账号失败（含风控冷却中的号）；点击只重试这些，已打卡的自动跳过';
+  } else if (btnChk) {
+    btnChk.textContent = '批量打卡';
+  }
   const total = Number(job.total || 0), done = Number(job.done || 0);
   const ok = Number(job.ok || 0), failed = Number(job.failed || 0), skipped = Number(job.skipped || 0);
   const pct = total > 0 ? Math.min(100, Math.round(done / total * 100)) : (job.running ? 0 : 100);
@@ -2750,6 +2768,7 @@ function chalTaskRender(job) {
   } else {
     txt = '批量' + label + '完成' + (job.last ? ' · ' + esc(job.last) : '');
   }
+  if (retryTag) txt += retryTag;
   $('chalBarTxt').innerHTML = txt;
   $('chalNum').innerHTML = done + ' / ' + total +
     (ok ? ' <span class="s">成功 ' + ok + '</span>' : '') +
@@ -2797,7 +2816,7 @@ async function chalTaskStart(action) {
   const label = action === 'draw' ? '抽奖' : '打卡';
   const tip = action === 'draw'
     ? '批量抽奖：串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）。确认开始？'
-    : '批量打卡：串行给所有今日未打卡的账号打卡（每号一次模型生成，号间 3~6 秒；当日首轮通常免积分）。确认开始？';
+    : '批量打卡：串行给今日未打卡的账号打卡（每号一次模型生成，号间 3~6 秒；有失败记录时自动只重试失败账号，已打卡的自动跳过；瞬时失败自动重试 1 次）。确认开始？';
   if (!confirm(tip)) return;
   try {
     const d = await api('challenge/task/start', { method: 'POST', body: JSON.stringify({ action }) });
