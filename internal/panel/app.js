@@ -2699,7 +2699,8 @@ function renderChallengeRewards() {
     '<div class="pbar"><i style="width:' + Math.round(lt / tot * 100) + '%"></i></div>' +
     '<div class="s"><span>抽奖 <b>' + lt + '</b></span><span>阶段奖励 <b>' + stg + '</b></span>' +
       '<span>虚拟券 <b>' + (s.redeem_left || 0) + ' 张可用</b></span>' +
-      (d.errors && Object.keys(d.errors).length ? '<span style="color:var(--warn)">拉取失败 ' + Object.keys(d.errors).length + ' 号</span>' : '') +
+      (d.errors && Object.keys(d.errors).length ? '<span style="color:var(--warn)" title="整号拉取失败，明细里没有这些号的数据">拉取失败 ' + Object.keys(d.errors).length + ' 号</span>' : '') +
+      (d.partials && Object.keys(d.partials).length ? '<span style="color:var(--ink-3)" title="奖励单缺失、已用抽奖记录兜底（无兑换码/物流）">奖励单缺失 ' + Object.keys(d.partials).length + ' 号</span>' : '') +
     '</div>';
 
   // 指标卡
