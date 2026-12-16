@@ -1,0 +1,332 @@
+// challenge_task.go 「21 天打卡挑战」批量打卡 / 批量抽奖后台任务。
+//
+// 与「刷新全部积分」（panel_balancetask.go）同一套交互：串行队列 + 号间随机间隔 +
+// 进度快照 + 中止。为什么要后台任务：每号打卡要真发一次模型生成（4~5 秒），
+// 全池串行就是几分钟，同步返回只会让前端干等、用户以为卡死。
+//
+// 频次限制（防限流 / 200109 风控）：
+//   - 打卡：串行，号间随机 3~6 秒（叠加生成本身 4~5 秒 ≈ 每 8~11 秒一个号）
+//   - 抽奖：串行，每次抽奖之间随机 1.5~3 秒
+//   - 连续失败 5 个即中止：200109 一旦出现会连续命中，继续打只会把限制窗口越撑越长。
+package panel
+
+import (
+	"log"
+	"math/rand"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
+)
+
+const (
+	// 打卡号间间隔：生成本身 4~5s，串行 + 该间隔 ≈ 每号 8~11 秒。
+	chalGapMin = 3 * time.Second
+	chalGapMax = 6 * time.Second
+	// 抽奖间隔：抽奖是纯 HTTP 调用（<1s），间隔 1.5~3 秒足够。
+	chalDrawGapMin = 1500 * time.Millisecond
+	chalDrawGapMax = 3 * time.Second
+	// 连续失败中止阈值：200109 会连片出现，打到 5 个还在失败就该停手。
+	chalAbortStreak = 5
+	// 单账号最多抽多少次（邀请上限 20 次，兜底防止异常计数把队列拖死）。
+	chalMaxDrawsPerAccount = 20
+)
+
+// chalJob 是批量任务的公开快照（JSON 直出给面板）。
+type chalJob struct {
+	Running   bool      `json:"running"`
+	Action    string    `json:"action,omitempty"` // checkin | draw
+	Total     int       `json:"total"`
+	Done      int       `json:"done"`
+	OK        int       `json:"ok"`
+	Failed    int       `json:"failed"`
+	Skipped   int       `json:"skipped"`
+	Current   string    `json:"current,omitempty"`
+	CurrentAt time.Time `json:"current_at,omitzero"`
+	StartedAt time.Time `json:"started_at,omitzero"`
+	EndedAt   time.Time `json:"ended_at,omitzero"`
+	Aborted   string    `json:"aborted,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	GapMinSec float64   `json:"gap_min_sec"`
+	GapMaxSec float64   `json:"gap_max_sec"`
+	// Last 是最近一条结果摘要（「成功/跳过/失败 + 原因」），面板直接展示。
+	Last string `json:"last,omitempty"`
+}
+
+// chalTask 后台任务状态（mu 保护整块）。
+type chalTask struct {
+	mu      sync.Mutex
+	st      chalJob
+	running bool
+	stop    chan struct{}
+}
+
+// chalGap 返回该动作的随机间隔。
+func chalGap(action string) time.Duration {
+	lo, hi := chalGapMin, chalGapMax
+	if action == "draw" {
+		lo, hi = chalDrawGapMin, chalDrawGapMax
+	}
+	return lo + time.Duration(rand.Int63n(int64(hi-lo)+1))
+}
+
+// ChallengeTaskStart 启动一轮批量任务（action=checkin|draw）。
+// 已有任务在跑时返回当前快照，不另起队列。
+func (p *Panel) ChallengeTaskStart(action string) chalJob {
+	t := &p.chalTask
+	t.mu.Lock()
+	if t.running {
+		s := t.st
+		s.Running = true
+		t.mu.Unlock()
+		return s
+	}
+	uids := make([]string, 0, 16)
+	skipped := 0
+	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled {
+			skipped++
+			continue
+		}
+		if p.cfg.Pool.AuthByUID(st.UID) == nil {
+			skipped++
+			continue
+		}
+		uids = append(uids, st.UID)
+	}
+	lo, hi := chalGapMin, chalGapMax
+	if action == "draw" {
+		lo, hi = chalDrawGapMin, chalDrawGapMax
+	}
+	t.running = true
+	t.stop = make(chan struct{})
+	t.st = chalJob{
+		Running: true, Action: action, Total: len(uids), Skipped: skipped,
+		StartedAt: time.Now(), GapMinSec: lo.Seconds(), GapMaxSec: hi.Seconds(),
+	}
+	out := t.st
+	t.mu.Unlock()
+	go p.runChallengeTask(action, uids)
+	return out
+}
+
+// ChallengeTaskStatus 返回任务快照。
+func (p *Panel) ChallengeTaskStatus() chalJob {
+	t := &p.chalTask
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.st
+	s.Running = t.running
+	return s
+}
+
+// ChallengeTaskStop 请求中止（当前号跑完后不再取下一个）。
+func (p *Panel) ChallengeTaskStop() chalJob {
+	t := &p.chalTask
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stop != nil {
+		select {
+		case <-t.stop:
+		default:
+			close(t.stop)
+		}
+	}
+	t.running = false
+	t.st.Running = false
+	t.st.Current = ""
+	t.st.CurrentAt = time.Time{}
+	if t.st.EndedAt.IsZero() {
+		t.st.EndedAt = time.Now()
+	}
+	return t.st
+}
+
+// runChallengeTask 串行跑一遍候选账号。
+func (p *Panel) runChallengeTask(action string, uids []string) {
+	t := &p.chalTask
+	stop := p.chalStopCh()
+	defer func() {
+		t.mu.Lock()
+		t.running = false
+		t.st.Running = false
+		t.st.Current = ""
+		t.st.CurrentAt = time.Time{}
+		if t.st.EndedAt.IsZero() {
+			t.st.EndedAt = time.Now()
+		}
+		s := t.st
+		t.mu.Unlock()
+		log.Printf("[challenge] 批量%s完成：共 %d 个（成功 %d / 跳过 %d / 失败 %d）%s",
+			actionLabel(action), s.Total, s.OK, s.Skipped, s.Failed, s.Aborted)
+	}()
+
+	streak := 0
+	for i, uid := range uids {
+		if i > 0 && !p.chalSleep(chalGap(action), stop) {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		default:
+		}
+
+		label := uid
+		if st, _ := p.cfg.Pool.Status(uid); st.Nickname != "" {
+			label = st.Nickname + " · " + uid
+		}
+		t.mu.Lock()
+		t.st.Current = label
+		t.st.CurrentAt = time.Now()
+		t.mu.Unlock()
+
+		okN, skipN, failedN, msg := p.runChallengeOne(action, uid)
+
+		t.mu.Lock()
+		t.st.Done++
+		t.st.OK += okN
+		t.st.Skipped += skipN
+		t.st.Failed += failedN
+		t.st.Last = label + "：" + msg
+		if failedN > 0 {
+			streak++
+			t.st.Error = label + "：" + msg
+			if streak >= chalAbortStreak {
+				t.st.Aborted = "连续 " + itoa(streak) + " 个账号失败（疑似触发上游风控），已提前停止"
+				stop = closedChan()
+			}
+		} else {
+			streak = 0
+		}
+		t.mu.Unlock()
+
+		if stop != nil {
+			select {
+			case <-stop:
+				// 中止：已处理的号保留结果，未处理的号不再取
+				return
+			default:
+			}
+		}
+	}
+}
+
+// runChallengeOne 处理单个账号，返回 (成功数, 跳过数, 失败数, 摘要)。
+func (p *Panel) runChallengeOne(action, uid string) (int, int, int, string) {
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		return 0, 1, 0, "凭证不可用，跳过"
+	}
+	if action == "draw" {
+		return p.runChallengeDraw(a)
+	}
+	res, err := p.cfg.Upstream.ChallengeCheckin(a)
+	if err != nil {
+		return 0, 0, 1, "打卡失败：" + publicErr(err)
+	}
+	switch res.Status {
+	case "already_checked":
+		return 0, 1, 0, "今日已打卡，跳过"
+	case "first_success", "already_done":
+		return 1, 0, 0, "打卡成功" + receiptSuffix(res.ReceiptID)
+	default:
+		return 0, 0, 1, "打卡未成功（" + res.Status + "）" + orEmpty(res.Error)
+	}
+}
+
+// runChallengeDraw 抽完该账号所有可用次数（单号最多 chalMaxDrawsPerAccount 次）。
+func (p *Panel) runChallengeDraw(a *auth.Auth) (int, int, int, string) {
+	assets, err := p.cfg.Upstream.ChallengeAssetsOf(a)
+	if err != nil {
+		return 0, 0, 1, "查询抽奖次数失败：" + publicErr(err)
+	}
+	left := int(assets.DrawCount)
+	if left <= 0 {
+		return 0, 1, 0, "无抽奖次数，跳过"
+	}
+	if left > chalMaxDrawsPerAccount {
+		left = chalMaxDrawsPerAccount
+	}
+	okN, failed := 0, 0
+	lastPrize := ""
+	for i := 0; i < left; i++ {
+		if i > 0 && !p.chalSleep(chalGap("draw"), p.chalStopCh()) {
+			break
+		}
+		d, err := p.cfg.Upstream.ChallengeDraw(a, challengeRequestID())
+		if err != nil {
+			failed++
+			return okN, 0, failed, "抽奖失败：" + publicErr(err)
+		}
+		okN++
+		lastPrize = d.PrizeName
+	}
+	if okN == 0 {
+		return 0, 0, failed, "抽奖失败"
+	}
+	return okN, 0, failed, "抽奖 " + itoa(okN) + " 次" + prizeSuffix(lastPrize)
+}
+
+// chalStopCh 返回本轮中止通道（可能为 nil，此时 select 只等 timer）。
+func (p *Panel) chalStopCh() <-chan struct{} {
+	t := &p.chalTask
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.stop
+}
+
+// chalSleep 可被中止打断的等待。
+func (p *Panel) chalSleep(d time.Duration, stop <-chan struct{}) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	if stop == nil {
+		<-timer.C
+		return true
+	}
+	select {
+	case <-stop:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func closedChan() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+
+func actionLabel(a string) string {
+	if a == "draw" {
+		return "抽奖"
+	}
+	return "打卡"
+}
+
+func receiptSuffix(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "（凭证 " + id + "）"
+}
+
+func prizeSuffix(name string) string {
+	if name == "" {
+		return ""
+	}
+	return "，最近：" + name
+}
+
+func orEmpty(s string) string {
+	if s == "" {
+		return ""
+	}
+	return "：" + s
+}
+
+func itoa(n int) string {
+	return strconv.Itoa(n)
+}

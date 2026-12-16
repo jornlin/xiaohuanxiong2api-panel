@@ -459,3 +459,37 @@ func (p *Panel) accountChallengeRecords(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// ── 批量任务（打卡 / 抽奖）────────────────────────────────────────────
+
+// challengeTaskStart 启动批量任务：POST /panel/api/challenge/task/start body {action:"checkin"|"draw"}
+func (p *Panel) challengeTaskStart(w http.ResponseWriter, r *http.Request) {
+	body := struct {
+		Action string `json:"action"`
+	}{}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
+	action := body.Action
+	if action != "checkin" && action != "draw" {
+		writeErr(w, http.StatusBadRequest, "action 必须是 checkin 或 draw")
+		return
+	}
+	job := p.ChallengeTaskStart(action)
+	p.chal.mu.Lock()
+	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
+}
+
+// challengeTaskStatus 批量任务进度：GET /panel/api/challenge/task/status
+func (p *Panel) challengeTaskStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": p.ChallengeTaskStatus()})
+}
+
+// challengeTaskStop 中止批量任务：POST /panel/api/challenge/task/stop
+func (p *Panel) challengeTaskStop(w http.ResponseWriter, r *http.Request) {
+	job := p.ChallengeTaskStop()
+	p.chal.mu.Lock()
+	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
+}
