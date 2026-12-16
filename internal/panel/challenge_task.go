@@ -105,7 +105,8 @@ func (t *chalTask) retryCountLocked() int {
 // chalGap 返回该动作的随机间隔。
 func chalGap(action string) time.Duration {
 	lo, hi := chalGapMin, chalGapMax
-	if action == "draw" {
+	switch action {
+	case "draw", "shop":
 		lo, hi = chalDrawGapMin, chalDrawGapMax
 	}
 	return lo + time.Duration(rand.Int63n(int64(hi-lo)+1))

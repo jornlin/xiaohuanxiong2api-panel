@@ -2949,6 +2949,7 @@ async function shopConfirm() {
       if (r.ok) {
         toast('兑换成功 ' + (r.exchanged || 0) + ' 次（订单 ' + ((r.orders || []).join(', ') || '—') + '）', 'ok');
         $('shopVeil').classList.remove('on');
+        shopPick = null;
       } else {
         toast('兑换失败：' + (r.error || '未知'), 'err');
       }
@@ -2961,6 +2962,7 @@ async function shopConfirm() {
       });
       const job = r.job || {};
       $('shopVeil').classList.remove('on');
+      shopPick = null;
       if (!String(job.action || '').startsWith('shop:')) {
         // 已有其它批量任务（打卡/抽奖）在跑：不启动兑换，提示稍后再试
         toast('已有批量任务在运行（' + (job.action || '') + ' ' + (job.done || 0) + '/' + (job.total || 0) + '），请先等它结束', 'err');
@@ -3240,7 +3242,8 @@ function chalTaskRender(job) {
   $('chalFill').style.width = pct + '%';
   bar.classList.toggle('done', !job.running && !job.aborted);
   bar.classList.toggle('err', !job.running && !!job.aborted);
-  const label = job.action === 'draw' ? '抽奖' : '打卡';
+  const shopTask = String(job.action || '').startsWith('shop:');
+  const label = shopTask ? '兑换' : (job.action === 'draw' ? '抽奖' : '打卡');
   let txt;
   if (job.running) {
     const cur = job.current ? String(job.current).split(' · ')[0] : '';
@@ -3287,7 +3290,7 @@ async function chalTaskPoll() {
   if (!job.running) {
     if (chalTimer) { clearInterval(chalTimer); chalTimer = null; }
     if (wasRunning) {
-      toast('批量' + (job.action === 'draw' ? '抽奖' : '打卡') + '结束：成功 ' + (job.ok || 0) +
+      toast('批量' + (String(job.action || '').startsWith('shop:') ? '兑换' : (job.action === 'draw' ? '抽奖' : '打卡')) + '结束：成功 ' + (job.ok || 0) +
         ' · 跳过 ' + (job.skipped || 0) + ' · 失败 ' + (job.failed || 0) +
         (job.aborted ? '（已中止）' : ''), job.aborted || job.failed ? 'err' : 'ok');
       loadChallenge(true); // 任务改动了服务端状态，强制同步一次
