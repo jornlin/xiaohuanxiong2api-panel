@@ -642,8 +642,9 @@ func (c *Client) ChallengeCheckin(a *auth.Auth) (ChallengeCheckinResult, error) 
 			}
 			if st == "ineligible" {
 				// 上游在 chat 后可能先报 ineligible（turn 尚未被判定为有效打卡）；
-				// 给几秒缓冲再确认，仍 ineligible 就返回（避免每个失败号多耗 30 秒）。
+				// 给几秒缓冲再确认（每秒一次，最多 5 次），仍 ineligible 才返回。
 				if i+1 < 5 {
+					time.Sleep(time.Second)
 					continue
 				}
 				return ChallengeCheckinResult{Status: st, SessionID: sid, TurnID: tid,
