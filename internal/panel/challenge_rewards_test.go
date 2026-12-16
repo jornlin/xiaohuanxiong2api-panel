@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 )
@@ -86,5 +87,18 @@ func TestChallengeRewardsInfer(t *testing.T) {
 	}
 	if got := prizeTypeLabel("physical"); got != "实物" {
 		t.Errorf("label = %s", got)
+	}
+}
+
+func TestChalNumJSONNumber(t *testing.T) {
+	m := map[string]any{"id": json.Number("590786"), "nut_amount": json.Number("8"), "days": "7"}
+	if got := chalNum(m, "id"); got != 590786 {
+		t.Errorf("id = %d", got)
+	}
+	if got := chalNum(m, "nut_amount"); got != 8 {
+		t.Errorf("nut = %d", got)
+	}
+	if got := chalNum(m, "days"); got != 7 {
+		t.Errorf("days = %d", got)
 	}
 }

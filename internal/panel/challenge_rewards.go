@@ -113,6 +113,13 @@ func chalNum(m map[string]any, k string) int64 {
 	switch t := v.(type) {
 	case float64:
 		return int64(t)
+	case json.Number:
+		n, _ := t.Int64()
+		if n == 0 {
+			f, _ := t.Float64()
+			return int64(f)
+		}
+		return n
 	case int64:
 		return t
 	case int:
@@ -236,6 +243,7 @@ func (p *Panel) chalRewardCollect() *chalRewardOverview {
 	out.Prizes = aggregatePrizes(all, images)
 	out.Summary = aggregateSummary(len(accounts), len(errors), all)
 	out.UpdatedAt = time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")
+	out.Summary.UpdatedAt = out.UpdatedAt
 	return out
 }
 
