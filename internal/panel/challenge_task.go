@@ -82,6 +82,13 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 		t.mu.Unlock()
 		return s
 	}
+	// 用概览快照预筛候选：抽奖只跑有次数的号，打卡只跑今日未打卡的号。
+	// 否则会对 130+ 个「无次数/已打卡」的号白等一轮间隔（实测抽奖空跑 142 个号要 6 分钟）。
+	rows := p.challengeRowsCached()
+	byUID := make(map[string]challengeRow, len(rows))
+	for _, rw := range rows {
+		byUID[rw.UID] = rw
+	}
 	uids := make([]string, 0, 16)
 	skipped := 0
 	for _, st := range p.cfg.Pool.List() {
@@ -92,6 +99,17 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 		if p.cfg.Pool.AuthByUID(st.UID) == nil {
 			skipped++
 			continue
+		}
+		if rw, ok := byUID[st.UID]; ok && rw.Error == "" {
+			if action == "draw" {
+				if rw.Assets == nil || rw.Assets.DrawCount <= 0 {
+					skipped++
+					continue
+				}
+			} else if rw.TodayStatus == "checked" {
+				skipped++
+				continue
+			}
 		}
 		uids = append(uids, st.UID)
 	}
