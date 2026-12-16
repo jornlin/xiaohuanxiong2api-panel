@@ -844,7 +844,15 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .chal-tbl .act-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 
 /* 详情弹窗 */
-.chal-dlg header { align-items: flex-start; }
+.chal-dlg header { display: flex; align-items: flex-start; gap: 10px; }
+.chal-dlg header .grow { flex: 1; }
+.chal-dlg .body { overflow-x: hidden; }
+.chal-dlg .acc { min-width: 0; }
+.chal-dlg .acc th, .chal-dlg .acc td { padding: 8px 9px; }
+.chal-dlg .tbl-wrap { overflow-x: auto; }
+/* 弹窗里的两张小表固定布局，避免 min-width:640px 把弹窗撑出横向滚动 */
+.chal-dlg .chal-two table.acc { min-width: 0; table-layout: fixed; width: 100%; }
+.chal-dlg .chal-two table.acc td:last-child { text-align: right; color: var(--ink-3); font-size: 12px; }
 .chal-dlg-who { min-width: 0; }
 .chal-dlg-name { font-size: 15px; font-weight: 620; }
 .chal-dlg-sub { font-size: 12px; color: var(--ink-3); margin-top: 3px; font-family: var(--mono); }
