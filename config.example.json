@@ -36,7 +36,8 @@
     "llm_base": "",
     "auth_base": "",
     "points_base": "",
-    "origin": ""
+    "origin": "",
+    "community_base": ""
   },
   "pool": {
     "max_in_flight": 3,

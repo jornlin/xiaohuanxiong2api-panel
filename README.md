@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img alt="Go" src="https://img.shields.io/badge/Go-1.22-00ADD8?logo=go&logoColor=white&style=flat-square">
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white&style=flat-square">
   <img alt="API" src="https://img.shields.io/badge/API-OpenAI%20%7C%20Anthropic-412991?style=flat-square">
   <img alt="Deploy" src="https://img.shields.io/badge/Deploy-Single_Binary%20%7C%20Docker-2496ED?style=flat-square">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-green?style=flat-square">
@@ -208,6 +208,44 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | 前号只加载 3 秒、没发请求就换 | ✅ | ✅ |
 | **不同 deviceId 切号** | ✅ | ✅ |
 | 原 deviceId 复登原号 | ✅ | ✅ |
+
+## 21 天打卡挑战（2026-winter）
+
+上游「百业千企 AI 实战季」的日常挑战线：每天完成当日案例 → 有效打卡 1 次 → +1 次转盘抽奖；
+累计 3 / 7 / 14 / 21 天各有一档阶段奖励（不要求连续）。
+
+**纯 HTTP 可完成**（2026-12-16 实测，不需要桌面客户端）：
+
+1. `POST /api/web/office/v3/activity_cases/local_turns`
+   body `{activity_code:"2026-winter", session_id, turn_id}`（任意 UUID）
+2. `POST /api/web/llm/v2/chat/completions`，头 `X-RACCOON-Session-ID: <session_id 明文>` +
+   `X-RACCOON-Turn-ID: <turn_id>`，body 发今日案例 prompt
+3. 轮询 `POST .../local_turns/status`（同 body）→ `checkin.status = first_success`；
+   日历当日变 `checked_auto`，`me/assets` 的 `draw_count +1`
+
+坑：`X-RACCOON-Session-ID` 必须用**明文** session_id（`acp-v1-<base64>` 形式会一直 pending）；
+未同意规则（`winter/consent`）时 status 是 `ineligible`；近期触发 200109 风控的号会立刻 429。
+
+### 面板接口
+
+| 端点 | 作用 |
+|---|---|
+| `GET /panel/api/challenge` | 全池概览（服务端 3 分钟缓存；`?force=1` 强制刷新） |
+| `GET /panel/api/accounts/{uid}/challenge` | 单号明细（日历/资产/阶段奖励/抽奖记录/邀请） |
+| `POST /panel/api/accounts/{uid}/challenge/checkin` | 服务端完成今日打卡（上述三步） |
+| `POST /panel/api/accounts/{uid}/challenge/consent` | 同意活动规则 |
+| `POST /panel/api/accounts/{uid}/challenge/draw` | 抽奖 1 次 |
+| `POST /panel/api/accounts/{uid}/challenge/claim-rewards` | 领阶段奖励（body `{reward_id}` 可选） |
+| `POST /panel/api/accounts/{uid}/challenge/makeup` | 补卡（body `{target_date}`） |
+| `GET /panel/api/accounts/{uid}/challenge/records` | 抽奖记录 / 奖励单 / 坚果流水 |
+| `POST /panel/api/challenge/task/start` | 批量任务（body `{action:"checkin"\|"draw"}`） |
+| `GET /panel/api/challenge/task/status` | 批量任务进度 |
+| `POST /panel/api/challenge/task/stop` | 中止批量任务 |
+
+批量任务：服务端串行 + 频次限制（打卡号间随机 3~6 秒、抽奖 1.5~3 秒、连续失败 5 个自动中止），
+按概览快照预筛候选（只跑今日未打卡 / 有抽奖次数的号）。
+
+面板「打卡挑战」页：列表默认读本地缓存（`localStorage`，跨天作废），点「刷新」才强制同步上游。
 
 ## 接入客户端
 
