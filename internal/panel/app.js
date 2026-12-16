@@ -2852,7 +2852,6 @@ function renderChallengeShop() {
       (d.ok === false ? esc(d.error || '加载失败') : '暂无商品数据，点「刷新」同步') + '</div>';
     return;
   }
-  const nutTotal = d.nuts_total || 0;
   $('chalShopGrid').innerHTML = items.map(it => {
     const avail = it.available_accounts || 0;
     const off = it.stock_remaining <= 0 || it.item_status === 'sold_out' || it.item_status === 'ended' || avail <= 0;
@@ -3232,7 +3231,7 @@ function chalTaskRender(job) {
   const btnChk = $('btnChalCheckinAll');
   if (btnChk && !job.running && retryLeft > 0) {
     btnChk.textContent = '重试失败 ' + retryLeft;
-    btnChk.title = '上次批量打卡有 ' + retryLeft + ' 个账号失败（含风控冷却中的号）；点击只重试这些，已打卡的自动跳过';
+    btnChk.title = '上次批量打卡有 ' + retryLeft + ' 个账号失败可重试；点击只重试这些，已打卡的自动跳过（风控冷却中的号不计）';
   } else if (btnChk) {
     btnChk.textContent = '批量打卡';
   }
@@ -3306,6 +3305,10 @@ function chalTaskStartPoll() {
 async function chalTaskStart(action) {
   if (chalJob && chalJob.running) {
     toast('批量任务已经在跑（' + chalJob.done + '/' + chalJob.total + '）', 'err');
+    return;
+  }
+  if (shopJobSnap && shopJobSnap.running) {
+    toast('兑换批量任务在跑（' + shopJobSnap.done + '/' + shopJobSnap.total + '），等它结束再操作', 'err');
     return;
   }
   const label = action === 'draw' ? '抽奖' : '打卡';

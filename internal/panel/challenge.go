@@ -143,9 +143,8 @@ func (p *Panel) challengeRowOf(uid string) challengeRow {
 	}()
 	wg.Wait()
 	// 抽奖记录 / 邀请（轻量，串行补查，失败忽略）
-	if recs, total, err := p.cfg.Upstream.ChallengeLotteryRecords(a, 1); err == nil && len(recs) > 0 {
+	if recs, _, err := p.cfg.Upstream.ChallengeLotteryRecords(a, 1); err == nil && len(recs) > 0 {
 		row.LastLottery = recs[0].PrizeName
-		_ = total
 	}
 	if inv, err := p.cfg.Upstream.ChallengeInvitations(a); err == nil {
 		if code, ok := inv["invite_code"].(string); ok {
@@ -259,10 +258,10 @@ func (p *Panel) challengeOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{
-		"ok":      true,
+		"ok":       true,
 		"activity": upstream.WinterActivityCode,
-		"today":   bjToday(),
-		"summary": summary,
+		"today":    bjToday(),
+		"summary":  summary,
 		"accounts": rows,
 		// public_rewards 公开阶段奖励表（无登录也能查），用于展示档位与奖品。
 		"public_rewards": func() []upstream.ChallengeReward {
@@ -341,10 +340,7 @@ func (p *Panel) accountChallengeConsent(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": accepted, "accepted": accepted})
 }
 
@@ -371,10 +367,7 @@ func (p *Panel) accountChallengeDraw(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "draw": res})
 }
 
@@ -417,10 +410,7 @@ func (p *Panel) accountChallengeClaimRewards(w http.ResponseWriter, r *http.Requ
 			"id": rw.ID, "days": rw.Days, "prize_name": rw.PrizeName, "reward_order_id": orderID,
 		})
 	}
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "claimed": claimed})
 }
 
@@ -440,10 +430,7 @@ func (p *Panel) accountChallengeCheckin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	res, err := p.cfg.Upstream.ChallengeCheckin(a)
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
+	p.invalidateChallengeCaches()
 	if err != nil {
 		status := http.StatusBadGateway
 		writeJSON(w, status, map[string]any{"ok": false, "result": res, "error": publicErr(err)})
@@ -475,10 +462,7 @@ func (p *Panel) accountChallengeMakeup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
 }
 
@@ -523,10 +507,7 @@ func (p *Panel) challengeTaskStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := p.ChallengeTaskStart(action)
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
@@ -538,9 +519,6 @@ func (p *Panel) challengeTaskStatus(w http.ResponseWriter, r *http.Request) {
 // challengeTaskStop 中止批量任务：POST /panel/api/challenge/task/stop
 func (p *Panel) challengeTaskStop(w http.ResponseWriter, r *http.Request) {
 	job := p.ChallengeTaskStop()
-	p.chal.mu.Lock()
-	p.chal.at, p.chal.json = time.Time{}, nil
-	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
-	p.chal.mu.Unlock()
+	p.invalidateChallengeCaches()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
