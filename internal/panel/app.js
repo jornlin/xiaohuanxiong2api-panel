@@ -2460,7 +2460,7 @@ function renderChallenge() {
     (cacheAt ? ' · 数据缓存于 ' + cacheAt.toLocaleString('zh-CN') + '，点「刷新」强制同步' : '');
   $('chalStats').innerHTML =
     usKpi(String(s.checked_today || 0) + ' / ' + String(s.accounts || 0), '今日已打卡', 'c-ok', '已完成有效打卡 / 池内账号') +
-    usKpi(String(s.not_checked_today || 0), '今日未打卡', 'c-warn', '需在客户端完成今日任务') +
+    usKpi(String(s.not_checked_today || 0), '今日未打卡', 'c-warn', '点「打卡」或批量打卡完成') +
     usKpi(String(s.consented || 0), '已同意规则', 'c-soft', '打卡时自动同意') +
     usKpi(String(s.draws_total || 0), '可用抽奖次数', 'c-accent', '每日打卡 +1 / 邀请 / 投稿') +
     usKpi(fmtNum(s.nuts_total || 0), '坚果余额合计', 'c-soft', '抽奖获得的坚果') +
