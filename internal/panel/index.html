@@ -830,7 +830,8 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .chal-fbar input[type=search] { width: 240px; max-width: 100%; }
 
 /* 表格：今日列用点状状态，累计列用细进度条 */
-.chal-tbl td .today-dot { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.chal-tbl td .today-dot { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+.chal-tbl th.c, .chal-tbl td:nth-child(2) { white-space: nowrap; }
 .chal-tbl td .today-dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
 .chal-tbl td .today-dot.ok i { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
 .chal-tbl td .today-dot.warn i { background: var(--warn); }
