@@ -1,8 +1,8 @@
 // challenge.go 「21 天打卡挑战」（2026-winter）面板接口。
 //
-// 全部走社区活动接口 community/v1/* 与 office v3 activity_cases，凭账号 Bearer
-// token；面板只读 + 少量动作（同意规则/抽奖/领阶段奖励/补卡），不发聊天消息——
-// 「完成今日任务」需要在桌面客户端里跑 AI 任务（见 xhx_challenge.py / 客户端入口）。
+// 全部走社区活动接口 community/v1/* 与 office v3 activity_cases，凭账号 Bearer token。
+// 打卡本身也是纯 HTTP（见 upstream.ChallengeCheckin：登记 turn → 带 X-RACCOON-Session-ID/
+// Turn-ID 发今日案例 → 轮询 local_turns/status），不需要桌面客户端。
 package panel
 
 import (
