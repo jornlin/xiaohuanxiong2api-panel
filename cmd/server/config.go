@@ -89,6 +89,9 @@ type Config struct {
 		// PointsBase / Origin 是积分与主站基址（额度查询、每日积分发放挂在这两个域名下）。
 		PointsBase string `json:"points_base"`
 		Origin     string `json:"origin"`
+		// CommunityBase 是社区活动域基址（打卡挑战接口 community/v1）。留空 = 内置常量
+		// https://community.xiaohuanxiong.com/api/web/community/v1。
+		CommunityBase string `json:"community_base"`
 	} `json:"upstream"`
 
 	Pool struct {
@@ -318,6 +321,9 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("Q2A_ORIGIN"); v != "" {
 		c.Upstream.Origin = v
+	}
+	if v := os.Getenv("Q2A_COMMUNITY_BASE"); v != "" {
+		c.Upstream.CommunityBase = v
 	}
 	if v := os.Getenv("Q2A_MAX_IN_FLIGHT"); v != "" {
 		envInt("Q2A_MAX_IN_FLIGHT", v, &c.Pool.MaxInFlight)

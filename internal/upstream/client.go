@@ -286,6 +286,9 @@ type Client struct {
 	auth   string
 	points string
 	origin string
+	// community 社区活动接口基址（默认 CommunityBase+CommunityAPIPrefix），
+	// config.upstream.community_base / SetCommunityBase 可覆盖。
+	community string
 
 	uaMu           sync.RWMutex
 	userAgent      string

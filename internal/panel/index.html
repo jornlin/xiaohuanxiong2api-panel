@@ -792,6 +792,34 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .box .pad .switch input[type=checkbox] { width: 16px; height: 16px; }
 /* urlrow 里的普通输入（API 密钥）也要占满剩余宽度 */
 .urlrow > input:not(.url) { flex: 1; min-width: 0; }
+/* ── 21 天打卡挑战 ─────────────────────────────────────────────────── */
+.chal-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 14px 17px; border-bottom: 1px solid var(--line-soft); }
+@media (max-width: 860px) { .chal-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.chal-stage { border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; background: var(--surface-2); display: flex; gap: 10px; align-items: center; }
+.chal-stage .d { font: 650 20px/1 var(--mono); color: var(--accent); min-width: 34px; text-align: right; }
+.chal-stage .d small { display: block; font-size: 10px; color: var(--ink-3); font-weight: 400; margin-top: 3px; }
+.chal-stage .n { font-size: 12.5px; color: var(--ink-2); }
+.chal-stage .m { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+.chal-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.chal-chip { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font-size: 12.5px; color: var(--ink-2); }
+.chal-chip b { font-family: var(--mono); color: var(--ink); font-weight: 600; margin-left: 4px; }
+.chal-sec { margin-bottom: 14px; }
+.chal-sec > h4 { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 7px; }
+.chal-sec > h4 .hint { font-size: 11px; font-weight: 400; color: var(--ink-3); margin-left: 6px; }
+.chal-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.chal-day { border: 1px solid var(--line); border-radius: 8px; padding: 7px 4px; text-align: center; background: var(--surface-2); }
+.chal-day .d { font-size: 11px; color: var(--ink-3); }
+.chal-day .s { font-size: 11.5px; font-weight: 600; margin-top: 3px; color: var(--ink-3); }
+.chal-day.checked { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 34%, transparent); }
+.chal-day.checked .s { color: var(--ok); }
+.chal-day.today { border-color: var(--accent); }
+.chal-day.today .s { color: var(--accent); }
+.chal-day.missed .s { color: var(--warn); }
+.chal-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
+.chal-row:last-child { border-bottom: none; }
+.chal-row .nm { flex: 1; color: var(--ink); }
+.chal-row .meta { color: var(--ink-3); font-size: 11.5px; }
+.chal-tag-ok { color: var(--ok); } .chal-tag-warn { color: var(--warn); }
 </style>
 </head>
 <body>
@@ -809,6 +837,9 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
       <li><a href="#invites" data-view="invites">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 9.5 9.5 6.5M5.2 11.8l-1 1a2.3 2.3 0 0 1-3.3-3.3l2-2a2.3 2.3 0 0 1 3.3 0M10.8 4.2l1-1a2.3 2.3 0 1 1 3.3 3.3l-2 2a2.3 2.3 0 0 1-3.3 0"/></svg>
         邀请</a></li>
+      <li><a href="#challenge" data-view="challenge">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8l2 4.1 4.5.7-3.3 3.2.8 4.5L8 12.1l-4 2.2.8-4.5L1.5 6.6 6 5.9z"/></svg>
+        打卡挑战</a></li>
       <li><a href="#usage" data-view="usage">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 13.5v-11M2.5 13.5h11"/><path d="M5.5 11V7.2M8.5 11V4.6M11.5 11V8.8"/></svg>
         用量</a></li>
@@ -878,6 +909,43 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <th>邀请链接</th><th class="c-acts"></th>
             </tr></thead>
             <tbody id="invBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 21 天打卡挑战（2026-winter）：全池概览 + 阶段奖励/抽奖/记录 -->
+    <section class="view" id="view-challenge" hidden>
+      <div class="box">
+        <header>
+          <h3>21 天打卡挑战 <span class="hint">2026-winter</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="chalNote">—</span>
+          <select id="chalFilter" class="xs" aria-label="筛选打卡状态">
+            <option value="all">全部账号</option>
+            <option value="checked">今日已打卡</option>
+            <option value="pending">今日未打卡</option>
+            <option value="reward">有阶段奖励可领</option>
+            <option value="draw">有抽奖次数</option>
+          </select>
+          <button class="xs" id="btnChalReload">刷新</button>
+        </header>
+        <div class="kpis" id="chalStats"></div>
+        <div class="chal-stages" id="chalStages"></div>
+        <div class="tbl-wrap">
+          <table class="acc zebra" data-sortkey="chal">
+            <thead><tr>
+              <th data-sort="nick">账号</th>
+              <th class="c" data-sort="today">今日</th>
+              <th class="num" data-sort="days" title="累计有效打卡天数 / 21">累计</th>
+              <th class="num" data-sort="consec" title="本周连续打卡天数">本周连打</th>
+              <th class="num" data-sort="draws" title="可用转盘抽奖次数">抽奖</th>
+              <th class="num" data-sort="nuts">坚果</th>
+              <th data-sort="rewards" title="已达成可领取的阶段奖励">阶段奖励</th>
+              <th data-sort="lottery">最近抽奖</th>
+              <th class="c-acts"></th>
+            </tr></thead>
+            <tbody id="chalBody"></tbody>
           </table>
         </div>
       </div>
@@ -1540,6 +1608,26 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
       <button id="btnRefreshLogin" class="primary" hidden>用 refreshToken 加入</button>
       <button id="btnSmsLogin" class="primary" hidden>验证码登录</button>
     </footer>
+<div class="veil" id="chalVeil">
+  <div class="dlg" style="width:880px;max-width:96vw;max-height:92vh">
+    <header>
+      <h3>打卡详情 <span class="hint" id="chalWho"></span></h3>
+      <span class="grow"></span>
+      <button id="btnChalClose">关闭</button>
+    </header>
+    <div class="body">
+      <div class="chal-summary" id="chalSummary"></div>
+      <div class="chal-sec"><h4>本周日历 <span class="hint" id="chalCalHint"></span></h4><div class="chal-cal" id="chalCal"></div></div>
+      <div class="chal-sec"><h4>阶段奖励</h4><div id="chalRewards"></div></div>
+      <div class="chal-sec"><h4>抽奖记录</h4><div class="tbl-wrap"><table class="acc zebra">
+        <thead><tr><th>奖品</th><th>时间</th></tr></thead>
+        <tbody id="chalLottBody"></tbody>
+      </table></div></div>
+      <div class="chal-sec"><h4>我的奖励</h4><div class="tbl-wrap"><table class="acc zebra">
+        <thead><tr><th>奖品</th><th>来源</th><th>状态</th><th>时间</th></tr></thead>
+        <tbody id="chalOrdersBody"></tbody>
+      </table></div></div>
+    </div>
   </div>
 </div>
 
