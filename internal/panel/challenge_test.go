@@ -224,6 +224,46 @@ func TestChalRetrySelectsOnlyFailedForCheckin(t *testing.T) {
 
 // TestChalRetryCooldownFallsBackToFullScan 冷却中的风控号不算可重试队列：
 // 队列只剩冷却号时必须回落到全量扫描未打卡（否则下次批量打卡永远只跑这几个号）。
+
+// TestRunChallengeOneIneligibleSkips 打卡返回 ineligible（turn 级状态，不是账号资格问题）
+// 应算「跳过」而不是「失败」——否则进重试队列被当风控号处理。
+func TestRunChallengeOneIneligibleSkips(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/office/v3/activity_cases":
+			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{"cases":[{"date":"`+bjToday()+`","example_id":"ex-1","name":"今日任务","prompt":"prompt","available":true}]}}`)
+		case "/api/web/office/v3/activity_cases/local_turns":
+			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{}}`)
+		case "/api/web/office/v3/activity_cases/local_turns/status":
+			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{"checkin":{"status":"ineligible"}}}`)
+		case "/api/web/llm/v2/chat/completions":
+			_, _ = io.WriteString(w, `{"id":"resp_1","choices":[{"message":{"content":"ok"}}]}`)
+		case "/api/web/community/v1/winter/consent":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"accepted":true}}`)
+		case "/api/web/community/v1/activities/2026-winter/checkin/calendar":
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_status":"active","cycles":[{"cycle_index":1,"days":[{"date":"`+bjToday()+`","status":"today"}]}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	up := upstream.New()
+	up.SetAgentHosts(srv.URL+"/api/web/llm/v2", srv.URL)
+	up.SetAPIHosts(srv.URL, srv.URL)
+	up.SetCommunityBase(srv.URL + "/api/web/community/v1")
+	p := pool.New("")
+	p.Add(&auth.Auth{Data: auth.Data{
+		AccessToken: "t", RefreshToken: "r",
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+		DeviceID:  "d-1", UID: "u-1", Nickname: "测试号",
+	}})
+	pn := New(Config{Pool: p, Upstream: up, AuthDir: t.TempDir(), Version: "test"})
+	okN, skipN, failedN, msg := pn.runChallengeOne("checkin", "u-1")
+	if okN != 0 || skipN != 1 || failedN != 0 {
+		t.Errorf("runChallengeOne ineligible = (%d,%d,%d) %q, want (0,1,0)", okN, skipN, failedN, msg)
+	}
+}
+
 func TestChalRetryCooldownFallsBackToFullScan(t *testing.T) {
 	pn, _ := newChallengePanel(t)
 	pn.chalTask.failed = map[string]chalFail{

@@ -412,6 +412,10 @@ func (p *Panel) runChallengeOne(action, uid string) (int, int, int, string) {
 		return 0, 1, 0, "今日已打卡，跳过"
 	case "first_success", "already_done":
 		return 1, 0, 0, "打卡成功" + receiptSuffix(res.ReceiptID)
+	case "ineligible":
+		// ineligible 是 turn 级判定（上游未把本次生成识别为有效打卡），不是账号资格问题：
+		// 算「跳过」而不是「失败」——不进重试队列、不触发风控冷却。
+		return 0, 1, 0, "上游未判定为有效打卡（ineligible），跳过" + orEmpty(res.Error)
 	default:
 		return 0, 0, 1, "打卡未成功（" + res.Status + "）" + orEmpty(res.Error)
 	}
