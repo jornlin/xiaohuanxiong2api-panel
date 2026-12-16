@@ -2479,11 +2479,14 @@ function renderChallenge() {
   const left = Math.max(0, total - done);
   $('chalProgress').innerHTML =
     '<div class="t">今日打卡进度</div>' +
-    '<div class="v">' + done + '<small> / ' + total + '</small></div>' +
-    '<div class="pbar"><i style="width:' + pct + '%"></i></div>' +
-    '<div class="s"><span>完成 <b>' + pct + '%</b></span>' +
-      (left ? '<span>待打卡 <b style="color:var(--warn)">' + left + '</b></span>' : '<span style="color:var(--ok)">全部完成</span>') +
-    '</div>';
+    (total === 0
+      ? '<div class="v">—</div><div class="s"><span>暂无账号数据，点「刷新」同步</span></div>'
+      : '<div class="v">' + done + '<small> / ' + total + '</small></div>' +
+        '<div class="pbar"><i style="width:' + pct + '%"></i></div>' +
+        '<div class="s"><span>完成 <b>' + pct + '%</b></span>' +
+          (left ? '<span>待打卡 <b style="color:var(--warn)">' + left + '</b></span>'
+                : '<span style="color:var(--ok)">全部完成</span>') +
+        '</div>');
 
   // 指标卡：抽奖次数 / 坚果 / 可领阶段奖 / 已领阶段奖
   $('chalStats').innerHTML =
