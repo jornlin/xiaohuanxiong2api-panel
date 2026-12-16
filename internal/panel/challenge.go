@@ -30,6 +30,9 @@ type challengeState struct {
 	mu   sync.Mutex
 	at   time.Time
 	json []byte
+	// 奖励汇总缓存（独立于概览缓存：逐号查 lottery-records + reward-orders）。
+	rwAt   time.Time
+	rwJSON []byte
 }
 
 // challengeAuth 取某 uid 的活凭证；凭证不在池里返回 404。
@@ -340,6 +343,7 @@ func (p *Panel) accountChallengeConsent(w http.ResponseWriter, r *http.Request) 
 	}
 	p.chal.mu.Lock()
 	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
 	p.chal.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": accepted, "accepted": accepted})
 }
@@ -369,6 +373,7 @@ func (p *Panel) accountChallengeDraw(w http.ResponseWriter, r *http.Request) {
 	}
 	p.chal.mu.Lock()
 	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
 	p.chal.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "draw": res})
 }
@@ -414,6 +419,7 @@ func (p *Panel) accountChallengeClaimRewards(w http.ResponseWriter, r *http.Requ
 	}
 	p.chal.mu.Lock()
 	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
 	p.chal.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "claimed": claimed})
 }
@@ -436,6 +442,7 @@ func (p *Panel) accountChallengeCheckin(w http.ResponseWriter, r *http.Request) 
 	res, err := p.cfg.Upstream.ChallengeCheckin(a)
 	p.chal.mu.Lock()
 	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
 	p.chal.mu.Unlock()
 	if err != nil {
 		status := http.StatusBadGateway
@@ -470,6 +477,7 @@ func (p *Panel) accountChallengeMakeup(w http.ResponseWriter, r *http.Request) {
 	}
 	p.chal.mu.Lock()
 	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
 	p.chal.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
 }
@@ -517,6 +525,7 @@ func (p *Panel) challengeTaskStart(w http.ResponseWriter, r *http.Request) {
 	job := p.ChallengeTaskStart(action)
 	p.chal.mu.Lock()
 	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
 	p.chal.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
@@ -531,6 +540,7 @@ func (p *Panel) challengeTaskStop(w http.ResponseWriter, r *http.Request) {
 	job := p.ChallengeTaskStop()
 	p.chal.mu.Lock()
 	p.chal.at, p.chal.json = time.Time{}, nil
+	p.chal.rwAt, p.chal.rwJSON = time.Time{}, nil
 	p.chal.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }

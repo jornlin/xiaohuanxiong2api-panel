@@ -892,6 +892,42 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 #view-challenge .box > header button,
 #view-challenge .box > header select { white-space: nowrap; flex: none; }
 #view-challenge .box > header .note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 二级页签（账号列表 / 奖励汇总） */
+.chal-sub { padding: 10px 17px 0; display: flex; align-items: center; gap: 10px; }
+.chal-sub .vtabs button { padding: 5px 12px; }
+/* 奖励汇总：奖品聚合卡 */
+.chal-prizes { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; padding: 10px 17px 4px; }
+.chal-prize { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); display: flex; gap: 10px; align-items: center; min-width: 0; }
+.chal-prize img { width: 38px; height: 38px; border-radius: 8px; object-fit: cover; flex: none; background: var(--surface); }
+.chal-prize .ph { width: 38px; height: 38px; border-radius: 8px; flex: none; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: 15px; font-weight: 650; }
+.chal-prize .n { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chal-prize .m { font-size: 11px; color: var(--ink-3); margin-top: 3px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chal-prize .m b { color: var(--accent); font-family: var(--mono); font-weight: 600; }
+.chal-prize .m .sub { color: var(--ink-3); }
+/* 奖励明细表：券码列等宽字体 + 可复制 */
+.chal-rw-tbl { table-layout: fixed; }
+.chal-rw-tbl th:nth-child(1) { width: 20%; }
+.chal-rw-tbl th:nth-child(2) { width: 9%; }
+.chal-rw-tbl th:nth-child(3) { width: 10%; }
+.chal-rw-tbl th:nth-child(4) { width: 21%; }
+.chal-rw-tbl th:nth-child(5) { width: 16%; }
+.chal-rw-tbl th:nth-child(6) { width: 24%; }
+.chal-rw-tbl td { vertical-align: top; }
+.chal-rw-tbl .pn { font-weight: 550; color: var(--ink); overflow-wrap: anywhere; }
+.chal-rw-tbl .nm { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.chal-rw-tbl .id { font-size: 11px; color: var(--ink-3); font-family: var(--mono); margin-top: 1px; }
+.chal-rw-tbl .tm { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.chal-rw-tbl .code { font-family: var(--mono); font-size: 11.5px; color: var(--ink); display: inline-flex; align-items: center; gap: 5px; }
+.chal-rw-tbl .code button { font-size: 10.5px; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); cursor: pointer; }
+.chal-rw-tbl .code button:hover { border-color: var(--accent); color: var(--accent); }
+.chal-rw-tbl .code.exp { text-decoration: line-through; color: var(--ink-3); }
+.chal-rw-tbl .sub { font-size: 11px; color: var(--ink-3); margin-top: 3px; }
+.chal-rw-tbl .sub.exp { color: var(--warn); }
+@media (max-width: 720px) {
+  .chal-rw-tbl { table-layout: auto; }
+  .chal-rw-tbl th:nth-child(n) { width: auto; }
+}
 </style>
 </head>
 <body>
@@ -997,6 +1033,14 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <button class="xs primary" id="btnChalCheckinAll" title="串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控；有失败记录时自动只重试失败账号，已打卡的自动跳过）">批量打卡</button>
           <button class="xs" id="btnChalDrawAll" title="串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）">批量抽奖</button>
         </header>
+        <!-- 二级页签：账号列表 / 奖励汇总 -->
+        <div class="chal-sub">
+          <span class="vtabs" id="chalSubTabs">
+            <button data-sub="list" class="on">账号列表</button>
+            <button data-sub="rewards">奖励汇总<span class="cnt" id="chalSubRewardsCnt">0</span></button>
+          </span>
+        </div>
+        <div id="chalPaneList">
         <div class="bal-bar" id="chalBar" hidden>
           <i class="bal-fill" id="chalFill"></i>
           <span class="bal-dot" id="chalDot" aria-hidden="true"></span>
@@ -1043,6 +1087,41 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             </tr></thead>
             <tbody id="chalBody"></tbody>
           </table>
+        </div>
+        </div><!-- /chalPaneList -->
+
+        <!-- 奖励汇总：全池抽奖 + 阶段奖励台账（按奖品聚合 + 逐条明细） -->
+        <div id="chalPaneRewards" hidden>
+          <div class="chal-overview">
+            <div class="chal-progress" id="chalRwProgress"></div>
+            <div class="chal-kpis" id="chalRwStats"></div>
+          </div>
+          <div class="chal-prizes" id="chalRwPrizes"></div>
+          <div class="chal-fbar">
+            <span class="vtabs" id="chalRwTabs">
+              <button data-rf="all" class="on">全部<span class="cnt" id="chalRwCntAll">0</span></button>
+              <button data-rf="lottery">抽奖所得<span class="cnt" id="chalRwCntLottery">0</span></button>
+              <button data-rf="stage">阶段奖励<span class="cnt" id="chalRwCntStage">0</span></button>
+              <button data-rf="virtual">虚拟券<span class="cnt" id="chalRwCntVirtual">0</span></button>
+              <button data-rf="physical">实物<span class="cnt" id="chalRwCntPhysical">0</span></button>
+            </span>
+            <span class="grow"></span>
+            <button class="xs ghost" id="btnChalRwCopy" title="复制当前筛选下所有虚拟券的兑换码（每行 奖品 账号 兑换码）">复制券码</button>
+            <input id="chalRwQ" type="search" placeholder="搜索奖品 / 账号 / UID / 券码" aria-label="搜索奖励">
+          </div>
+          <div class="tbl-wrap">
+            <table class="acc zebra chal-tbl chal-rw-tbl" data-sortkey="chalRw">
+              <thead><tr>
+                <th data-sort="prize">奖品</th>
+                <th data-sort="type">类型</th>
+                <th data-sort="source">来源</th>
+                <th data-sort="account">账号</th>
+                <th data-sort="time">获得时间</th>
+                <th data-sort="code">券码 / 物流</th>
+              </tr></thead>
+              <tbody id="chalRwBody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>

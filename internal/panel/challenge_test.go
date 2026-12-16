@@ -40,7 +40,7 @@ func newChallengePanel(t *testing.T) (*Panel, *upstream.Client) {
 		case "/api/web/community/v1/activities/2026-winter/me/lottery-records":
 			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"paging":{"offset":0,"limit":20,"total":1},"items":[{"prize_name":"坚果 ×68","created_at":"2026-12-16T11:52:11+08:00"}]}}`)
 		case "/api/web/community/v1/activities/2026-winter/me/reward-orders":
-			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"paging":{"offset":0,"limit":20,"total":1},"items":[{"id":573404,"prize_name":"坚果 ×68","source_type":"lottery","delivery_status":2,"created_at":"2026-12-16T11:52:11+08:00"}]}}`)
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"paging":{"offset":0,"limit":20,"total":1},"items":[{"id":573404,"prize_name":"坚果 ×68","prize_type":"nut","source_type":"lottery","delivery_status":2,"obtained_at":"2026-12-16T11:52:11+08:00","created_at":"2026-12-16T11:52:11+08:00"}]}}`)
 		case "/api/web/community/v1/activities/2026-winter/me/nut-flows":
 			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"paging":{"offset":0,"limit":20,"total":1},"items":[{"change_amount":68,"prize_name":"坚果 ×68"}]}}`)
 		case "/api/web/community/v1/activities/2026-winter/invitations/aggregation":
