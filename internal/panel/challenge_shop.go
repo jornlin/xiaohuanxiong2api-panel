@@ -190,6 +190,25 @@ func (p *Panel) chalShopOverview(force bool) map[string]any {
 	return resp
 }
 
+// shopItemSnapshot 从商店快照取商品表（含逐号状态）。缓存命中时 JSON 反序列化成 []any，
+// 必须重新反序列化成 []chalShopItem 才能按 item_status 预筛，避免把不可兑换的号送进队列。
+func (p *Panel) shopItemSnapshot() []chalShopItem {
+	snap := p.chalShopOverview(false)
+	raw, ok := snap["items"].([]any)
+	if !ok {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []chalShopItem
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
 // challengeShopOverview 兑换商店快照：GET /panel/api/challenge/shop（?force=1 绕过缓存）
 func (p *Panel) challengeShopOverview(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") != ""
@@ -342,10 +361,7 @@ func (p *Panel) ChallengeShopTaskStart(itemCode string, quantity int, uids []str
 		candidates[u] = true
 	}
 	useExplicit := len(uids) > 0
-	var shopItems []chalShopItem
-	if snap, ok := p.chalShopOverview(false)["items"].([]chalShopItem); ok {
-		shopItems = snap
-	}
+	shopItems := p.shopItemSnapshot()
 	skipped := 0
 	chosen := make([]string, 0, 16)
 	for _, st := range p.cfg.Pool.List() {
@@ -429,7 +445,7 @@ func (p *Panel) runChallengeShopTask(itemCode string, quantity int, uids []strin
 	}()
 	streak := 0
 	for i, uid := range uids {
-		if i > 0 && !p.chalSleep(chalGap("draw"), stop) {
+		if i > 0 && !p.chalSleep(chalGap("shop"), stop) {
 			return
 		}
 		select {
