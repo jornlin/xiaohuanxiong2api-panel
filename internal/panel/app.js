@@ -2528,8 +2528,21 @@ function renderChallenge() {
   const page = pgApply('chalBody', 'chal', rows);
   sortMark('chalBody', 'chal');
   if (!rows.length) {
+    // 搜索词在当前 tab 无结果时，提示其他 tab 的匹配数并给一键清除（避免误以为"没这个号"）。
+    const q = ($('chalQ') ? $('chalQ').value : '').trim().toLowerCase();
+    let hint = '没有匹配的账号（换个筛选或搜索词）';
+    if (q) {
+      const inAll = accounts.filter(a => !a.error &&
+        ((a.nickname || '') + ' ' + (a.phone || '') + ' ' + a.uid).toLowerCase().includes(q));
+      if (inAll.length) {
+        hint = '当前「' + ({ all: '全部', pending: '待打卡', checked: '已打卡', reward: '可领奖励', draw: '有抽奖' }[chalFilter] || chalFilter) +
+          '」下无匹配；全部账号中有 <b>' + inAll.length + '</b> 个匹配。';
+      }
+    }
     $('chalBody').innerHTML = '<tr><td colspan="9"><div class="empty">' +
-      (accounts.length ? '没有匹配的账号（换个筛选或搜索词）' : '还没有账号数据，点「刷新」同步') + '</div></td></tr>';
+      (accounts.length ? hint + '<div style="margin-top:10px">' +
+        '<button class="xs" data-chalreset="1">清除筛选与搜索</button></div>'
+        : '还没有账号数据，点「刷新」同步') + '</div></td></tr>';
     return;
   }
   $('chalBody').innerHTML = page.map(a => {
@@ -3404,6 +3417,11 @@ function grantsMsg(gs) {
     try { await chalAction('draw', b.dataset.u); } finally { b.disabled = false; }
   };
   $('chalBody').addEventListener('click', async ev => {
+    if (ev.target.closest('button[data-chalreset]')) {
+      if ($('chalQ')) $('chalQ').value = '';
+      chalSetTab('all');
+      return;
+    }
     const b = ev.target.closest('button[data-ca]');
     if (!b) return;
     if (b.dataset.ca === 'detail') { openChallengeDetail(b.dataset.u); return; }
