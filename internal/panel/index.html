@@ -793,32 +793,91 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 /* urlrow 里的普通输入（API 密钥）也要占满剩余宽度 */
 .urlrow > input:not(.url) { flex: 1; min-width: 0; }
 /* ── 21 天打卡挑战 ─────────────────────────────────────────────────── */
-.chal-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 14px 17px; border-bottom: 1px solid var(--line-soft); }
-@media (max-width: 860px) { .chal-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.chal-stage { border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; background: var(--surface-2); display: flex; gap: 10px; align-items: center; }
-.chal-stage .d { font: 650 20px/1 var(--mono); color: var(--accent); min-width: 34px; text-align: right; }
+/* 概览：一张「今日进度」主卡 + 4 张指标卡。主卡放进度条，一眼看出今天完成多少。 */
+.chal-overview { display: grid; grid-template-columns: minmax(240px, 1.05fr) 3fr; gap: 10px; padding: 14px 17px 4px; }
+@media (max-width: 980px) { .chal-overview { grid-template-columns: 1fr; } }
+.chal-progress { background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.chal-progress .t { font-size: 11.5px; color: var(--ink-3); }
+.chal-progress .v { font: 650 26px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.chal-progress .v small { font-size: 13px; font-weight: 500; color: var(--ink-3); margin-left: 2px; }
+.chal-progress .pbar { height: 8px; border-radius: 5px; background: var(--line); overflow: hidden; }
+.chal-progress .pbar i { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, var(--ok), color-mix(in srgb, var(--ok) 62%, var(--accent))); transition: width .35s ease; }
+.chal-progress .s { font-size: 11.5px; color: var(--ink-3); display: flex; gap: 8px; flex-wrap: wrap; }
+.chal-progress .s b { color: var(--ink-2); font-family: var(--mono); font-weight: 600; }
+.chal-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1180px) { .chal-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .chal-kpis { grid-template-columns: 1fr; } }
+.chal-kpis .kpi { padding: 10px 13px 11px 15px; }
+.chal-kpis .kpi .v { font-size: 20px; }
+
+/* 阶段奖励档位：4 档横向，已达成的高亮 */
+.chal-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 12px 17px 14px; }
+@media (max-width: 900px) { .chal-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.chal-stage { position: relative; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); display: flex; gap: 11px; align-items: center; overflow: hidden; }
+.chal-stage .d { font: 650 21px/1 var(--mono); color: var(--ink-2); min-width: 36px; text-align: right; }
 .chal-stage .d small { display: block; font-size: 10px; color: var(--ink-3); font-weight: 400; margin-top: 3px; }
-.chal-stage .n { font-size: 12.5px; color: var(--ink-2); }
-.chal-stage .m { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
-.chal-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.chal-chip { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font-size: 12.5px; color: var(--ink-2); }
-.chal-chip b { font-family: var(--mono); color: var(--ink); font-weight: 600; margin-left: 4px; }
-.chal-sec { margin-bottom: 14px; }
-.chal-sec > h4 { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 7px; }
-.chal-sec > h4 .hint { font-size: 11px; font-weight: 400; color: var(--ink-3); margin-left: 6px; }
+.chal-stage .n { font-size: 12.5px; color: var(--ink); font-weight: 550; }
+.chal-stage .m { font-size: 11px; color: var(--ink-3); margin-top: 3px; }
+.chal-stage .m b { color: var(--accent); font-family: var(--mono); font-weight: 600; }
+.chal-stage.reached { border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); background: color-mix(in srgb, var(--ok-soft) 70%, var(--surface-2)); }
+.chal-stage.reached .d { color: var(--ok); }
+.chal-stage.reached::after { content: '已达'; position: absolute; right: 9px; top: 8px; font-size: 10px; color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); border-radius: 5px; padding: 0 4px; }
+.chal-stage.done { border-color: color-mix(in srgb, var(--accent) 34%, var(--line)); }
+.chal-stage.done .d { color: var(--accent); }
+
+/* 筛选条 */
+.chal-fbar { display: flex; align-items: center; gap: 10px; padding: 0 17px 12px; flex-wrap: wrap; }
+.chal-fbar input[type=search] { width: 240px; max-width: 100%; }
+
+/* 表格：今日列用点状状态，累计列用细进度条 */
+.chal-tbl td .today-dot { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.chal-tbl td .today-dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
+.chal-tbl td .today-dot.ok i { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+.chal-tbl td .today-dot.warn i { background: var(--warn); }
+.chal-tbl td .today-dot.off i { background: var(--line); }
+.chal-tbl .days-cell { min-width: 120px; }
+.chal-tbl .days-cell .n { font: 600 12.5px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.chal-tbl .days-cell .bar { height: 4px; margin-top: 6px; max-width: none; background: var(--line); }
+.chal-tbl .days-cell .bar i { background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--ok))); }
+.chal-tbl tr.chal-done td { opacity: .82; }
+.chal-tbl .act-primary { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 42%, transparent); color: var(--accent); font-weight: 550; }
+.chal-tbl .act-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+
+/* 详情弹窗 */
+.chal-dlg header { align-items: flex-start; }
+.chal-dlg-who { min-width: 0; }
+.chal-dlg-name { font-size: 15px; font-weight: 620; }
+.chal-dlg-sub { font-size: 12px; color: var(--ink-3); margin-top: 3px; font-family: var(--mono); }
+.chal-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.chal-chip { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font-size: 12.5px; color: var(--ink-3); }
+.chal-chip b { font-family: var(--mono); color: var(--ink); font-weight: 600; margin-left: 5px; }
+.chal-chip.hi { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: var(--accent-soft); }
+.chal-chip.hi b { color: var(--accent); }
+.chal-sec { margin-bottom: 18px; }
+.chal-sec > h4 { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 9px; display: flex; align-items: center; gap: 8px; }
+.chal-sec > h4 .hint { font-size: 11px; font-weight: 400; color: var(--ink-3); }
+.chal-sec.chal-two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 860px) { .chal-sec.chal-two { grid-template-columns: 1fr; } }
 .chal-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
-.chal-day { border: 1px solid var(--line); border-radius: 8px; padding: 7px 4px; text-align: center; background: var(--surface-2); }
+.chal-day { position: relative; border: 1px solid var(--line); border-radius: 9px; padding: 9px 4px 8px; text-align: center; background: var(--surface-2); }
 .chal-day .d { font-size: 11px; color: var(--ink-3); }
-.chal-day .s { font-size: 11.5px; font-weight: 600; margin-top: 3px; color: var(--ink-3); }
+.chal-day .s { font-size: 11.5px; font-weight: 600; margin-top: 4px; color: var(--ink-3); }
 .chal-day.checked { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 34%, transparent); }
 .chal-day.checked .s { color: var(--ok); }
-.chal-day.today { border-color: var(--accent); }
+.chal-day.today { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent) inset; }
 .chal-day.today .s { color: var(--accent); }
 .chal-day.missed .s { color: var(--warn); }
-.chal-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
-.chal-row:last-child { border-bottom: none; }
-.chal-row .nm { flex: 1; color: var(--ink); }
+.chal-day.future { opacity: .62; }
+
+/* 阶段奖励行：已领/可领用左侧色条区分 */
+.chal-row { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--line-soft); border-radius: 9px; margin-bottom: 6px; font-size: 12.5px; background: var(--surface-2); }
+.chal-row .d { font: 650 15px/1 var(--mono); color: var(--ink-2); min-width: 26px; text-align: right; }
+.chal-row .nm { flex: 1; color: var(--ink); min-width: 0; }
 .chal-row .meta { color: var(--ink-3); font-size: 11.5px; }
+.chal-row.ok { border-color: color-mix(in srgb, var(--ok) 30%, var(--line-soft)); }
+.chal-row.ok .d { color: var(--ok); }
+.chal-row.warn { border-color: color-mix(in srgb, var(--warn) 36%, var(--line-soft)); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface-2)); }
+.chal-row.warn .d { color: var(--warn); }
 .chal-tag-ok { color: var(--ok); } .chal-tag-warn { color: var(--warn); }
 /* 打卡页头部按钮不换行（列宽紧张时「刷新」「批量打卡」会被挤成两行） */
 #view-challenge .box > header button,
@@ -918,22 +977,15 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
       </div>
     </section>
 
-    <!-- 21 天打卡挑战（2026-winter）：全池概览 + 阶段奖励/抽奖/记录 -->
+    <!-- 21 天打卡挑战（2026-winter）：今日进度 + 阶段奖励 + 逐号状态 + 批量任务 -->
     <section class="view" id="view-challenge" hidden>
       <div class="box">
-        <header>
+        <header class="chal-hd">
           <h3>21 天打卡挑战 <span class="hint">2026-winter</span></h3>
           <span class="grow"></span>
           <span class="note" id="chalNote">—</span>
-          <select id="chalFilter" class="xs" aria-label="筛选打卡状态">
-            <option value="all">全部账号</option>
-            <option value="checked">今日已打卡</option>
-            <option value="pending">今日未打卡</option>
-            <option value="reward">有阶段奖励可领</option>
-            <option value="draw">有抽奖次数</option>
-          </select>
-          <button class="xs" id="btnChalReload" title="强制同步上游活动数据（平时列表读缓存，不会自动刷新）">刷新</button>
-          <button class="xs" id="btnChalCheckinAll" title="串行给所有今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控）">批量打卡</button>
+          <button class="xs" id="btnChalReload" title="强制同步上游活动数据（平时列表读本地缓存，不会自动刷新）">刷新</button>
+          <button class="xs primary" id="btnChalCheckinAll" title="串行给所有今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控）">批量打卡</button>
           <button class="xs" id="btnChalDrawAll" title="串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）">批量抽奖</button>
         </header>
         <div class="bal-bar" id="chalBar" hidden>
@@ -945,15 +997,35 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <span class="bal-num" id="chalNum"></span>
           <button class="xs ghost" id="btnChalStop" title="中止：当前这个号跑完就停，不再取下一个">中止</button>
         </div>
-        <div class="kpis" id="chalStats"></div>
+
+        <!-- 今日进度：一张主卡（含进度条）+ 4 张指标卡 -->
+        <div class="chal-overview">
+          <div class="chal-progress" id="chalProgress"></div>
+          <div class="chal-kpis" id="chalStats"></div>
+        </div>
+
+        <!-- 阶段奖励档位：展示全局达成情况（多少号到了这一档） -->
         <div class="chal-stages" id="chalStages"></div>
+
+        <div class="chal-fbar">
+          <span class="vtabs" id="chalTabs">
+            <button data-f="all" class="on">全部<span class="cnt" id="chalCntAll">0</span></button>
+            <button data-f="pending">待打卡<span class="cnt" id="chalCntPending">0</span></button>
+            <button data-f="checked">已打卡<span class="cnt" id="chalCntChecked">0</span></button>
+            <button data-f="reward">可领奖励<span class="cnt" id="chalCntReward">0</span></button>
+            <button data-f="draw">有抽奖<span class="cnt" id="chalCntDraw">0</span></button>
+          </span>
+          <span class="grow"></span>
+          <input id="chalQ" type="search" placeholder="搜索昵称 / 手机号 / UID" aria-label="搜索账号">
+        </div>
+
         <div class="tbl-wrap">
-          <table class="acc zebra" data-sortkey="chal">
+          <table class="acc zebra chal-tbl" data-sortkey="chal">
             <thead><tr>
               <th data-sort="nick">账号</th>
               <th class="c" data-sort="today">今日</th>
-              <th class="num" data-sort="days" title="累计有效打卡天数 / 21">累计</th>
-              <th class="num" data-sort="consec" title="本周连续打卡天数">本周连打</th>
+              <th data-sort="days" title="累计有效打卡天数 / 21">累计进度</th>
+              <th class="num" data-sort="consec" title="本周连续打卡天数">连打</th>
               <th class="num" data-sort="draws" title="可用转盘抽奖次数">抽奖</th>
               <th class="num" data-sort="nuts">坚果</th>
               <th data-sort="rewards" title="已达成可领取的阶段奖励">阶段奖励</th>
@@ -1627,24 +1699,43 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 </div>
 
 <div class="veil" id="chalVeil">
-  <div class="dlg" style="width:880px;max-width:96vw;max-height:92vh">
+  <div class="dlg chal-dlg" style="width:900px;max-width:96vw;max-height:92vh">
     <header>
-      <h3>打卡详情 <span class="hint" id="chalWho"></span></h3>
+      <div class="chal-dlg-who">
+        <div class="chal-dlg-name" id="chalWho"></div>
+        <div class="chal-dlg-sub" id="chalWhoSub"></div>
+      </div>
       <span class="grow"></span>
+      <button class="xs" id="btnChalDetailCheckin" hidden>立即打卡</button>
+      <button class="xs" id="btnChalDetailDraw" hidden>抽奖</button>
       <button id="btnChalClose">关闭</button>
     </header>
     <div class="body">
       <div class="chal-summary" id="chalSummary"></div>
-      <div class="chal-sec"><h4>本周日历 <span class="hint" id="chalCalHint"></span></h4><div class="chal-cal" id="chalCal"></div></div>
-      <div class="chal-sec"><h4>阶段奖励</h4><div id="chalRewards"></div></div>
-      <div class="chal-sec"><h4>抽奖记录</h4><div class="tbl-wrap"><table class="acc zebra">
-        <thead><tr><th>奖品</th><th>时间</th></tr></thead>
-        <tbody id="chalLottBody"></tbody>
-      </table></div></div>
-      <div class="chal-sec"><h4>我的奖励</h4><div class="tbl-wrap"><table class="acc zebra">
-        <thead><tr><th>奖品</th><th>来源</th><th>状态</th><th>时间</th></tr></thead>
-        <tbody id="chalOrdersBody"></tbody>
-      </table></div></div>
+      <div class="chal-sec">
+        <h4>本周日历 <span class="hint" id="chalCalHint"></span></h4>
+        <div class="chal-cal" id="chalCal"></div>
+      </div>
+      <div class="chal-sec">
+        <h4>阶段奖励 <span class="hint">累计天数达标后可领，每档一次</span></h4>
+        <div id="chalRewards"></div>
+      </div>
+      <div class="chal-sec chal-two">
+        <div>
+          <h4>抽奖记录 <span class="hint" id="chalLottHint"></span></h4>
+          <div class="tbl-wrap"><table class="acc zebra">
+            <thead><tr><th>奖品</th><th>时间</th></tr></thead>
+            <tbody id="chalLottBody"></tbody>
+          </table></div>
+        </div>
+        <div>
+          <h4>我的奖励</h4>
+          <div class="tbl-wrap"><table class="acc zebra">
+            <thead><tr><th>奖品</th><th>来源</th><th>时间</th></tr></thead>
+            <tbody id="chalOrdersBody"></tbody>
+          </table></div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
