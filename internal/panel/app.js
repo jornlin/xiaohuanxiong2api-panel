@@ -3202,7 +3202,7 @@ async function chalAction(a, uid, rid) {
 }
 
 /* ── 打卡挑战：批量打卡 / 批量抽奖（服务端串行任务 + 进度条）─────────
-   服务端串行跑，号间随机间隔（打卡 3~6s，抽奖 1.5~3s），连续失败 5 个自动中止。
+   服务端串行跑，号间随机间隔（打卡 3~6s，抽奖 1.5~3s）；失败号记入重试队列，本轮继续跑完。
    前端只负责「看」：1 秒轮询 /challenge/task/status 画进度条；结束后强制刷新一次概览。 */
 let chalJob = null;
 let chalTimer = null;
@@ -3267,7 +3267,7 @@ function chalTaskRender(job) {
     const lo = Number(job.gap_min_sec || 0), hi = Number(job.gap_max_sec || 0);
     const gap = lo === hi ? lo + 's' : lo + '~' + hi + 's';
     paceEl.textContent = '串行 · 间隔 ' + gap;
-    paceEl.title = '一次只跑 1 个账号，号间随机等 ' + gap + '，连续失败 5 个自动中止（防限流/风控）';
+    paceEl.title = '一次只跑 1 个账号，号间随机等 ' + gap + '；失败号记入重试队列（风控号冷却 3 小时后重试），本轮继续跑完不中途停止';
   }
   $('btnChalStop').hidden = !job.running;
   $('btnChalCheckinAll').disabled = !!job.running;

@@ -7,12 +7,13 @@
 // 频次限制（防限流 / 200109 风控）：
 //   - 打卡：串行，号间随机 3~6 秒（叠加生成本身 4~5 秒 ≈ 每 8~11 秒一个号）
 //   - 抽奖：串行，每次抽奖之间随机 1.5~3 秒
-//   - 连续失败 5 个即中止：200109 一旦出现会连续命中，继续打只会把限制窗口越撑越长。
+//   - 不按连败中止：失败号记入重试队列、本轮继续跑完（前 5 个恰好是风控死号时会卡死整轮）。
 package panel
 
 import (
 	"log"
 	"math/rand"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,8 +29,9 @@ const (
 	// 抽奖间隔：抽奖是纯 HTTP 调用（<1s），间隔 1.5~3 秒足够。
 	chalDrawGapMin = 1500 * time.Millisecond
 	chalDrawGapMax = 3 * time.Second
-	// 连续失败中止阈值：200109 会连片出现，打到 5 个还在失败就该停手。
-	chalAbortStreak = 5
+	// 注意：不再有「连续 N 个失败就中止」的逻辑。实测会遇到前 5 个恰好都是
+	// 风控冷却期内的死号，连续失败即中止会让整轮卡死（这 5 个号进重试队列后
+	// 下次仍然只跑它们，永远跑不完）。失败账号改为记入重试队列、本轮继续跑完。
 	// 单账号最多抽多少次（邀请上限 20 次，兜底防止异常计数把队列拖死）。
 	chalMaxDrawsPerAccount = 20
 	// 瞬时失败重试：503 / 超时 / 网络抖动等非风控失败，等 3 秒重试一次。
@@ -143,8 +145,9 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 		byUID[rw.UID] = rw
 	}
 
-	// 重试队列：仅打卡任务生效。存在失败记录时只重试这些（已打卡成功的不在队列里，
-	// 自动跳过；冷却期内的风控号跳过）。队列为空时才全量扫描未打卡账号。
+	// 重试队列：仅打卡任务生效。存在「可重试」的失败记录时只重试这些（已打卡成功的
+	// 不在队列里，自动跳过；冷却期内的风控号跳过）。**冷却中的号不算可重试**：
+	// 若队列里只剩冷却号，必须回落到全量扫描未打卡账号，否则永远只跑这几个冷却号。
 	prevFailed := 0
 	var retrySet map[string]bool
 	if action == "checkin" {
@@ -163,6 +166,17 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 			retrySet = nil // 无可用重试 → 回落到全量扫描
 		}
 	}
+
+	// 冷却中的风控号（429/200109）排到最后：本轮若遇到它们失败，也不会挡在前排
+	// 导致每轮都从同一批死号开始（实测前 5 个恰好都是风控号时会一直卡住）。
+	t.mu.Lock()
+	cooldownSet := map[string]bool{}
+	for uid, f := range t.failed {
+		if time.Since(f.At) < chalCooldown && f.RateLimited {
+			cooldownSet[uid] = true
+		}
+	}
+	t.mu.Unlock()
 
 	uids := make([]string, 0, 16)
 	skipped := 0
@@ -203,6 +217,22 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 		}
 		uids = append(uids, st.UID)
 	}
+	// 排序：冷却中的风控号排后；其余按累计打卡天数升序（落后/新号优先），
+	// 同天数保持稳定顺序（Pool.List 原序），避免每轮总从同一批号开始。
+	sort.SliceStable(uids, func(i, j int) bool {
+		ci, cj := cooldownSet[uids[i]], cooldownSet[uids[j]]
+		if ci != cj {
+			return !ci // 非冷却优先
+		}
+		di, dj := int64(0), int64(0)
+		if rw, ok := byUID[uids[i]]; ok && rw.Assets != nil {
+			di = rw.Assets.TotalCheckinDays
+		}
+		if rw, ok := byUID[uids[j]]; ok && rw.Assets != nil {
+			dj = rw.Assets.TotalCheckinDays
+		}
+		return di < dj
+	})
 	lo, hi := chalGapMin, chalGapMax
 	if action == "draw" {
 		lo, hi = chalDrawGapMin, chalDrawGapMax
@@ -284,7 +314,6 @@ func (p *Panel) runChallengeTask(action string, uids []string) {
 			actionLabel(action), s.Total, s.OK, s.Skipped, s.Failed, s.Aborted)
 	}()
 
-	streak := 0
 	for i, uid := range uids {
 		if i > 0 && !p.chalSleep(chalGap(action), stop) {
 			return
@@ -313,19 +342,14 @@ func (p *Panel) runChallengeTask(action string, uids []string) {
 		t.st.Failed += failedN
 		t.st.Last = label + "：" + msg
 		if failedN > 0 {
-			streak++
 			t.st.Error = label + "：" + msg
 			// 记录失败：下次批量打卡自动只重试失败账号；风控号带冷却标记。
+			// 不再「连续 N 个失败自动中止」：前 N 个恰好是风控死号时会卡死整轮。
 			if t.failed == nil {
 				t.failed = map[string]chalFail{}
 			}
 			t.failed[uid] = chalFail{At: time.Now(), RateLimited: isRateLimited(msg)}
-			if streak >= chalAbortStreak {
-				t.st.Aborted = "连续 " + itoa(streak) + " 个账号失败（疑似触发上游风控），已提前停止"
-				stop = closedChan()
-			}
 		} else {
-			streak = 0
 			delete(t.failed, uid) // 成功/跳过即出队，下次不再重试
 		}
 		t.mu.Unlock()
@@ -333,7 +357,7 @@ func (p *Panel) runChallengeTask(action string, uids []string) {
 		if stop != nil {
 			select {
 			case <-stop:
-				// 中止：已处理的号保留结果，未处理的号不再取
+				// 用户中止：已处理的号保留结果，未处理的号不再取
 				return
 			default:
 			}
