@@ -26,7 +26,7 @@ func newChallengePanel(t *testing.T) (*Panel, *upstream.Client) {
 			}
 			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"accepted":false}}`)
 		case "/api/web/community/v1/activities/2026-winter/checkin/calendar":
-			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_status":"active","cycles":[{"cycle_index":1,"cycle_start":"2026-12-14","cycle_end":"2026-12-20","consecutive_days":1,"makeup_used":0,"makeup_limit":2,"days":[{"date":"2026-12-16","status":"checked_auto"}]}]}}`)
+			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_status":"active","cycles":[{"cycle_index":1,"cycle_start":"2026-12-14","cycle_end":"2026-12-20","consecutive_days":1,"makeup_used":0,"makeup_limit":2,"days":[{"date":"`+bjToday()+`","status":"checked_auto"}]}]}}`)
 		case "/api/web/community/v1/activities/2026-winter/me/assets":
 			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_code":"2026-winter","draw_count":1,"nut_balance":68,"remaining_checkin_count":0,"total_checkin_days":1,"current_cycle_consecutive_days":1,"remaining_makeup_quota":0,"total_activated_invitations":0}}`)
 		case "/api/web/community/v1/winter/checkin/rewards":
@@ -217,8 +217,60 @@ func TestChalRetrySelectsOnlyFailedForCheckin(t *testing.T) {
 	if job.PrevFailed != 1 {
 		t.Errorf("PrevFailed = %d, want 1", job.PrevFailed)
 	}
+	if job.RetryMode != true {
+		t.Errorf("RetryMode = false, want true（auto 模式下存在可重试队列应进入重试模式）")
+	}
 	if job.Total != 0 {
 		t.Errorf("Total = %d, want 0 (已打卡跳过)", job.Total)
+	}
+}
+
+// TestChalAllModeIgnoresRetryQueue：显式 all 模式必须全量扫描，即使存在失败队列。
+func TestChalAllModeIgnoresRetryQueue(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	pn.chalTask.failed = map[string]chalFail{"u-1": {At: time.Now()}}
+	job := pn.ChallengeTaskStartMode("checkin", "all")
+	if job.RetryMode {
+		t.Errorf("RetryMode = true，all 模式不应进入重试模式")
+	}
+	if job.Total != 0 {
+		// u-1 今日已打卡 → 全量扫描也跳过，Total=0；关键在 RetryMode=false。
+		t.Errorf("Total = %d, want 0 (已打卡跳过)", job.Total)
+	}
+}
+
+// TestChalRetryModeEmptyQueue：retry 模式下队列为空（无可自动重试的号）→ 不跑任何号。
+func TestChalRetryModeEmptyQueue(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	// 只有冷却中的风控号 → 无可自动重试
+	pn.chalTask.failed = map[string]chalFail{"u-1": {At: time.Now(), RateLimited: true}}
+	job := pn.ChallengeTaskStartMode("checkin", "retry")
+	if job.RetryMode != true {
+		t.Errorf("RetryMode = false, want true")
+	}
+	if job.Total != 0 {
+		t.Errorf("Total = %d, want 0（队列无可自动重试的号）", job.Total)
+	}
+}
+
+// TestChalStubbornExcludedFromAutoRetry：连续失败达阈值的号不再自动重试（锁死修复的核心）。
+func TestChalStubbornExcludedFromAutoRetry(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	pn.chalTask.failed = map[string]chalFail{
+		"u-1": {At: time.Now(), Streak: chalMaxAutoRetry, LastErr: "打卡未成功"},
+	}
+	if got := pn.chalTask.retryCountLocked(); got != 0 {
+		t.Errorf("retryCountLocked = %d, want 0（顽固号不参与自动重试）", got)
+	}
+	job := pn.ChallengeTaskStart("checkin") // auto：无可重试 → 回落全量
+	if job.RetryMode {
+		t.Errorf("RetryMode = true，顽固号应排除后回落全量")
+	}
+	if job.RetryStubborn != 1 {
+		t.Errorf("RetryStubborn = %d, want 1（快照应带出顽固号数）", job.RetryStubborn)
+	}
+	if len(job.Stubborn) != 1 || job.Stubborn[0].UID != "u-1" {
+		t.Errorf("Stubborn = %+v, want 1 条 u-1", job.Stubborn)
 	}
 }
 
