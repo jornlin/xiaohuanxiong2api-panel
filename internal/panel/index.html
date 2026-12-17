@@ -862,6 +862,18 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .chal-chip b { font-family: var(--mono); color: var(--ink); font-weight: 600; margin-left: 5px; }
 .chal-chip.hi { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: var(--accent-soft); }
 .chal-chip.hi b { color: var(--accent); }
+/* 失败队列摘要条（可自动重试 / 冷却中 / 顽固失败）：独立于任务进度条，始终可见。 */
+#chalRetryBox .chips { display: inline-flex; align-items: center; font-size: 12.5px; color: var(--ink-2); }
+#chalRetryBox .chips b { font-family: var(--mono); color: var(--ink); font-weight: 600; }
+/* 顽固失败弹层列表 */
+#chalStubbornBox .t { font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--ink); }
+.chal-stub-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; padding-right: 4px; }
+.chal-stub-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
+.chal-stub-who { min-width: 0; flex: 1 1 auto; font-size: 13px; font-weight: 600; color: var(--ink); }
+.chal-stub-who .mono { display: block; font-size: 11px; color: var(--ink-3); font-weight: 400; margin-top: 2px; }
+.chal-stub-err { flex: 2 1 auto; min-width: 0; font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chal-stub-err .hint { display: block; font-size: 11px; color: var(--ink-3); margin-top: 2px; white-space: normal; }
+.chal-stub-foot { margin-top: 12px; font-size: 12px; color: var(--ink-3); }
 .chal-sec { margin-bottom: 18px; }
 .chal-sec > h4 { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 9px; display: flex; align-items: center; gap: 8px; }
 .chal-sec > h4 .hint { font-size: 11px; font-weight: 400; color: var(--ink-3); }
@@ -1058,9 +1070,13 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <span class="grow"></span>
           <span class="note" id="chalNote">—</span>
           <button class="xs" id="btnChalReload" title="强制同步上游活动数据（平时列表读本地缓存，不会自动刷新）">刷新</button>
-          <button class="xs primary" id="btnChalCheckinAll" title="串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控；有失败记录时自动只重试失败账号，已打卡的自动跳过）">批量打卡</button>
+          <button class="xs primary" id="btnChalCheckinAll" title="串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控；始终全量扫描，不受失败队列影响）">批量打卡</button>
+          <button class="xs" id="btnChalRetry" hidden title="只重试可自动重试的失败账号（风控冷却中、顽固号已排除；点击可随时切回批量打卡）">重试失败 0</button>
           <button class="xs" id="btnChalDrawAll" title="串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）">批量抽奖</button>
         </header>
+        <!-- 失败队列摘要条：始终展示重试队列画像（可自动重试 / 冷却中 / 顽固失败），
+             独立于批量任务进度条，任务结束或未跑时都能看到，避免按钮一翻成「重试失败」就再也看不出还有几个号。 -->
+        <div class="bal-bar" id="chalRetryBox" hidden style="border-bottom:none;cursor:default"></div>
         <!-- 二级页签：账号列表 / 奖励汇总 -->
         <div class="chal-sub">
           <span class="vtabs" id="chalSubTabs">
@@ -1848,6 +1864,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
       <button id="btnChalClose">关闭</button>
     </header>
     <div class="body">
+      <div id="chalStubbornBox"></div>
       <div class="chal-summary" id="chalSummary"></div>
       <div class="chal-sec">
         <h4>本周日历 <span class="hint" id="chalCalHint"></span></h4>

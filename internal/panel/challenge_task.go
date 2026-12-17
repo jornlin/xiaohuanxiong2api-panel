@@ -39,12 +39,19 @@ const (
 	// 风控冷却：429/200109 是账号级临时限流（数小时后自动解除），
 	// 冷却期内不重试（重试只会继续触发），到期后再进入重试队列。
 	chalCooldown = 3 * time.Hour
+	// 失败账号的「顽固」阈值：连续失败达到该次数后不再自动重试（风控冷却号本来就不自动重试），
+	// 避免个别坏号（凭证失效 / 上游判定异常）永远占着重试队列，把整轮批量打卡锁死在这几个号上。
+	// 这些号仍保留失败记录，由面板的「顽固失败」入口或单个打卡按钮手动处理。
+	chalMaxAutoRetry = 3
 )
 
 // chalFail 记录一个账号最近一次失败（用于下次批量打卡只重试失败账号）。
 type chalFail struct {
 	At          time.Time
 	RateLimited bool // 429/200109 风控限流（需要冷却）
+	// Streak 连续失败次数（成功/跳过即清零）；LastErr 最近一次失败原因（面板展示用）。
+	Streak  int
+	LastErr string
 }
 
 // chalJob 是批量任务的公开快照（JSON 直出给面板）。
@@ -66,11 +73,40 @@ type chalJob struct {
 	GapMaxSec float64   `json:"gap_max_sec"`
 	// PrevFailed 是本次任务开始时待重试的失败账号数（0 表示全量重扫未打卡）。
 	PrevFailed int `json:"prev_failed,omitempty"`
-	// RetryLeft 是当前重试队列中尚未处理的失败账号数（任务未运行时也能看到）。
+	// RetryLeft 是当前重试队列中尚未处理的失败账号数（任务未运行时也能看到）；
+	// 只算可自动重试的（排除风控冷却中与已判定顽固的号）。
 	RetryLeft int `json:"retry_left,omitempty"`
+	// RetryMode 本轮打卡是否只重试失败账号（false = 全量扫描未打卡账号）。
+	RetryMode bool `json:"retry_mode,omitempty"`
+	// 重试队列画像（Always = 上次重试仍失败的顽固号，含冷却中的风控号）。
+	RetryCooldown int `json:"retry_cooldown,omitempty"`
+	RetryStubborn int `json:"retry_stubborn,omitempty"`
+	// 顽固失败号（最近一次原因 / 连续失败次数），面板展示用；不参与自动重试。
+	Stubborn []chalStubborn `json:"stubborn,omitempty"`
+	// PendingCount 今日未打卡的活跃账号数（全量扫描的候选数）；按概览快照算，
+	// 快照没缓存时为 0（未知）。面板据此区分「没有待打卡」与「全部已打卡」。
+	PendingCount int `json:"pending_count,omitempty"`
+	// HaveRows 是否拿到了概览快照（首次启动任务前为 false）。
+	HaveRows bool `json:"have_rows,omitempty"`
 	// Last 是最近一条结果摘要（「成功/跳过/失败 + 原因」），面板直接展示。
 	Last string `json:"last,omitempty"`
 }
+
+// chalStubborn 顽固失败号摘要（面板展示用）。
+type chalStubborn struct {
+	UID     string    `json:"uid"`
+	Label   string    `json:"label,omitempty"`
+	Err     string    `json:"error,omitempty"`
+	Streak  int       `json:"streak"`
+	At      time.Time `json:"at,omitzero"`
+	Cooldown bool     `json:"cooldown,omitempty"`
+}
+
+// 重试队列的起始过滤阈值：冷却 / 连续失败达到该值即判为「顽固」。
+func (f chalFail) inCooldown(now time.Time) bool {
+	return f.RateLimited && now.Sub(f.At) < chalCooldown
+}
+func (f chalFail) stubborn() bool { return f.Streak >= chalMaxAutoRetry }
 
 // chalTask 后台任务状态（mu 保护整块）。
 type chalTask struct {
@@ -92,16 +128,65 @@ func isRateLimited(msg string) bool {
 		strings.Contains(msg, "限流")
 }
 
-// retryCountLocked 返回当前可重试的失败账号数（排除风控冷却期内的号）。调用方需持 t.mu。
+// retryCountLocked 返回当前可自动重试的失败账号数（排除风控冷却中与顽固号）。调用方需持 t.mu。
 func (t *chalTask) retryCountLocked() int {
 	n := 0
 	for _, f := range t.failed {
-		if time.Since(f.At) < chalCooldown && f.RateLimited {
+		if f.inCooldown(time.Now()) || f.stubborn() {
 			continue
 		}
 		n++
 	}
 	return n
+}
+
+// retryFilterLocked 把失败队列拆成三类：可自动重试 / 风控冷却中 / 顽固号。调用方需持 t.mu。
+func (t *chalTask) retryFilterLocked() (retry, cooldown, stubborn int) {
+	now := time.Now()
+	for _, f := range t.failed {
+		switch {
+		case f.stubborn():
+			stubborn++
+		case f.inCooldown(now):
+			cooldown++
+		default:
+			retry++
+		}
+	}
+	return
+}
+
+// stubbornLocked 返回顽固号摘要（按连续失败次数降序，面板展示用）。调用方需持 t.mu。
+func (t *chalTask) stubbornLocked() []chalStubborn {
+	now := time.Now()
+	out := make([]chalStubborn, 0, len(t.failed))
+	for uid, f := range t.failed {
+		if !f.stubborn() {
+			continue
+		}
+		out = append(out, chalStubborn{
+			UID: uid, Err: f.LastErr, Streak: f.Streak, At: f.At, Cooldown: f.inCooldown(now),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Streak != out[j].Streak {
+			return out[i].Streak > out[j].Streak
+		}
+		return out[i].UID < out[j].UID
+	})
+	return out
+}
+
+// fillRetryLocked 把重试队列画像写进快照。调用方需持 t.mu。
+func (t *chalTask) fillRetryLocked(s *chalJob) {
+	r, c, st := t.retryFilterLocked()
+	s.RetryLeft, s.RetryCooldown, s.RetryStubborn = r, c, st
+	// 快照对外只带「上次/本轮打卡」的顽固号；抽奖任务的顽固号不展示。
+	if s.Action == "" || s.Action == "checkin" {
+		s.Stubborn = t.stubbornLocked()
+	} else {
+		s.Stubborn = nil
+	}
 }
 
 // chalGap 返回该动作的随机间隔。
@@ -114,56 +199,59 @@ func chalGap(action string) time.Duration {
 	return lo + time.Duration(rand.Int63n(int64(hi-lo)+1))
 }
 
-// ChallengeTaskStart 启动一轮批量任务（action=checkin|draw）。
-// 已有任务在跑时返回当前快照，不另起队列。
-// 打卡任务：存在失败记录时自动只重试失败账号（已打卡的跳过），队列为空时全量扫描未打卡。
+// ChallengeTaskStart 启动一轮批量任务（action=checkin|draw），兼容旧调用：打卡自动判断模式。
 func (p *Panel) ChallengeTaskStart(action string) chalJob {
+	return p.ChallengeTaskStartMode(action, "auto")
+}
+
+// ChallengeTaskStartMode 启动一轮批量任务（action=checkin|draw），mode 仅对打卡生效：
+//   - "auto"（默认，自动兼容）：存在可自动重试的失败账号（非冷却、非顽固）时只重试这些
+//     （已打卡的跳过）；否则全量扫描今日未打卡账号。
+//   - "all"：全量扫描今日未打卡账号（不论重试队列）。
+//   - "retry"：只重试可自动重试的失败账号（冷却中 / 顽固号不跑；队列为空则 Total=0）。
+//
+// 这样「批量打卡」按钮永远能跑全量，「重试失败 N」（只排除了冷却中与顽固号，不会把点击
+// 锁死在个别永远失败的号上）、「顽固失败 M」各有明确入口，不会出现按钮一翻成重试就再也
+// 点不出全量的问题。
+func (p *Panel) ChallengeTaskStartMode(action, mode string) chalJob {
+	if mode != "all" && mode != "retry" {
+		mode = "auto"
+	}
+	if action != "checkin" {
+		mode = "all" // 抽奖没有重试语义
+	}
 	t := &p.chalTask
 	t.mu.Lock()
-	if t.running {
+	if t.running || t.busy {
+		// 运行中 / 收尾中：返回当前快照（不另起队列，不并发写同一份状态）。
 		s := t.st
-		s.Running = true
-		s.RetryLeft = t.retryCountLocked()
-		t.mu.Unlock()
-		return s
-	}
-	if t.busy {
-		// 上一轮已请求中止但当前号请求还没返回：不能起新任务（会并发写同一份状态）。
-		s := t.st
-		s.Running = false
-		s.RetryLeft = t.retryCountLocked()
+		s.Running = t.running
+		t.fillRetryLocked(&s)
 		t.mu.Unlock()
 		return s
 	}
 	t.mu.Unlock()
 
-	// 用概览快照预筛候选。
-	// **必须在锁外调用**：缓存过期时这会现查全池（约 7 秒），持锁会卡住 /task/status 轮询。
-	rows := p.challengeRowsCached()
-	byUID := make(map[string]challengeRow, len(rows))
-	for _, rw := range rows {
-		byUID[rw.UID] = rw
-	}
-
-	// 重试队列：仅打卡任务生效。存在「可重试」的失败记录时只重试这些（已打卡成功的
-	// 不在队列里，自动跳过；冷却期内的风控号跳过）。**冷却中的号不算可重试**：
-	// 若队列里只剩冷却号，必须回落到全量扫描未打卡账号，否则永远只跑这几个冷却号。
-	prevFailed := 0
+	// 重试队列：按模式决定是否只重试失败账号。可自动重试 = 非冷却、非顽固。
+	// 必须在拿快照前决定，且「没有可重试的号」时 auto 回落全量（与旧行为一致）。
 	var retrySet map[string]bool
-	if action == "checkin" {
+	if action == "checkin" && mode != "all" {
+		now := time.Now()
 		retrySet = map[string]bool{}
 		t.mu.Lock()
 		for uid, f := range t.failed {
-			if time.Since(f.At) < chalCooldown && f.RateLimited {
-				continue // 风控冷却期内，重试只会继续触发
+			if f.inCooldown(now) || f.stubborn() {
+				continue // 冷却中重试只会继续触发；顽固号不再自动重试
 			}
 			retrySet[uid] = true
 		}
 		t.mu.Unlock()
-		if len(retrySet) > 0 {
-			prevFailed = len(retrySet)
-		} else {
-			retrySet = nil // 无可用重试 → 回落到全量扫描
+		if len(retrySet) == 0 {
+			if mode == "auto" {
+				retrySet = nil // 无可用重试 → 回落到全量扫描
+			} else {
+				retrySet = map[string]bool{} // retry 模式：空队列 → 不跑任何号
+			}
 		}
 	}
 
@@ -172,14 +260,24 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 	t.mu.Lock()
 	cooldownSet := map[string]bool{}
 	for uid, f := range t.failed {
-		if time.Since(f.At) < chalCooldown && f.RateLimited {
+		if f.inCooldown(time.Now()) {
 			cooldownSet[uid] = true
 		}
 	}
 	t.mu.Unlock()
 
+	// 用概览快照预筛候选。
+	// **必须在锁外调用**：缓存过期时这会现查全池（约 7 秒），持锁会卡住 /task/status 轮询。
+	rows := p.challengeRowsCached()
+	haveRows := len(rows) > 0
+	byUID := make(map[string]challengeRow, len(rows))
+	for _, rw := range rows {
+		byUID[rw.UID] = rw
+	}
+
 	uids := make([]string, 0, 16)
 	skipped := 0
+	pendingCount := 0
 	for _, st := range p.cfg.Pool.List() {
 		if st.Disabled {
 			skipped++
@@ -189,13 +287,14 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 			skipped++
 			continue
 		}
+		rw, hasRow := byUID[st.UID]
 		if retrySet != nil {
 			// 重试模式：只取队列里的号；已打卡 / 凭证不可用等照常跳过。
 			if !retrySet[st.UID] {
 				skipped++
 				continue
 			}
-			if rw, ok := byUID[st.UID]; ok && rw.Error == "" && rw.TodayStatus == "checked" {
+			if hasRow && rw.Error == "" && rw.TodayStatus == "checked" {
 				skipped++
 				continue // 本轮重试前已打卡成功（手动或他处完成），不再重试
 			}
@@ -204,16 +303,21 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 		}
 		// 全量模式：抽奖只跑有次数的号，打卡只跑今日未打卡的号。
 		// 否则会对 130+ 个「无次数/已打卡」的号白等一轮间隔（实测抽奖空跑 142 个号要 6 分钟）。
-		if rw, ok := byUID[st.UID]; ok && rw.Error == "" {
+		if hasRow && rw.Error == "" {
 			if action == "draw" {
 				if rw.Assets == nil || rw.Assets.DrawCount <= 0 {
 					skipped++
 					continue
 				}
-			} else if rw.TodayStatus == "checked" {
-				skipped++
-				continue
+			} else {
+				if rw.TodayStatus == "checked" {
+					skipped++
+					continue
+				}
+				pendingCount++
 			}
+		} else if action == "checkin" {
+			pendingCount++ // 快照里缺这号（或它有 error）：按未打卡算
 		}
 		uids = append(uids, st.UID)
 	}
@@ -242,21 +346,41 @@ func (p *Panel) ChallengeTaskStart(action string) chalJob {
 		// 并发两次点「开始」：后到的直接返回已启动的那一轮。
 		s := t.st
 		s.Running = t.running
-		s.RetryLeft = t.retryCountLocked()
+		t.fillRetryLocked(&s)
 		t.mu.Unlock()
 		return s
 	}
 	t.running = true
 	t.busy = true
 	t.stop = make(chan struct{})
+	prevFailed := 0
+	if retrySet != nil {
+		prevFailed = len(retrySet)
+	}
+	// RetryMode：显式 retry 模式、或 auto 模式下命中了重试队列（prevFailed>0）都算重试模式。
+	// 注意显式 retry 即使队列为空（无可自动重试的号）也应标记重试模式，前端据此显示。
+	retryMode := mode == "retry" || prevFailed > 0
 	t.st = chalJob{
 		Running: true, Action: action, Total: len(uids), Skipped: skipped,
 		StartedAt: time.Now(), GapMinSec: lo.Seconds(), GapMaxSec: hi.Seconds(),
-		PrevFailed: prevFailed,
+		PrevFailed: prevFailed, RetryMode: retryMode,
+		PendingCount: pendingCount, HaveRows: haveRows,
 	}
+	t.fillRetryLocked(&t.st)
 	out := t.st
 	t.mu.Unlock()
-	go p.runChallengeTask(action, uids)
+	if action == "checkin" {
+		// 摘要里的昵称（面板「顽固失败」列表用）。在锁外取，避免持锁调 pool.Status。
+		labels := make(map[string]string, len(uids))
+		for _, uid := range uids {
+			if st, _ := p.cfg.Pool.Status(uid); st.Nickname != "" {
+				labels[uid] = st.Nickname + " · " + uid
+			}
+		}
+		go p.runChallengeTask(action, uids, labels)
+	} else {
+		go p.runChallengeTask(action, uids, nil)
+	}
 	return out
 }
 
@@ -273,14 +397,46 @@ func (p *Panel) invalidateChallengeCaches() {
 	p.chalShop.mu.Unlock()
 }
 
-// ChallengeTaskStatus 返回任务快照。
+// ChallengeTaskStatus 返回任务快照（含失败队列画像 / 顽固号列表 / 待打卡数）。
 func (p *Panel) ChallengeTaskStatus() chalJob {
 	t := &p.chalTask
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	s := t.st
 	s.Running = t.running
-	s.RetryLeft = t.retryCountLocked()
+	t.fillRetryLocked(&s)
+	uids := make([]string, 0, len(s.Stubborn))
+	for _, st := range s.Stubborn {
+		uids = append(uids, st.UID)
+	}
+	t.mu.Unlock()
+	// 昵称在锁外取（pool.Status 有自己的锁）：顽固号最多几个，代价可忽略。
+	names := make(map[string]string, len(uids))
+	for _, uid := range uids {
+		if ps, _ := p.cfg.Pool.Status(uid); ps.Nickname != "" {
+			names[uid] = ps.Nickname + " · " + uid
+		}
+	}
+	for i := range s.Stubborn {
+		if nm := names[s.Stubborn[i].UID]; nm != "" {
+			s.Stubborn[i].Label = nm
+		} else {
+			s.Stubborn[i].Label = s.Stubborn[i].UID
+		}
+	}
+	// 今日未打卡数：用概览快照（命中缓存 <1ms，未命中才会现查）。放锁外，避免卡住轮询。
+	if s.Action == "" || s.Action == "checkin" {
+		rows := p.challengeRowsCached()
+		if len(rows) > 0 {
+			n := 0
+			for _, rw := range rows {
+				if rw.Error == "" && rw.TodayStatus == "checked" {
+					continue
+				}
+				n++
+			}
+			s.PendingCount, s.HaveRows = n, true
+		}
+	}
 	return s
 }
 
@@ -288,7 +444,6 @@ func (p *Panel) ChallengeTaskStatus() chalJob {
 func (p *Panel) ChallengeTaskStop() chalJob {
 	t := &p.chalTask
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.stop != nil {
 		select {
 		case <-t.stop:
@@ -303,11 +458,14 @@ func (p *Panel) ChallengeTaskStop() chalJob {
 	if t.st.EndedAt.IsZero() {
 		t.st.EndedAt = time.Now()
 	}
-	return t.st
+	s := t.st
+	t.fillRetryLocked(&s)
+	t.mu.Unlock()
+	return s
 }
 
-// runChallengeTask 串行跑一遍候选账号。
-func (p *Panel) runChallengeTask(action string, uids []string) {
+// runChallengeTask 串行跑一遍候选账号。labels 为 uid → 展示名（可为 nil）。
+func (p *Panel) runChallengeTask(action string, uids []string, labels map[string]string) {
 	t := &p.chalTask
 	stop := p.chalStopCh()
 	defer func() {
@@ -355,14 +513,22 @@ func (p *Panel) runChallengeTask(action string, uids []string) {
 		t.st.Last = label + "：" + msg
 		if failedN > 0 {
 			t.st.Error = label + "：" + msg
-			// 记录失败：下次批量打卡自动只重试失败账号；风控号带冷却标记。
+			// 记录失败：下次批量打卡自动只重试失败账号；风控号带冷却标记；
+			// 连续失败次数累加——达到 chalMaxAutoRetry 即判为顽固号，不再自动重试，
+			// 否则这类号会永远占着重试队列，把整轮批量打卡锁死。
 			// 不再「连续 N 个失败自动中止」：前 N 个恰好是风控死号时会卡死整轮。
 			if t.failed == nil {
 				t.failed = map[string]chalFail{}
 			}
-			t.failed[uid] = chalFail{At: time.Now(), RateLimited: isRateLimited(msg)}
+			prev := t.failed[uid]
+			t.failed[uid] = chalFail{
+				At: time.Now(), RateLimited: isRateLimited(msg),
+				Streak: prev.Streak + 1, LastErr: msg,
+			}
+			t.fillRetryLocked(&t.st)
 		} else {
 			delete(t.failed, uid) // 成功/跳过即出队，下次不再重试
+			t.fillRetryLocked(&t.st)
 		}
 		t.mu.Unlock()
 

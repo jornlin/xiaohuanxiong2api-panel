@@ -3072,6 +3072,7 @@ async function openChallengeDetail(uid) {
   $('chalWhoSub').textContent = row ? ((row.phone ? row.phone + ' · ' : '') + uid) : uid;
   $('btnChalDetailCheckin').hidden = true;
   $('btnChalDetailDraw').hidden = true;
+  $('chalStubbornBox').hidden = true; // 普通详情：不展示顽固失败列表
   $('chalSummary').innerHTML = '<div class="empty" style="padding:16px">加载中…</div>';
   $('chalCal').innerHTML = ''; $('chalRewards').innerHTML = ''; $('chalCalHint').textContent = '';
   $('chalLottHint').textContent = '';
@@ -3202,39 +3203,66 @@ async function chalAction(a, uid, rid) {
 
 /* ── 打卡挑战：批量打卡 / 批量抽奖（服务端串行任务 + 进度条）─────────
    服务端串行跑，号间随机间隔（打卡 3~6s，抽奖 1.5~3s）；失败号记入重试队列，本轮继续跑完。
-   前端只负责「看」：1 秒轮询 /challenge/task/status 画进度条；结束后强制刷新一次概览。 */
+   前端只负责「看」：1 秒轮询 /challenge/task/status 画进度条；结束后强制刷新一次概览。
+   入口分三个，杜绝「个别坏号一直失败 → 按钮永远显示重试 → 想跑全量点不了」：
+     · 批量打卡（primary，恒可用）：始终全量扫描今日未打卡，不理会重试队列；
+     · 重试失败 N：只跑可自动重试的失败号（冷却中、顽固号已排除，点它不会被锁死）；
+     · 顽固失败 M：连续失败达阈值的号，只展示不自动跑，逐个手动处理。 */
 let chalJob = null;
 let chalTimer = null;
+
+// chalSummary：把任务快照渲染成顶部失败队列的摘要条（始终展示，不依赖任务快照的 ended_at）。
+function chalSummaryRender(job) {
+  const box = $('chalRetryBox');
+  if (!box) return;
+  const retry = Number(job.retry_left || 0);
+  const cool = Number(job.retry_cooldown || 0);
+  const stub = Number(job.retry_stubborn || 0);
+  const pending = Number(job.pending_count || 0);
+  const haveRows = job.have_rows === true;
+  if (retry + cool + stub === 0) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const parts = [];
+  if (retry > 0) parts.push('重试失败 <b>' + retry + '</b>');
+  if (cool > 0) parts.push('冷却中 <b>' + cool + '</b>（3 小时后自动解除）');
+  if (stub > 0) parts.push('顽固失败 <b>' + stub + '</b>（自动重试已停，需手动处理）');
+  box.innerHTML =
+    '<span class="chips">' + parts.join('</span><span class="chips">') + '</span>' +
+    '<span class="grow"></span>' +
+    '<span class="bal-pace" title="今日未打卡账号数（按概览快照）">待打卡 ' + (haveRows ? pending : '—') + '</span>';
+  $('btnChalRetry').hidden = retry === 0;
+  $('btnChalRetry').disabled = job.running === true;
+  $('btnChalRetry').textContent = '重试失败 ' + retry;
+}
 
 function chalTaskRender(job) {
   chalJob = job;
   const bar = $('chalBar');
   if (!bar) return;
-  if (!job || (!job.running && !job.ended_at)) {
+  // 按钮三件套在两种状态下都渲染：空闲 / 任务已结束（快照带 ended_at）。
+  const idle = !job || (!job.running && !job.ended_at);
+  const running = !!(job && job.running);
+  $('btnChalCheckinAll').disabled = running;
+  $('btnChalDrawAll').disabled = running;
+  if (idle) {
     bar.hidden = true;
-    $('btnChalCheckinAll').disabled = false;
-    $('btnChalDrawAll').disabled = false;
-    const left0 = Number((job && job.retry_left) || 0);
     const b0 = $('btnChalCheckinAll');
     if (b0) {
-      b0.textContent = left0 > 0 ? '重试失败 ' + left0 : '批量打卡';
-      b0.title = left0 > 0
-        ? '上次批量打卡有 ' + left0 + ' 个账号失败（含风控冷却中的号）；点击只重试这些，已打卡的自动跳过'
-        : '串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控）';
+      b0.textContent = '批量打卡';
+      b0.title = '串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控；始终全量扫描，不受失败队列影响）';
     }
-    return;
+  } else {
+    bar.hidden = false;
   }
-  bar.hidden = false;
+  // 顶部摘要条 + 「重试失败 N」按钮：任务运行中也展示（retry 按钮禁用）。
+  chalSummaryRender(job);
+  if (bar.hidden) return;
   const retryLeft = Number(job.retry_left || 0);
   const retryTag = Number(job.prev_failed || 0) > 0
     ? ' · 重试上次失败 <b>' + Number(job.prev_failed) + '</b> 个' : '';
-  const btnChk = $('btnChalCheckinAll');
-  if (btnChk && !job.running && retryLeft > 0) {
-    btnChk.textContent = '重试失败 ' + retryLeft;
-    btnChk.title = '上次批量打卡有 ' + retryLeft + ' 个账号失败可重试；点击只重试这些，已打卡的自动跳过（风控冷却中的号不计）';
-  } else if (btnChk) {
-    btnChk.textContent = '批量打卡';
-  }
   const total = Number(job.total || 0), done = Number(job.done || 0);
   const ok = Number(job.ok || 0), failed = Number(job.failed || 0), skipped = Number(job.skipped || 0);
   const pct = total > 0 ? Math.min(100, Math.round(done / total * 100)) : (job.running ? 0 : 100);
@@ -3269,8 +3297,6 @@ function chalTaskRender(job) {
     paceEl.title = '一次只跑 1 个账号，号间随机等 ' + gap + '；失败号记入重试队列（风控号冷却 3 小时后重试），本轮继续跑完不中途停止';
   }
   $('btnChalStop').hidden = !job.running;
-  $('btnChalCheckinAll').disabled = !!job.running;
-  $('btnChalDrawAll').disabled = !!job.running;
 }
 
 async function chalTaskPoll() {
@@ -3294,6 +3320,10 @@ async function chalTaskPoll() {
         (job.aborted ? '（已中止）' : ''), job.aborted || job.failed ? 'err' : 'ok');
       loadChallenge(true); // 任务改动了服务端状态，强制同步一次
     }
+    // 任务结束后若仍有顽固失败号，弹提示引导手动处理（不自动锁死重试队列）。
+    if (!job.running && Number(job.retry_stubborn || 0) > 0) {
+      showChalStubborn(job);
+    }
   }
   return job;
 }
@@ -3302,7 +3332,31 @@ function chalTaskStartPoll() {
   if (!chalTimer) chalTimer = setInterval(chalTaskPoll, 1000);
 }
 
-async function chalTaskStart(action) {
+// 顽固失败提示弹层：列出连续失败达阈值的账号与最近失败原因，逐个跳详情处理。
+function showChalStubborn(job) {
+  const list = job.stubborn || [];
+  if (!list.length) return;
+  const veil = $('chalVeil');
+  const box = $('chalStubbornBox');
+  if (!veil || !box) return;
+  box.hidden = false;
+  const rows = list.map(x =>
+    '<div class="chal-stub-row">' +
+    '<div class="chal-stub-who">' + esc(x.label || x.uid) +
+    '<span class="mono">' + esc(x.uid) + '</span></div>' +
+    '<div class="chal-stub-err">' + esc(x.error || '未知') +
+    '<span class="hint">连续失败 ' + (x.streak || 0) + ' 次' +
+    (x.cooldown ? ' · 冷却中' : '') + '</span></div>' +
+    '<button class="xs" data-stub-uid="' + esc(x.uid) + '">处理</button>' +
+    '</div>').join('');
+  box.innerHTML =
+    '<div class="t">有 ' + list.length + ' 个账号连续打卡失败，已停止自动重试（避免一直卡在这几个号上）</div>' +
+    '<div class="chal-stub-list">' + rows + '</div>' +
+    '<div class="chal-stub-foot">可逐个点「处理」看详情手动打卡，或在上方用「批量打卡」跑今日未打卡的账号。</div>';
+  veil.classList.add('on');
+}
+
+async function chalTaskStart(action, mode) {
   if (chalJob && chalJob.running) {
     toast('批量任务已经在跑（' + chalJob.done + '/' + chalJob.total + '）', 'err');
     return;
@@ -3314,10 +3368,12 @@ async function chalTaskStart(action) {
   const label = action === 'draw' ? '抽奖' : '打卡';
   const tip = action === 'draw'
     ? '批量抽奖：串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）。确认开始？'
-    : '批量打卡：串行给今日未打卡的账号打卡（每号一次模型生成，号间 3~6 秒；有失败记录时自动只重试失败账号，已打卡的自动跳过；瞬时失败自动重试 1 次）。确认开始？';
+    : (mode === 'retry'
+      ? '重试失败账号：只重试当前可自动重试的失败账号（风控冷却中、连续失败达阈值的顽固号已排除）。确认开始？'
+      : '批量打卡：串行给今日未打卡的账号打卡（每号一次模型生成，号间 3~6 秒；始终全量扫描，不受失败队列影响；瞬时失败自动重试 1 次）。确认开始？');
   if (!confirm(tip)) return;
   try {
-    const d = await api('challenge/task/start', { method: 'POST', body: JSON.stringify({ action }) });
+    const d = await api('challenge/task/start', { method: 'POST', body: JSON.stringify({ action, mode: mode || 'all' }) });
     chalTaskRender(d.job || {});
     if ((d.job || {}).running) {
       chalTaskStartPoll();
@@ -3964,10 +4020,19 @@ function grantsMsg(gs) {
       toast('已复制 ' + rows.length + ' 个兑换码（每行：奖品 账号 兑换码）', 'ok');
     } catch (e) { toast('复制失败：' + e.message, 'err'); }
   };
-  $('btnChalCheckinAll').onclick = () => chalTaskStart('checkin');
+  $('btnChalCheckinAll').onclick = () => chalTaskStart('checkin', 'all');
   $('btnChalDrawAll').onclick = () => chalTaskStart('draw');
   $('btnChalStop').onclick = chalTaskStop;
   $('btnChalClose').onclick = () => $('chalVeil').classList.remove('on');
+  // 顽固失败弹层：点「处理」跳该号详情，用户可手动打卡或查原因。
+  $('chalStubbornBox').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-stub-uid]');
+    if (!b) return;
+    const uid = b.dataset.stubUid;
+    $('chalVeil').classList.remove('on');
+    if (chalUID === uid) openChallengeDetail(uid);
+    else { chalUID = uid; openChallengeDetail(uid); }
+  });
   // 详情弹窗头部快捷动作（打卡 / 抽奖）
   $('btnChalDetailCheckin').onclick = async ev => {
     const b = ev.currentTarget; b.disabled = true;
