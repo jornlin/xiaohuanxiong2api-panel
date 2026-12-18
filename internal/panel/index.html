@@ -1073,6 +1073,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <button class="xs primary" id="btnChalCheckinAll" title="串行给今日未打卡的账号打卡（号间随机 3~6 秒，防限流/风控；始终全量扫描，不受失败队列影响）">批量打卡</button>
           <button class="xs" id="btnChalRetry" hidden title="只重试可自动重试的失败账号（风控冷却中、顽固号已排除；点击可随时切回批量打卡）">重试失败 0</button>
           <button class="xs" id="btnChalDrawAll" title="串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）">批量抽奖</button>
+          <button class="xs" id="btnChalClaimAll" title="串行给所有有可领阶段奖励的账号领奖（每号一次，号间 1.5~3 秒；已领的自动跳过）">批量领奖</button>
         </header>
         <!-- 失败队列摘要条：始终展示重试队列画像（可自动重试 / 冷却中 / 顽固失败），
              独立于批量任务进度条，任务结束或未跑时都能看到，避免按钮一翻成「重试失败」就再也看不出还有几个号。 -->

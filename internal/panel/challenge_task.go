@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/upstream"
 )
 
 const (
@@ -193,7 +194,7 @@ func (t *chalTask) fillRetryLocked(s *chalJob) {
 func chalGap(action string) time.Duration {
 	lo, hi := chalGapMin, chalGapMax
 	switch action {
-	case "draw", "shop":
+	case "draw", "shop", "claim":
 		lo, hi = chalDrawGapMin, chalDrawGapMax
 	}
 	return lo + time.Duration(rand.Int63n(int64(hi-lo)+1))
@@ -218,7 +219,7 @@ func (p *Panel) ChallengeTaskStartMode(action, mode string) chalJob {
 		mode = "auto"
 	}
 	if action != "checkin" {
-		mode = "all" // 抽奖没有重试语义
+		mode = "all" // 抽奖/领奖没有重试语义
 	}
 	t := &p.chalTask
 	t.mu.Lock()
@@ -304,20 +305,27 @@ func (p *Panel) ChallengeTaskStartMode(action, mode string) chalJob {
 		// 全量模式：抽奖只跑有次数的号，打卡只跑今日未打卡的号。
 		// 否则会对 130+ 个「无次数/已打卡」的号白等一轮间隔（实测抽奖空跑 142 个号要 6 分钟）。
 		if hasRow && rw.Error == "" {
-			if action == "draw" {
+			switch action {
+			case "draw":
 				if rw.Assets == nil || rw.Assets.DrawCount <= 0 {
 					skipped++
 					continue
 				}
-			} else {
+			case "claim":
+				if rw.RewardsAvailable <= 0 {
+					skipped++
+					continue
+				}
+				pendingCount++ // 有可领阶段奖励的账号数
+			default: // checkin
 				if rw.TodayStatus == "checked" {
 					skipped++
 					continue
 				}
 				pendingCount++
 			}
-		} else if action == "checkin" {
-			pendingCount++ // 快照里缺这号（或它有 error）：按未打卡算
+		} else if action == "checkin" || action == "claim" {
+			pendingCount++ // 快照里缺这号（或它有 error）：按待处理算
 		}
 		uids = append(uids, st.UID)
 	}
@@ -338,7 +346,7 @@ func (p *Panel) ChallengeTaskStartMode(action, mode string) chalJob {
 		return di < dj
 	})
 	lo, hi := chalGapMin, chalGapMax
-	if action == "draw" {
+	if action == "draw" || action == "claim" {
 		lo, hi = chalDrawGapMin, chalDrawGapMax
 	}
 	t.mu.Lock()
@@ -554,6 +562,9 @@ func (p *Panel) runChallengeOne(action, uid string) (int, int, int, string) {
 	if action == "draw" {
 		return p.runChallengeDraw(a)
 	}
+	if action == "claim" {
+		return p.runChallengeClaim(a)
+	}
 	res, err := p.cfg.Upstream.ChallengeCheckin(a)
 	if err != nil {
 		msg := "打卡失败：" + publicErr(err)
@@ -585,6 +596,50 @@ func (p *Panel) runChallengeOne(action, uid string) (int, int, int, string) {
 	default:
 		return 0, 0, 1, "打卡未成功（" + res.Status + "）" + orEmpty(res.Error)
 	}
+}
+
+// runChallengeClaim 领取该账号所有可领的阶段奖励（available 且未领、未售罄）。
+// 返回 (成功领到的档位数, 跳过数, 失败数, 摘要)：
+//   - 无可领档位 → 跳过；
+//   - 领取接口报错 → 失败（原因进重试队列）；
+//   - 成功 → 成功数（多档位一次领完，如 3 天档 + 7 天档）。
+func (p *Panel) runChallengeClaim(a *auth.Auth) (int, int, int, string) {
+	rws, err := p.cfg.Upstream.ChallengeRewards(a)
+	if err != nil {
+		return 0, 0, 1, "查询阶段奖励失败：" + publicErr(err)
+	}
+	var claimable []upstream.ChallengeReward
+	for _, rw := range rws {
+		if rw.Available && !rw.Claimed && !rw.SoldOut {
+			claimable = append(claimable, rw)
+		}
+	}
+	if len(claimable) == 0 {
+		return 0, 1, 0, "无可领阶段奖励，跳过"
+	}
+	okN := 0
+	lastPrize := ""
+	var firstErr error
+	for i, rw := range claimable {
+		if i > 0 && !p.chalSleep(chalGap("claim"), p.chalStopCh()) {
+			break
+		}
+		if _, err := p.cfg.Upstream.ChallengeClaimReward(a, rw.ID); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			break
+		}
+		okN++
+		lastPrize = rw.PrizeName
+	}
+	if firstErr != nil && okN == 0 {
+		return 0, 0, 1, "领取阶段奖励失败：" + publicErr(firstErr)
+	}
+	if firstErr != nil {
+		return okN, 0, 1, "领取 " + itoa(okN) + " 档，随后失败：" + publicErr(firstErr)
+	}
+	return okN, 0, 0, "领取 " + itoa(okN) + " 档" + prizeSuffix(lastPrize)
 }
 
 // runChallengeDraw 抽完该账号所有可用次数（单号最多 chalMaxDrawsPerAccount 次）。
@@ -651,8 +706,11 @@ func closedChan() chan struct{} {
 }
 
 func actionLabel(a string) string {
-	if a == "draw" {
+	switch a {
+	case "draw":
 		return "抽奖"
+	case "claim":
+		return "领奖"
 	}
 	return "打卡"
 }
