@@ -330,3 +330,13 @@ func TestChalRetryCooldownFallsBackToFullScan(t *testing.T) {
 		t.Errorf("Total = %d, want 0（已打卡跳过）", job.Total)
 	}
 }
+
+// TestChalClaimNoRewardsSkipped：无可领阶段奖励的号在批量领奖里跳过（ineligible 不算失败）。
+func TestChalClaimNoRewardsSkipped(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	// u-1 的阶段奖励接口返回 34 不可领、35 可领 → 应算 1 个成功档位。
+	okN, skipN, failedN, msg := pn.runChallengeClaim(pn.cfg.Pool.AuthByUID("u-1"))
+	if okN != 1 || skipN != 0 || failedN != 0 {
+		t.Errorf("runChallengeClaim = (%d,%d,%d) %q, want (1,0,0)", okN, skipN, failedN, msg)
+	}
+}

@@ -496,9 +496,9 @@ func (p *Panel) accountChallengeRecords(w http.ResponseWriter, r *http.Request) 
 // ── 批量任务（打卡 / 抽奖）────────────────────────────────────────────
 
 // challengeTaskStart 启动批量任务：POST /panel/api/challenge/task/start
-// body {action:"checkin"|"draw", mode:"auto"|"all"|"retry"}
+// body {action:"checkin"|"draw"|"claim", mode:"auto"|"all"|"retry"}
 // mode 仅对打卡生效（默认 auto：有可自动重试的失败号就只重试，否则全量扫描；
-// all=全量扫描今日未打卡；retry=只重试失败号）。抽奖永远全量。
+// all=全量扫描今日未打卡；retry=只重试失败号）。抽奖/领奖永远全量。
 func (p *Panel) challengeTaskStart(w http.ResponseWriter, r *http.Request) {
 	body := struct {
 		Action string `json:"action"`
@@ -506,8 +506,8 @@ func (p *Panel) challengeTaskStart(w http.ResponseWriter, r *http.Request) {
 	}{}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
 	action := body.Action
-	if action != "checkin" && action != "draw" {
-		writeErr(w, http.StatusBadRequest, "action 必须是 checkin 或 draw")
+	if action != "checkin" && action != "draw" && action != "claim" {
+		writeErr(w, http.StatusBadRequest, "action 必须是 checkin、draw 或 claim")
 		return
 	}
 	if body.Mode != "" && body.Mode != "auto" && body.Mode != "all" && body.Mode != "retry" {

@@ -3247,6 +3247,7 @@ function chalTaskRender(job) {
   const running = !!(job && job.running);
   $('btnChalCheckinAll').disabled = running;
   $('btnChalDrawAll').disabled = running;
+  $('btnChalClaimAll').disabled = running;
   if (idle) {
     bar.hidden = true;
     const b0 = $('btnChalCheckinAll');
@@ -3270,7 +3271,7 @@ function chalTaskRender(job) {
   bar.classList.toggle('done', !job.running && !job.aborted);
   bar.classList.toggle('err', !job.running && !!job.aborted);
   const shopTask = String(job.action || '').startsWith('shop:');
-  const label = shopTask ? '兑换' : (job.action === 'draw' ? '抽奖' : '打卡');
+  const label = shopTask ? '兑换' : (job.action === 'draw' ? '抽奖' : (job.action === 'claim' ? '领奖' : '打卡'));
   let txt;
   if (job.running) {
     const cur = job.current ? String(job.current).split(' · ')[0] : '';
@@ -3315,7 +3316,7 @@ async function chalTaskPoll() {
   if (!job.running) {
     if (chalTimer) { clearInterval(chalTimer); chalTimer = null; }
     if (wasRunning) {
-      toast('批量' + (String(job.action || '').startsWith('shop:') ? '兑换' : (job.action === 'draw' ? '抽奖' : '打卡')) + '结束：成功 ' + (job.ok || 0) +
+      toast('批量' + (String(job.action || '').startsWith('shop:') ? '兑换' : (job.action === 'draw' ? '抽奖' : (job.action === 'claim' ? '领奖' : '打卡'))) + '结束：成功 ' + (job.ok || 0) +
         ' · 跳过 ' + (job.skipped || 0) + ' · 失败 ' + (job.failed || 0) +
         (job.aborted ? '（已中止）' : ''), job.aborted || job.failed ? 'err' : 'ok');
       loadChallenge(true); // 任务改动了服务端状态，强制同步一次
@@ -3365,12 +3366,14 @@ async function chalTaskStart(action, mode) {
     toast('兑换批量任务在跑（' + shopJobSnap.done + '/' + shopJobSnap.total + '），等它结束再操作', 'err');
     return;
   }
-  const label = action === 'draw' ? '抽奖' : '打卡';
+  const label = action === 'draw' ? '抽奖' : (action === 'claim' ? '领奖' : '打卡');
   const tip = action === 'draw'
     ? '批量抽奖：串行抽掉所有账号的可用抽奖次数（每次间隔 1.5~3 秒）。确认开始？'
-    : (mode === 'retry'
-      ? '重试失败账号：只重试当前可自动重试的失败账号（风控冷却中、连续失败达阈值的顽固号已排除）。确认开始？'
-      : '批量打卡：串行给今日未打卡的账号打卡（每号一次模型生成，号间 3~6 秒；始终全量扫描，不受失败队列影响；瞬时失败自动重试 1 次）。确认开始？');
+    : (action === 'claim'
+      ? '批量领奖：串行给所有有可领阶段奖励的账号领奖（每号一次，号间 1.5~3 秒；已领的自动跳过）。确认开始？'
+      : (mode === 'retry'
+        ? '重试失败账号：只重试当前可自动重试的失败账号（风控冷却中、连续失败达阈值的顽固号已排除）。确认开始？'
+        : '批量打卡：串行给今日未打卡的账号打卡（每号一次模型生成，号间 3~6 秒；始终全量扫描，不受失败队列影响；瞬时失败自动重试 1 次）。确认开始？'));
   if (!confirm(tip)) return;
   try {
     const d = await api('challenge/task/start', { method: 'POST', body: JSON.stringify({ action, mode: mode || 'all' }) });
@@ -4022,6 +4025,7 @@ function grantsMsg(gs) {
   };
   $('btnChalCheckinAll').onclick = () => chalTaskStart('checkin', 'all');
   $('btnChalDrawAll').onclick = () => chalTaskStart('draw');
+  $('btnChalClaimAll').onclick = () => chalTaskStart('claim');
   $('btnChalStop').onclick = chalTaskStop;
   $('btnChalClose').onclick = () => $('chalVeil').classList.remove('on');
   // 顽固失败弹层：点「处理」跳该号详情，用户可手动打卡或查原因。
