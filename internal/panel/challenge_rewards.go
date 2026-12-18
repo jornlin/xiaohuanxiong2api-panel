@@ -269,7 +269,32 @@ func (p *Panel) chalRewardOne(uid, nick, phone string) chalRewardOne {
 		// 记在 partial 里只做提示，不能当整号失败。
 		one.partial = "奖励单缺失（" + shortErr(orderErr) + "），已用抽奖记录兜底"
 	}
-	seen := map[string]bool{} // 按 "名称+时间" 去重（抽奖记录没有 id）
+	// 去重：抽奖记录与奖励单是**同一笔抽奖的两个视图**（奖励单信息更全），
+	// 两边时间戳差几毫秒（订单 09:52:53.522787 / 抽奖记录 09:52:53.520479），
+	// 精确比字符串永远对不上 → 每笔抽奖都显示两遍（一遍有码一遍无码）。
+	// 所以按「奖品名 + 与已收录条目的时间差 ≤2 秒」判重：奖励单先入，抽奖记录只补没有的。
+	type seenItem struct {
+		name string
+		at   time.Time
+	}
+	var seenList []seenItem
+	dupeOf := func(name, at string) bool {
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return false // 解析不了的时间不参与判重（宁可多展示也别误删）
+		}
+		for _, s := range seenList {
+			if s.name == name && absDuration(s.at.Sub(t)) <= 2*time.Second {
+				return true
+			}
+		}
+		return false
+	}
+	remember := func(name, at string) {
+		if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
+			seenList = append(seenList, seenItem{name: name, at: t})
+		}
+	}
 	for _, o := range orders {
 		d := chalRewardDetail{
 			UID: uid, Nickname: nick, Phone: phone,
@@ -300,16 +325,15 @@ func (p *Panel) chalRewardOne(uid, nick, phone string) chalRewardOne {
 		if img != "" && d.PrizeName != "" {
 			one.images[d.PrizeName] = img
 		}
-		seen[d.PrizeName+"|"+d.ObtainedAt] = true
+		remember(d.PrizeName, d.ObtainedAt)
 		one.items = append(one.items, d)
 	}
 	// 抽奖记录：奖励单里没有的补上（奖励单可能因类型/时延缺失）。
 	for _, rw := range recs {
-		key := rw.PrizeName + "|" + rw.CreatedAt
-		if seen[key] {
+		if dupeOf(rw.PrizeName, rw.CreatedAt) {
 			continue
 		}
-		seen[key] = true
+		remember(rw.PrizeName, rw.CreatedAt)
 		one.items = append(one.items, chalRewardDetail{
 			UID: uid, Nickname: nick, Phone: phone,
 			PrizeName:   rw.PrizeName,
@@ -321,6 +345,25 @@ func (p *Panel) chalRewardOne(uid, nick, phone string) chalRewardOne {
 	}
 	sort.SliceStable(one.items, func(i, j int) bool { return one.items[i].ObtainedAt > one.items[j].ObtainedAt })
 	return one
+}
+
+// isStageReward 判断一条明细是否阶段奖励：source_type=checkin 的奖励单
+// （上游对「累计打卡 3 天」这类订单写 source_type=checkin，source_label 是
+// 奖励单自带的 text，如「累计打卡3天」，不一定等于「阶段奖励」），或 label 已标成阶段奖励。
+func isStageReward(it chalRewardDetail) bool {
+	switch it.Source {
+	case "checkin", "stage", "stage_reward", "checkin_reward":
+		return true
+	}
+	return it.SourceLabel == "阶段奖励"
+}
+
+// absDuration 返回时长绝对值（比较毫秒级时间差用）。
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
 }
 
 // shortErr 取错误摘要（一行，最多 80 字符），给汇总页的错误提示用。
@@ -394,7 +437,7 @@ func aggregatePrizes(items []chalRewardDetail, images map[string]string) []chalP
 		p.Count++
 		if it.Source == "lottery" {
 			p.LotteryCount++
-		} else if it.SourceLabel == "阶段奖励" {
+		} else if isStageReward(it) {
 			p.StageCount++
 		}
 		if it.NutAmount > 0 {
@@ -451,11 +494,12 @@ func aggregateSummary(totalAccounts, errCount int, items []chalRewardDetail) cha
 	now := time.Now()
 	for _, it := range items {
 		withSet[it.UID] = true
-		s.LotteryCount++
 		if it.Source == "lottery" || it.SourceLabel == "抽奖获得" {
-			s.TotalCount++
+			s.LotteryCount++
+			s.TotalCount++ // 抽奖来源条数（与 orders 口径一致；不再把阶段奖励也累加进来）
 		}
-		if it.SourceLabel == "阶段奖励" {
+		// 阶段奖励：来源是 checkin（累计打卡领的阶段奖励单），或 source_label 已标成阶段奖励。
+		if isStageReward(it) {
 			s.StageCount++
 		}
 		if it.NutAmount > 0 {
