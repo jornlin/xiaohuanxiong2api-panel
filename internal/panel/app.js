@@ -126,7 +126,7 @@ function pgApply(tbId, key, list) {
 
 /* 列排序：点表头切升/降序；DESC_FIRST 里的列首次点击从大到小。 */
 const SORT = {};
-const DESC_FIRST = new Set(['credits', 'ok', 'err_total', 'inflight', 'usage', 'last',
+const DESC_FIRST = new Set(['credits', 'ok', 'err_total', 'inflight', 'usage', 'last', 'pw',
   'latency', 'tokens', 'invitees', 'granted', 'remaining', 'reqs']);
 function sortState(key, defField, defDir) {
   if (!SORT[key]) SORT[key] = { field: defField, dir: defDir };
@@ -637,6 +637,7 @@ const ACC_SORT = {
   inflight: a => Number(a.in_flight || 0),
   usage: a => Number((a.usage && a.usage.total_tokens) || 0),
   last: a => a.last_success || '',
+  pw: a => (a.has_password ? 1 : 0),
 };
 
 // 账号筛选：搜索（昵称/手机号/UID）+ 状态 + 到期，三种条件叠加。
