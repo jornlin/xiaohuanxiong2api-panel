@@ -162,6 +162,13 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
 button.xs { padding: 3.5px 9px; font-size: 12.5px; border-radius: 6px; }
 /* 图标按钮：flex 居中。默认 inline-block 时 SVG 坐在文字基线上，行盒的下沉空间全落在图标下方（实测上 8 / 下 14.7）。 */
 button.icon { padding: 7px 9px; display: inline-flex; align-items: center; justify-content: center; }
+button.iconbtn {
+  border: 0; background: transparent; padding: 4px; border-radius: 6px; color: var(--ink-3);
+  display: inline-flex; align-items: center; justify-content: center; line-height: 1; vertical-align: middle;
+  transition: color .12s, background .12s;
+}
+button.iconbtn:hover:not(:disabled) { color: var(--ink); background: var(--surface-2); border-color: transparent; }
+button.iconbtn svg { display: block; }
 input, select {
   font: inherit; color: var(--ink); background: var(--surface-2);
   border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; width: 100%;
@@ -1281,13 +1288,13 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             <th data-sort="nick">账号</th><th data-sort="status">状态</th><th data-sort="credits">积分</th>
             <th data-sort="expire" title="最早会作废的那批积分的到期时刻（积分流水里的每日发放批次）；上游余额接口不返回到期，空的=流水里查不到未过期批次">积分到期</th>
             <th data-sort="token" title="access token 到期时刻：过期后这个号需要重新登录/换票">Token 到期</th>
-            <th title="IAM 登录密码（用于密码登录续期）：👁 查看 / ✎ 填写">密码</th>
             <th class="num" data-sort="usage">用量</th>
             <th class="num" data-sort="inflight" title="当前正在处理的请求数">在途</th>
             <th class="num" data-sort="ok" title="累计成功 / 失败（自记录起）">成功 / 失败</th>
             <th class="num" data-sort="err" title="连续失败次数（达阈值触发熔断/降权）">连续错误</th>
             <th title="该账号专属设备 ID（一账号一设备，生成后固定）">设备 ID</th>
-            <th data-sort="last">最近成功</th><th class="c-acts"></th>
+            <th data-sort="last">最近成功</th>
+            <th title="IAM 登录密码（用于密码登录续期）">密码</th><th class="c-acts"></th>
           </tr></thead>
           <tbody id="accBody"></tbody>
         </table>

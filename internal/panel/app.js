@@ -711,16 +711,19 @@ function credCell2(a) {
   return out;
 }
 
-// pwCell 账号行「密码」列：已保存密码显示掩码 + 小眼睛（点开按需拉取明文）；
-// 未保存密码显示「未设置」+ 铅笔（点开填写该账号已有密码，会先校验有效性）。
+// pwCell 账号行「密码」列：已保存密码显示掩码 + 眼睛图标（点开按需拉取明文）；
+// 未保存密码显示「未设置」+ 铅笔图标（点开填写该账号已有密码，会先校验有效性）。
+const ICON_EYE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const ICON_EYE_OFF = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.5 0-10-7-10-7a20.3 20.3 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a20.3 20.3 0 0 1-3.17 4.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M2 2l20 20"/></svg>';
+const ICON_PENCIL = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
 function pwCell(a) {
   const uid = String(a.uid);
   if (a.has_password) {
     return '<span class="pw-text" data-pwtext="' + esc(uid) + '">••••••</span>' +
-      '<button class="xs ghost" data-a="show-password" data-u="' + esc(uid) + '" title="查看 / 隐藏密码">👁</button>';
+      '<button class="iconbtn" data-a="show-password" data-u="' + esc(uid) + '" title="查看密码">' + ICON_EYE + '</button>';
   }
   return '<span class="tag mute">未设置</span>' +
-    '<button class="xs ghost" data-a="password" data-u="' + esc(uid) + '" title="填写该账号已有密码（先用密码登录校验有效性，成功即保存并续期）">✎</button>';
+    '<button class="iconbtn" data-a="password" data-u="' + esc(uid) + '" title="填写密码（先用密码登录校验有效性，成功即保存并续期）">' + ICON_PENCIL + '</button>';
 }
 
 function renderAccounts(list) {
@@ -787,7 +790,6 @@ function renderAccounts(list) {
       '<td class="cred2" title="' + esc(credTitle(a)) + '">' + credCell2(a) + '</td>' +
       '<td>' + expCellRich(a) + '</td>' +
       '<td class="num" style="color:var(--ink-3)">' + (a.token_expires_at ? esc(expCellText(a.token_expires_at)) : '—') + '</td>' +
-      '<td class="pwcell" style="white-space:nowrap">' + pwCell(a) + '</td>' +
       usageCell(a.usage) +
       '<td class="num">' + (a.in_flight || 0) + '</td>' +
       '<td class="num" title="累计成功 / 失败（自记录起）">' + (a.success_count || 0) +
@@ -795,6 +797,7 @@ function renderAccounts(list) {
       '<td class="num"' + (a.err_count ? ' style="color:var(--bad)"' : ' style="color:var(--ink-3)"') + '>' + (a.err_count || 0) + '</td>' +
       '<td><span class="dev" title="' + esc(a.device_id || '未分配') + '">' + esc((a.device_id || '—').slice(0, 8)) + '</span></td>' +
       '<td class="num" style="color:var(--ink-3)">' + ago(a.last_success) + '</td>' +
+      '<td class="pwcell" style="white-space:nowrap">' + pwCell(a) + '</td>' +
       '<td class="c-acts"><div class="acts">' +
         '<button class="xs" data-a="checkin" data-u="' + esc(uid) + '">签到</button>' +
         '<button class="xs" data-a="daily-claim" data-u="' + esc(uid) + '" title="领取今日每日积分（需阿里云验证，无感自动通过；领取后 7 天有效）">领积分</button>' +
@@ -4153,7 +4156,7 @@ function grantsMsg(gs) {
     if (a === 'show-password') {
       const cell = b.parentElement && b.parentElement.querySelector('.pw-text');
       if (!cell) return;
-      if (cell.dataset.shown === '1') { cell.textContent = '••••••'; cell.dataset.shown = ''; b.title = '查看密码'; return; }
+      if (cell.dataset.shown === '1') { cell.textContent = '••••••'; cell.dataset.shown = ''; b.title = '查看密码'; b.innerHTML = ICON_EYE; return; }
       b.disabled = true;
       try {
         const d = await api('accounts/' + encodeURIComponent(u) + '/password');
@@ -4161,6 +4164,7 @@ function grantsMsg(gs) {
         cell.dataset.shown = '1';
         cell.title = d.password || '';
         b.title = '隐藏密码';
+        b.innerHTML = ICON_EYE_OFF;
       } catch (e) { toast(e.message, 'err'); }
       finally { b.disabled = false; }
       return;
