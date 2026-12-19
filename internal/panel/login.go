@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -570,7 +571,19 @@ func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) 
 	if creds.UID == "" {
 		return "", "", errors.New("上游没有返回用户标识，无法保存账号")
 	}
+	p.saveMu.Lock()
+	defer p.saveMu.Unlock()
 	creds.FilePath = p.cfg.AuthDir + "/" + auth.FileNameFor(creds.UID)
+	// 重新登录（同 uid 再入池）：新的换票凭证没有历史密码/手机号/设备 ID 等字段，
+	// 直接用新凭证覆盖会把已保存的密码冲掉。先把旧凭证里的这些字段继承过来
+	// （手机号/密码优先用旧的；新凭证没有的才补）。
+	if old := p.cfg.Pool.AuthByUID(creds.UID); old != nil {
+		creds.InheritCredentialsFrom(old)
+	} else if raw, rerr := os.ReadFile(creds.FilePath); rerr == nil {
+		if oldAuth, perr := auth.Parse(raw); perr == nil {
+			creds.InheritCredentialsFrom(oldAuth)
+		}
+	}
 	// 授权码/浏览器授权入池的号没有 loginid：顺手查一次 user_info 补手机号
 	// （一次只读请求；失败不阻断入池，之后可用面板「补全手机号」重试）。
 	if phone, _ := creds.PhoneValue(); phone == "" {
@@ -593,6 +606,11 @@ func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) 
 		p.cfg.Pool.Enable(creds.UID)
 	}
 	log.Printf("panel: 账号已入池 uid=%s realm=%s", creds.UID, creds.Realm())
+	// 入池后自动给该号初始化 IAM 密码（随机密码 → 设密码 → 立即密码登录换新票 → 写入
+	// auths/{uid}.json 的 password 字段），后续续期与面板查看都靠它。异步执行不阻塞入池；
+	// 已有保存密码的号直接跳过（重登不会覆盖旧密码）。上游拒绝重设（已设过密码）时只记日志，
+	// 由面板「填写密码」人工补。
+	p.scheduleAutoPassword(creds.UID)
 	// 入池后立刻异步领一次性礼包（桌面端/移动端各 3000）：不等下一轮定时任务。
 	// 与签到轮共用 checkinLock；遇到 ErrRoundBusy 会退避重试（见下）。
 	if p.cfg.Scheduler != nil {

@@ -5,6 +5,8 @@ package scheduler
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -511,7 +513,10 @@ type BalanceRun struct {
 // 不是「一口气全发」。
 func (s *Scheduler) RunBalanceRefreshPaced(pace Pace) BalanceRun {
 	pace = pace.Normalize()
-	type job struct{ uid string; a *auth.Auth }
+	type job struct {
+		uid string
+		a   *auth.Auth
+	}
 	jobs := make([]job, 0, 64)
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled {
@@ -536,7 +541,7 @@ func (s *Scheduler) RunBalanceRefreshPaced(pace Pace) BalanceRun {
 	// 这样无论账号多少，同时在途数都不会超过 Concurrency。
 	sem := make(chan struct{}, pace.Concurrency)
 	var wg sync.WaitGroup
-for i, j := range jobs {
+	for i, j := range jobs {
 		if i > 0 {
 			gap := pace.Gap()
 			if gap > 0 {
@@ -1217,11 +1222,13 @@ func (s *Scheduler) CatchUp() {
 // passwordRenewSkew 密码续期窗口：token 剩余不足这么久（或已过期）就用保存的密码重新登录换新票。
 const passwordRenewSkew = 7 * 24 * time.Hour
 
-// runPasswordRenewLoop 每小时扫一次：有保存密码、且 token 快到期/已过期的账号用密码登录续期。
+// runPasswordRenewLoop 每小时扫一次：有保存密码、且 token 快到期/已过期的账号用密码登录续期；
+// 同时给还没有保存密码、token 仍有效的账号自动初始化密码（设随机密码 → 立即密码登录换新票）。
 // IAM token 30 天固定有效期、无 refresh（旧 refresh 对 IAM 是空操作），这是唯一的自动续期路径。
 func (s *Scheduler) runPasswordRenewLoop(ctx context.Context) {
-	// 启动后先扫一遍（有快到期/已过期的号立即续期），之后每小时一次。
+	// 启动后先扫一遍（有快到期/已过期的号立即续期，没密码的号补设），之后每小时一次。
 	s.RunPasswordRenew()
+	s.RunAutoPasswordInit()
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -1230,8 +1237,114 @@ func (s *Scheduler) runPasswordRenewLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			s.RunPasswordRenew()
+			s.RunAutoPasswordInit()
 		}
 	}
+}
+
+// RunAutoPasswordInit 扫全池：给**还没有保存密码**且 token 仍有效（未过期）的账号自动初始化
+// 密码 —— 与面板单号「设密码续期」同一条协议：随机密码 → PUT password/set → 马上密码登录
+// 换新票 → 写回 auths/{uid}.json 的 password 字段（0600）。
+//
+// 为什么放在调度器而不是只在入池处：入池自动设密码可能因网络抖动/当时的礼包锁失败，
+// 或老账号本来就没设过；每小时扫一遍兜底，直到每个号都有保存密码。串行 + 号间 150ms，
+// 避免同时在途打 IAM 域（上游对高频请求会 403/429）。
+//
+// 返回 (新设密码数, 跳过数, 失败数)。
+func (s *Scheduler) RunAutoPasswordInit() (set, skipped, failed int) {
+	if s.cfg.Pool == nil || s.cfg.Upstream == nil {
+		return 0, 0, 0
+	}
+	now := time.Now().UnixMilli()
+	for _, st := range s.cfg.Pool.List() {
+		if st.Disabled {
+			skipped++
+			continue
+		}
+		a := s.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			skipped++
+			continue
+		}
+		if a.PasswordValue() != "" {
+			skipped++
+			continue
+		}
+		phone, nation := a.PhoneValue()
+		if strings.TrimSpace(phone) == "" {
+			skipped++
+			continue
+		}
+		if exp := a.ExpiresAtValue(); exp > 0 && exp < now {
+			skipped++
+			continue
+		}
+		pw, err := randomPasswordForInit()
+		if err != nil {
+			failed++
+			continue
+		}
+		if err := s.cfg.Upstream.SetPassword(a, pw); err != nil {
+			if errors.Is(err, upstream.ErrPasswordAlreadySet) {
+				// 上游已有密码但本地没保存：只能等人工「填写密码」，不算失败。
+				// 记一次日志即可（面板密码列已显示「未设置」提示需人工填）。
+				log.Printf("[auto-pass] uid=%s 上游已设过密码，无法自动重设（需人工「填写密码」）", st.UID)
+				skipped++
+				continue
+			}
+			if errors.Is(err, upstream.ErrPasswordInvalid) {
+				// 极端：上游把设密码的 401 错判成密码无效；按失败处理但不算风控。
+				failed++
+				log.Printf("[auto-pass] 设密码被拒 uid=%s: %v", st.UID, err)
+				continue
+			}
+			failed++
+			log.Printf("[auto-pass] 设密码失败 uid=%s: %v", st.UID, err)
+			time.Sleep(400 * time.Millisecond) // 轻退避，不连环打
+			continue
+		}
+		// 设密码后旧 token 立刻失效，必须马上密码登录换新票并保存密码。
+		fresh, err := s.cfg.Upstream.LoginWithPassword(nation, phone, pw)
+		if err != nil {
+			failed++
+			log.Printf("[auto-pass] 设密码后密码登录失败 uid=%s（密码=%s）: %v", st.UID, pw, err)
+			continue
+		}
+		if fresh.UID != "" && a.UID != "" && fresh.UID != a.UID {
+			failed++
+			log.Printf("[auto-pass] 密码登录返回了不同账号 uid=%s", st.UID)
+			continue
+		}
+		a.SetTokens(fresh.JWT(), fresh.JWT(), fresh.ExpiresAtValue())
+		a.SetPasswordValue(pw)
+		if err := a.SaveAtomic(); err != nil {
+			failed++
+			log.Printf("[auto-pass] 密码落盘失败 uid=%s: %v", st.UID, err)
+			continue
+		}
+		s.cfg.Pool.ClearSessionDead(st.UID)
+		if cur, ok := s.cfg.Pool.Status(st.UID); ok && cur.Disabled {
+			s.cfg.Pool.Enable(st.UID)
+		}
+		set++
+		log.Printf("[auto-pass] 新号自动设密码并续期 uid=%s 到期=%s", st.UID,
+			time.Unix(a.ExpiresAtValue()/1000, 0).Format("2006-01-02 15:04"))
+		time.Sleep(150 * time.Millisecond)
+	}
+	if set > 0 || failed > 0 {
+		log.Printf("[auto-pass] 本轮自动设密码：新设 %d，跳过 %d，失败 %d", set, skipped, failed)
+	}
+	return set, skipped, failed
+}
+
+// randomPasswordForInit 生成满足上游密码策略的随机密码（8-32 位、含大小写/数字/符号）。
+// 与 panel.genPassword 同格式（Xhx-<8hex>-Aa9）：长度 16，大小写数字齐全。
+func randomPasswordForInit() (string, error) {
+	var b [4]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "Xhx-" + hex.EncodeToString(b[:]) + "-Aa9", nil
 }
 
 // RunPasswordRenew 扫全池：有保存密码且 token 剩余 < passwordRenewSkew 的账号，密码登录换新票。

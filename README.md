@@ -106,6 +106,20 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 入池（saveAccount）后异步调用 `ClaimNewcomerNow` 领一次性新手礼包：桌面端 + 移动端各 3000 分，
 加注册礼包 3000 分合计 **9000**（注册礼包由上游注册时服务端发）。
 
+**入池自动设密码（2026-12-19 起）**：所有入池路径（扫码/短信/授权回调/导入凭证/重登）都走
+`saveAccount`，入池后自动给还没有保存密码的账号设随机密码并保存：
+
+1. 生成随机密码 `Xhx-<8hex>-Aa9`（满足上游密码策略）
+2. `PUT /api/iam/v1/account/password/set`（设完旧 token 立刻失效）
+3. 紧接着 `POST /api/iam/v1/auth/login/password/phone` 密码登录换一张新的 30 天 IAM token
+4. 密码 + 新票写回 `auths/<uid>.json`（0600，明文 `password` 字段，后续自动续期与面板「小眼睛」查看都靠它）
+
+边界：账号之前**已经设过密码**（上游 `password_status=set`）时上游拒绝重设 → 不改密码、只记日志，
+面板「密码」列显示未设置，需人工用 ✎「填写密码」补；token 已过期/缺手机号的号跳过。
+重新登录同 uid 时 `saveAccount` 先继承旧凭证里的 `password/phone/device_id/invited_by`
+（不会用新票把旧密码冲掉）。调度器 `runPasswordRenewLoop` 每小时还会兜底扫一遍：
+没保存密码且 token 仍有效的号自动补设（与入池同一条链路）。
+
 **半自动登录脚本**：`scripts/xhx_login_flow.py`（只用标准库）把「发起授权 → 浏览器登录 →
 提交回调 → 入池 → 核对新手任务」串成一条命令，浏览器里那几步（过验证、收验证码、
 点确认授权）仍然由人完成——发码要阿里云无痕验证的令牌，服务端拿不到，这步无法自动化。
@@ -204,7 +218,9 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 - 「设密码续期」`POST /panel/api/accounts/{uid}/set-password`（随机密码 → 设密码 → 立刻密码登录续期）
 - 「密码续期」`POST /panel/api/accounts/{uid}/renew-password`（用已保存密码续期）
 - 「批量设密码」`POST /panel/api/accounts/renew-all`（有密码的续期；无密码且 token 有效的设密码续期；其余列 manual）
-- 调度器 `runPasswordRenewLoop`：启动即扫 + 每小时扫，已保存密码且 token 剩余 <7 天的号自动密码登录续期；请求前预刷新（`handler.renewTokenIfNeeded`）也走密码登录
+- 「自动设密码」`POST /panel/api/accounts/{uid}/auto-password`（单号：未保存密码则设随机密码+立即密码登录，已保存则直接返回）与 `POST /panel/api/accounts/auto-password-all`（全池：只给未保存密码的有效号补设；已保存的跳过）
+- 入池自动设密码：`saveAccount` 入池后异步走同一套 `autoInitAccountPassword`（见上）
+- 调度器 `runPasswordRenewLoop`：启动即扫 + 每小时扫——已保存密码且 token 剩余 <7 天的号自动密码登录续期；**没保存密码且 token 仍有效的号自动设密码**（`RunAutoPasswordInit` 兜底）；请求前预刷新（`handler.renewTokenIfNeeded`）也走密码登录
 
 ### 一账号一设备 ID（这是不可妥协的）
 

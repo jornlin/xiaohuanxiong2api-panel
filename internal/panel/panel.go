@@ -94,6 +94,14 @@ type Panel struct {
 	chalTask chalTask
 	// chalShop 兑换商店（2026-winter 坚果商店）全池快照缓存（3 分钟）。
 	chalShop chalShopState
+
+	// pwInitMu 入池自动设密码的单飞锁：同一 uid 的「设密码 → 密码登录 → 落盘」不能被
+	// 入池异步任务 / 调度器每小时兜底 / 面板按钮三路并发打（设过一次后上游会拒重设，
+	// 并发还会互相顶掉刚换的新票）。
+	pwInitMu sync.Mutex
+	// saveMu 串行化 saveAccount（落盘 + Pool.Add）：同 uid 并发入池时，
+	// 「继承旧密码 → 写盘 → 入池」必须原子，否则两条路径会互相覆盖刚写进去的密码。
+	saveMu sync.Mutex
 }
 
 // New 构建面板。Logs 为空时自建一个环，但 main 应传入和标准日志共用的那个。
@@ -166,6 +174,9 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/password", p.withAuth(p.accountPassword))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/renew-password", p.withAuth(p.accountRenewPassword))
 	p.mux.HandleFunc("POST /panel/api/accounts/renew-all", p.withAuth(p.renewAllPasswords))
+	// 入池自动设密码的手动入口：单号补设 / 全池补设（见 password.go autoInitAccountPassword）
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/auto-password", p.withAuth(p.accountAutoPassword))
+	p.mux.HandleFunc("POST /panel/api/accounts/auto-password-all", p.withAuth(p.autoPasswordAll))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/json", p.withAuth(p.accountCredential))
 	// 账号专属设备标识（一账号一设备，生成后固定；上游按设备绑定活跃会话）。
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
@@ -309,12 +320,12 @@ type accountRow struct {
 	// 上游按设备绑定活跃会话，两个号共用同一设备 ID 会互相顶下线（实测 2026-12-13）。
 	DeviceID string `json:"device_id,omitempty"`
 	// 积分细分（签到/刷新时从 bills 流水 + setting_info 落盘）。
-	DailyPoints     int64 `json:"daily_points,omitempty"`   // 未过期的每日积分（7 天有效）
+	DailyPoints     int64 `json:"daily_points,omitempty"`     // 未过期的每日积分（7 天有效）
 	PermanentPoints int64 `json:"permanent_points,omitempty"` // 永久积分
-	ClaimedToday    bool  `json:"claimed_today,omitempty"` // 今日每日积分已领
-	Claimable       bool  `json:"claimable,omitempty"`    // 今日仍可领
-	ClaimKnown      bool  `json:"claim_known,omitempty"`  // 上面两个是否可信
-	DailyExpireAt   int64 `json:"daily_expire_at,omitempty"` // 最早到期（Unix 毫秒）
+	ClaimedToday    bool  `json:"claimed_today,omitempty"`    // 今日每日积分已领
+	Claimable       bool  `json:"claimable,omitempty"`        // 今日仍可领
+	ClaimKnown      bool  `json:"claim_known,omitempty"`      // 上面两个是否可信
+	DailyExpireAt   int64 `json:"daily_expire_at,omitempty"`  // 最早到期（Unix 毫秒）
 	// TokenExpiresAt access token 到期时刻（Unix 秒）。与 Status.Expire（积分包到期）不是
 	// 一回事：那个是「积分什么时候作废」，这个是「这张票还能用多久」。
 	TokenExpiresAt int64 `json:"token_expires_at,omitempty"`

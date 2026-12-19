@@ -655,7 +655,8 @@ function renderAccounts(list) {
       '<button class="xs ghost" data-a="refresh" data-u="' + esc(uid) + '">刷 token</button>',
       (a.has_password
         ? '<button class="xs ghost" data-a="renew-password" data-u="' + esc(uid) + '" title="用已保存的密码密码登录，换一张新的 30 天 IAM token">密码续期</button>'
-        : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>') +
+        : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>' +
+          '<button class="xs ghost" data-a="auto-password" data-u="' + esc(uid) + '" title="自动初始化登录密码（随机密码 → 设密码 → 立即密码登录换新票 → 保存），与入池自动设密码同一条链路">自动设密码</button>') +
       '<button class="xs ghost" data-a="password" data-u="' + esc(uid) + '" title="该账号之前已设过密码：填写原密码（会先用密码登录校验有效性，成功后保存并续期）">填写密码</button>',
       '<button class="xs ghost" data-a="cred" data-u="' + esc(uid) + '">查看凭证</button>',
     ];
@@ -3681,6 +3682,20 @@ function grantsMsg(gs) {
   };
   $('btnRenewAll').onclick = runRenewAll;
   if ($('btnSetPasswords')) $('btnSetPasswords').onclick = runRenewAll;
+  // 入池自动设密码的手动补跑：只给「未保存密码」的号补设（已保存的跳过，不续期）。
+  const runAutoPasswords = async () => {
+    if (!confirm('自动设密码（补跑）：给所有已入池但未保存密码、token 仍有效的账号设随机密码并立即密码登录续期；已保存密码的号跳过；已设过密码/已过期的号列出来等手动填。继续？')) return;
+    toast('自动设密码开始（逐号串行）…', 'ok');
+    try {
+      const r = await api('accounts/auto-password-all', { method: 'POST', body: '{}' });
+      toast('完成：新设 ' + (r.password_set || 0) + '，跳过已有 ' + (r.skipped || 0) +
+        '，需人工 ' + ((r.manual || []).length) + '，失败 ' + ((r.failed || []).length), 'ok');
+      if ((r.manual || []).length) console.log('需人工填密码的账号：', r.manual);
+    } catch (e) { toast(e.message, 'err'); }
+    loadOverview(true);
+  };
+  if ($('btnAutoPasswords')) $('btnAutoPasswords').onclick = runAutoPasswords;
+  if ($('btnAutoPasswordsMore')) $('btnAutoPasswordsMore').onclick = runAutoPasswords;
   $('btnKeepalive').onclick = async () => {
     try {
       await api('keepalive', { method: 'POST', body: '{}' });
@@ -3979,7 +3994,7 @@ function grantsMsg(gs) {
       } else if (a === 'clear-cooldown') toast('已解除冷却', 'ok');
       else if (a === 'refresh') toast('这个号的 token 已换新' + (r.expires_at
         ? '，到期 ' + new Date(r.expires_at * 1000).toLocaleString() : ''), 'ok');
-      else if (a === 'set-password' || a === 'renew-password') toast((a === 'set-password' ? '已设密码并续期' : '密码续期成功') + (r.expires_at
+      else if (a === 'set-password' || a === 'renew-password' || a === 'auto-password') toast((a === 'set-password' ? '已设密码并续期' : a === 'auto-password' ? '已自动设密码并续期' : '密码续期成功') + (r.expires_at
         ? '，到期 ' + new Date(r.expires_at).toLocaleString() : ''), 'ok');
       else if (a === 'disable') toast('已禁用', 'ok');
       else if (a === 'enable') toast('已启用', 'ok');

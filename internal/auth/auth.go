@@ -169,6 +169,33 @@ func (a *Auth) SetPasswordValue(pw string) {
 	a.mu.Unlock()
 }
 
+// InheritCredentialsFrom 重新登录（同 uid 再次入池）时从旧凭证继承持久化字段：
+// 新换到的票据本身不带密码/手机号/设备 ID/邀请码等，直接覆盖写盘会把它们冲掉。
+// 只继承「新凭证里缺失」的字段（新凭证明确带来的值优先）。
+func (a *Auth) InheritCredentialsFrom(old *Auth) {
+	if old == nil {
+		return
+	}
+	oldPw := old.PasswordValue()
+	oldPhone, oldNation := old.PhoneValue()
+	oldDevice := old.DeviceIDValue()
+	oldInvited := old.InvitedByValue()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Password == "" && oldPw != "" {
+		a.Password = oldPw
+	}
+	if a.Phone == "" && oldPhone != "" {
+		a.Phone, a.NationCode = oldPhone, oldNation
+	}
+	if a.DeviceID == "" && oldDevice != "" {
+		a.DeviceID = oldDevice
+	}
+	if a.InvitedBy == "" && oldInvited != "" {
+		a.InvitedBy = oldInvited
+	}
+}
+
 // EnsureDeviceID 返回该账号的设备标识；没有就生成一个 UUID4 并落盘。
 //
 // 必须保证「一账号一设备、生成后永不更换」：上游按设备绑定活跃会话，

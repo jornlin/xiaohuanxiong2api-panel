@@ -267,3 +267,138 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 		"manual": manual, "failed": failed,
 	})
 }
+
+// ---------------------------------------------------------------- 入池自动设密码（2026-12-19）
+
+// autoInitAccountPassword 入池后自动给还没有保存密码的账号初始化密码：
+// 随机密码 → PUT /api/iam/v1/account/password/set → **立刻**密码登录换新票 → 保存到
+// auths/{uid}.json 的 password 字段（0600，明文，供后续自动续期/面板查看）。
+//
+// 边界（上游协议决定的，代码只能如实报错）：
+//   - 账号之前已设过密码（password_status=set）→ 上游 401 AUTH_CREDENTIAL_INVALID
+//     "password status cannot be changed" → 无法重设，只能人工「填写密码」；
+//   - token 已过期 / 缺手机号 → 无法设密码，只能重新登录后再来。
+//
+// 是幂等的：已有保存密码就直接返回（重登时不会覆盖旧密码，也不会把旧 token 顶掉）。
+// 返回设好的密码；已经设过/无法设时返回 ErrPasswordAlreadySet / 其它 error。
+func (p *Panel) autoInitAccountPassword(uid string) (string, error) {
+	p.pwInitMu.Lock()
+	defer p.pwInitMu.Unlock()
+	return p.autoInitAccountPasswordLocked(uid)
+}
+
+func (p *Panel) autoInitAccountPasswordLocked(uid string) (string, error) {
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		return "", errors.New("account not found")
+	}
+	if pw := a.PasswordValue(); pw != "" {
+		return pw, nil
+	}
+	phone, nation := a.PhoneValue()
+	if strings.TrimSpace(phone) == "" {
+		return "", errors.New("该账号缺少手机号，无法设密码")
+	}
+	if exp := a.ExpiresAtValue(); exp > 0 && exp < time.Now().UnixMilli() {
+		return "", errors.New("该账号 token 已过期，无法设密码（需重新登录）")
+	}
+	pw, err := genPassword()
+	if err != nil {
+		return "", errors.New("生成密码失败: " + err.Error())
+	}
+	if err := p.cfg.Upstream.SetPassword(a, pw); err != nil {
+		if errors.Is(err, upstream.ErrPasswordAlreadySet) {
+			return "", upstream.ErrPasswordAlreadySet
+		}
+		return "", err
+	}
+	// 设密码后旧 token 立刻失效：必须马上密码登录换新票，否则账号就掉线了。
+	if _, err := p.passwordLoginAndSave(uid, phone, nation, pw); err != nil {
+		log.Printf("panel: 账号 %s 已设密码但密码登录失败（密码=%s，请手动「填写密码」或重试）: %v", uid, pw, err)
+		return pw, err
+	}
+	log.Printf("panel: 账号 %s 已自动设置密码并续期（密码已保存）", uid)
+	return pw, nil
+}
+
+// scheduleAutoPassword 入池后异步自动初始化密码（不阻塞入池响应，也不和紧接着的
+// 礼包领取挤在同一毫秒；设密码打的是 IAM 域，跟 points/grant 不是同一端点）。
+func (p *Panel) scheduleAutoPassword(uid string) {
+	if p.cfg.Upstream == nil {
+		return
+	}
+	go func() {
+		time.Sleep(1200 * time.Millisecond)
+		if _, err := p.autoInitAccountPassword(uid); err != nil {
+			if errors.Is(err, upstream.ErrPasswordAlreadySet) {
+				log.Printf("panel: 新号 %s 上游已设过密码，无法自动重设（需在面板「填写密码」）", uid)
+				return
+			}
+			log.Printf("panel: 新号 %s 自动设置密码未完成：%v", uid, err)
+		}
+	}()
+}
+
+// accountAutoPassword 手动触发单号「自动设密码」：已有密码直接回已保存；
+// 未保存 → 随机密码 → 设密码 → 立即密码登录续期。与入池自动设密码同一实现。
+//
+// POST /panel/api/accounts/{uid}/auto-password
+func (p *Panel) accountAutoPassword(w http.ResponseWriter, r *http.Request) {
+	uid, ok := p.uidFrom(w, r)
+	if !ok {
+		return
+	}
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	pw, err := p.autoInitAccountPassword(uid)
+	if err != nil {
+		if errors.Is(err, upstream.ErrPasswordAlreadySet) {
+			writeErr(w, http.StatusConflict, "该账号已设置过密码，无法直接重设；请用「填写密码」入口输入原密码（会校验有效性）")
+			return
+		}
+		writeErr(w, http.StatusBadGateway, publicErr(err))
+		return
+	}
+	st, _ := p.cfg.Pool.Status(uid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "password_set", "password": pw, "account": st, "expires_at": a.ExpiresAtValue()})
+}
+
+// autoPasswordAll 全池自动初始化：给所有**已入池但未保存密码**的账号逐个补设密码
+// （随机密码 → 设密码 → 立即密码登录 → 保存）。已保存密码的跳过；已设过密码/过期的
+// 列 manual 等人工填。串行 + 号间 150ms，避免同时打爆 IAM 域。
+//
+// POST /panel/api/accounts/auto-password-all
+func (p *Panel) autoPasswordAll(w http.ResponseWriter, r *http.Request) {
+	type item struct {
+		UID   string `json:"uid"`
+		Error string `json:"error,omitempty"`
+	}
+	set, skipped := 0, 0
+	manual := []string{}
+	failed := []item{}
+	for _, st := range p.cfg.Pool.List() {
+		a := p.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			continue
+		}
+		if a.PasswordValue() != "" {
+			skipped++
+			continue
+		}
+		_, err := p.autoInitAccountPassword(st.UID)
+		switch {
+		case err == nil:
+			set++
+		case errors.Is(err, upstream.ErrPasswordAlreadySet):
+			manual = append(manual, st.UID)
+		default:
+			failed = append(failed, item{st.UID, publicErr(err)})
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	log.Printf("panel: 全池自动设密码完成：新设 %d，跳过已有 %d，需人工 %d，失败 %d", set, skipped, len(manual), len(failed))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "password_set": set, "skipped": skipped, "manual": manual, "failed": failed})
+}
