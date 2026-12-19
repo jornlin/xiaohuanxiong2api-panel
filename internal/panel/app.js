@@ -485,120 +485,6 @@ function ago(t) {
   return h < 24 ? h + ' 小时前' : Math.floor(h / 24) + ' 天前';
 }
 
-// uid → 今日是否已签。只在用户点「签到状态」后填充（按需拉取，不吃额度）；未拉取时行上无标记。
-let checkinState = {};
-
-/* 每日积分手动领取（2026-12-09 起上游规则）。
-   流程：后端 prepare 拿 claim_token → 浏览器里阿里云 SDK 产 CaptchaVerifyParam →
-   后端 claim 完成入账。验证是阿里云「无痕」：低风险账号无需拖动即自动通过，
-   风控命中时才弹滑块。所以能无感就不用点，需要时人工拖一下。 */
-
-const DAILY_CLAIM_SDK = 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';
-const DAILY_CLAIM_SCENE_ID = '1pkmy0x3';
-const DAILY_CLAIM_PREFIX = 'hk1r5l';
-
-let dailyClaimSDK = null; // { ready: Promise, loaded: bool }
-
-// loadDailyClaimSDK 加载阿里云验证 SDK（全局一次）。
-function loadDailyClaimSDK() {
-  if (dailyClaimSDK) return dailyClaimSDK.ready;
-  window.AliyunCaptchaConfig = window.AliyunCaptchaConfig || { region: 'cn', prefix: DAILY_CLAIM_PREFIX };
-  const ready = new Promise((resolve, reject) => {
-    if (window.initAliyunCaptcha) return resolve();
-    const s = document.createElement('script');
-    const timer = setTimeout(() => reject(new Error('验证 SDK 加载超时')), 15000);
-    s.onload = () => { clearTimeout(timer); window.initAliyunCaptcha ? resolve() : reject(new Error('验证 SDK 初始化失败')); };
-    s.onerror = () => { clearTimeout(timer); reject(new Error('验证 SDK 加载失败（网络）')); };
-    s.src = DAILY_CLAIM_SDK; s.async = true;
-    document.head.appendChild(s);
-  });
-  dailyClaimSDK = { ready };
-  return ready;
-}
-
-// verifyWithAliyun 跑一次阿里云「无痕验证」，拿到 CaptchaVerifyParam 字符串。
-// 无痕验证（startTracelessVerification）低风险时无需拖动即返回；风控命中时
-// SDK 自行弹出滑块，用户拖一下即可。失败/取消 reject。
-// verifyWithAliyun 弹出可见的阿里云验证浮层：SDK 无感时自动通过，风控时弹滑块由用户拖动。
-// 返回 CaptchaVerifyParam 字符串；用户取消/失败 reject。
-function verifyWithAliyun() {
-  return new Promise(async (resolve, reject) => {
-    try { await loadDailyClaimSDK(); } catch (e) { return reject(e); }
-    const id = 'xdl-' + Math.random().toString(36).slice(2);
-    // 可见浮层
-    const mask = document.createElement('div');
-    mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99998;display:flex;align-items:center;justify-content:center;';
-    const box = document.createElement('div');
-    box.style.cssText = 'background:#fff;color:#222;border-radius:12px;padding:20px 22px;min-width:360px;max-width:calc(100vw - 32px);box-shadow:0 10px 40px rgba(0,0,0,.3);';
-    box.innerHTML = '<div style="font-size:16px;font-weight:600;margin-bottom:8px">每日积分 · 安全验证</div>' +
-      '<div id="' + id + '-tip" style="font-size:13px;color:#666;margin-bottom:14px">正在加载验证组件…</div>' +
-      '<div id="' + id + '" style="width:320px;height:40px;margin-bottom:14px"></div>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end">' +
-      '<button id="' + id + '-btn" style="padding:8px 18px;border:0;border-radius:8px;background:#6b4ee6;color:#fff;font-size:14px;cursor:pointer">开始验证</button>' +
-      '<button id="' + id + '-cancel" style="padding:8px 18px;border:1px solid #ccc;border-radius:8px;background:#fff;font-size:14px;cursor:pointer">取消</button></div>';
-    mask.appendChild(box);
-    document.body.appendChild(mask);
-    const tipEl = box.querySelector('#' + id + '-tip');
-    const btn = box.querySelector('#' + id + '-btn');
-    const cancelBtn = box.querySelector('#' + id + '-cancel');
-
-    let settled = false, instance = null;
-    const cleanup = () => {
-      try { instance && instance.destroyCaptcha && instance.destroyCaptcha(); } catch (_) {}
-      mask.remove();
-    };
-    const finish = (fn, v) => { if (settled) return; settled = true; cleanup(); fn(v); };
-    const timer = setTimeout(() => finish(reject, new Error('验证超时，请重试')), 180000);
-    cancelBtn.onclick = () => { clearTimeout(timer); finish(reject, new Error('已取消验证')); };
-
-    try {
-      await window.initAliyunCaptcha({
-        SceneId: DAILY_CLAIM_SCENE_ID, mode: 'popup',
-        element: '#' + id, button: '#' + btn.id,
-        language: 'cn', slideStyle: { width: 320, height: 40 },
-        getInstance: (e) => { instance = e; },
-        captchaVerifyCallback: (e) => {
-          // e 即 CaptchaVerifyParam（字符串）；交回后端 claim。业务成功后 SDK 依 bizResult 收尾。
-          clearTimeout(timer);
-          finish(resolve, e);
-          return Promise.resolve({ captchaResult: true, bizResult: true });
-        },
-        onBizResultCallback: () => {},
-        onError: (e) => { clearTimeout(timer); finish(reject, new Error('验证失败：' + (e && e.message ? e.message : '未知'))); },
-        onClose: () => { /* 不因单次弹窗关闭就判失败，允许重试 */ },
-      });
-      tipEl.textContent = '点击「开始验证」。安全网页会自动通过；如出现滑块，请拖动完成。';
-      // 用户点「开始验证」由 SDK 的 button 绑定触发；这里额外确保点击可用
-      btn.dataset.bound = '1';
-    } catch (e) { clearTimeout(timer); finish(reject, e); }
-  });
-}
-
-// claimOne 对一个账号跑完整领取：prepare → 验证 → claim。
-// 返回 { ok, already, granted, message }。
-async function claimOne(uid) {
-  const u = encodeURIComponent(uid);
-  let prep;
-  try {
-    prep = await api('accounts/' + u + '/daily-claim/prepare', { method: 'POST', body: '{}' });
-  } catch (e) {
-    if (/已领取|already/i.test(e.message)) return { ok: false, already: true };
-    return { ok: false, message: '准备失败：' + e.message };
-  }
-  let captcha;
-  try { captcha = await verifyWithAliyun(); }
-  catch (e) { return { ok: false, message: e.message }; }
-  try {
-    const r = await api('accounts/' + u + '/daily-claim/claim', {
-      method: 'POST', body: JSON.stringify({ claim_token: prep.claim_token, captcha_param: captcha }),
-    });
-    if (r.status === 'already_claimed') return { ok: false, already: true };
-    return { ok: true, granted: r.granted_points || 0 };
-  } catch (e) { return { ok: false, message: '领取失败：' + e.message }; }
-}
-
-
-
 // uid → 任务状态。只在用户点「新手任务」后填充（只读 GET，零额度消耗）。
 let taskState = {};
 
@@ -655,7 +541,6 @@ function accFiltered(list) {
     if (st === 'ok' && (a.disabled || a.cooling)) return false;
     if (st === 'cool' && !a.cooling) return false;
     if (st === 'disabled' && !a.disabled) return false;
-    if (st === 'checkin' && !a.checkin_cooling) return false;
     if (f === 'all') return true;
     const u = Number(a.expire || 0);
     if (f === 'none') return !u;
@@ -754,19 +639,11 @@ function renderAccounts(list) {
     if (a.disabled) st.push(tag('bad', '已禁用'));
     else if (a.cooling) st.push(tag('warn', '冷却中', a.reason));
     else st.push(tag('ok', '可用'));
-    // 签到域冷却与网关冷却分开显示：签到接口拥塞不影响对话选号，反之亦然。
-    if (!a.disabled && a.checkin_cooling) {
-      st.push(tag('warn', '签到冷却', a.checkin_reason || '签到失败，已暂停自动签到'));
-    }
     // 今日每日积分领取状态：来自 bills+setting_info 快照（签到/刷新时更新）。
     if (!a.disabled && a.claim_known === true) {
       if (a.claimed_today === true) st.push(tag('mute', '积分已领'));
       else if (a.claimable === true) st.push(tag('ok', '可领积分'));
     }
-    // 今日签到状态：只读查询过一次才显示（按需拉取，不点就没标记，也没额外上游请求）。
-    const cs = checkinState[uid];
-    if (!a.disabled && cs === true) st.push(tag('mute', '今日已签'));
-    else if (!a.disabled && cs === false) st.push(tag('warn', '今日未签'));
     if (!a.disabled && taskState[uid]) st.push(taskTags(taskState[uid]));
     const more = [
       '<button class="xs ghost" data-a="grants" data-u="' + esc(uid) + '">领新手礼包</button>',
@@ -800,8 +677,6 @@ function renderAccounts(list) {
       '<td class="num" style="color:var(--ink-3)">' + ago(a.last_success) + '</td>' +
       '<td class="pwcell" style="white-space:nowrap">' + pwCell(a) + '</td>' +
       '<td class="c-acts"><div class="acts">' +
-        '<button class="xs" data-a="checkin" data-u="' + esc(uid) + '">签到</button>' +
-        '<button class="xs" data-a="daily-claim" data-u="' + esc(uid) + '" title="领取今日每日积分（需阿里云验证，无感自动通过；领取后 7 天有效）">领积分</button>' +
         // 整轮串行刷新期间禁用单号刷新：两条请求叠在一起正是要避免的「并发打上游」。
         '<button class="xs" data-a="balance" data-u="' + esc(uid) + '"' +
           ((balJob && balJob.running) ? ' disabled title="全池刷新进行中，结束后再单独刷新"' : '') +
@@ -1093,13 +968,11 @@ async function loadOverview(quiet) {
         usdBox.title = usdAccounts.length + ' 个国际账号（按量计费，美元）· 已用 ' + fmtUSD(usdUsed);
       }
     }
-    $('sCheckin').textContent = list.filter(a => a.checkin_cooling && !a.disabled).length;
     // 排程现状：只报下一次（时点是本地小时）。「已关」与「未排」都显示 —。
     const sch = d.schedule || {};
-    $('sSchedule').textContent = sch.checkin_next
-      ? new Date(sch.checkin_next).toTimeString().slice(0, 5) : (sch.checkin_enabled === false ? '已关' : '—');
-    $('sSchedule').parentElement.title = '签到 ' + (sch.checkin_enabled ? (sch.checkin_hours || []).join('/') + ' 时' : '已关') +
-      ' · 保活 ' + (sch.keepalive_enabled ? (sch.keepalive_hours || []).join('/') + ' 时' : '已关') +
+    $('sSchedule').textContent = sch.keepalive_next
+      ? new Date(sch.keepalive_next).toTimeString().slice(0, 5) : (sch.keepalive_enabled === false ? '已关' : '—');
+    $('sSchedule').parentElement.title = '保活 ' + (sch.keepalive_enabled ? (sch.keepalive_hours || []).join('/') + ' 时' : '已关') +
       (sch.balance_interval_sec ? ' · 余额每 ' + Math.round(sch.balance_interval_sec / 60) + ' 分' : '');
     $('navSub').textContent = 'v' + d.version;
     $('navVer').textContent = 'v' + d.version;
@@ -3766,55 +3639,6 @@ function boot() {
     history.replaceState(null, '', '#' + a.dataset.view);
   });
 
-/* 签到结果如实回报：本次 +N 分（分账号列出来），已签/冷却/失败分开说。
-   以前这里拿「积分包合计」冒充签到收益，签失败也像成功。 */
-function checkinMsg(rs, accounts) {
-  const ok = rs.filter(r => r.status === 'ok' && r.credits > 0);
-  const already = rs.filter(r => r.status === 'already').length;
-  // pending：当天新注册的号，上游这一天还没发过每日积分（首批在次日 00:00），不是失败。
-  const pending = rs.filter(r => r.status === 'pending');
-  if (!rs.length) {
-    // 冷却中的账号会被自动签到跳过（避免对拥塞的上游连打），这不是成功也不是失败。
-    const cool = (accounts || []).filter(a => a.checkin_cooling && !a.disabled).length;
-    return cool ? '本次没有账号可签：' + cool + ' 个在签到冷却中，下一轮补签会再试'
-      : '本次没有账号需要签到';
-  }
-  const total = ok.reduce((s, r) => s + (r.credits || 0), 0);
-  let msg;
-  if (ok.length) {
-    msg = '签到完成：' + ok.map(r => (r.nickname || r.uid) + ' +' + r.credits).join('、') + '（合计 +' + total + ' 分）';
-  } else if (already) {
-    msg = '今天 ' + already + ' 个账号都已签过，本次没有新增积分';
-  } else {
-    msg = '签到完成，本次没有新增积分';
-  }
-  if (ok.length && already) msg += '，另有 ' + already + ' 个今天已签';
-  if (pending.length) {
-    msg += (msg.slice(-1) === '分' || msg.slice(-1) === '签' ? '；' : '') +
-      pending.length + ' 个新号今日无每日积分可领（上游次日 00:00 首批）：' +
-      pending.map(r => r.nickname || r.uid).join('、');
-  }
-  // 顺带领到的礼包也要说：不然"没有新增积分"会盖住实际到账的 3000。
-  const brief = grantsBrief(rs.flatMap(r => (r.grants || []).map(g => ({ ...g, who: r.nickname || r.uid }))));
-  if (brief) msg += '；' + brief;
-  return msg;
-}
-
-/* 新手礼包的一行摘要：只列本轮**真领到**的，其余如实说"早领过"/"失败"。
-   签到这条路径也会顺带领礼包（每日领取与桌面端礼包是同一条端点），
-   不报出来就会出现"签到完成，本次没有新增积分"而实际到账 3000 的假象。 */
-function grantsBrief(gs) {
-  const name = g => TASK_NAME[g.key] || g.key;
-  const got = (gs || []).filter(g => g.granted && !g.error);
-  const had = (gs || []).filter(g => !g.granted && !g.error).length;
-  const bad = (gs || []).filter(g => g.error).length;
-  const parts = [];
-  if (got.length) parts.push('新手礼包到账：' + got.map(g => (g.who ? g.who + ' ' : '') + name(g)).join('、'));
-  if (had) parts.push(had + ' 笔早领过');
-  if (bad) parts.push(bad + ' 笔失败');
-  return parts.join('，');
-}
-
 /* 礼包领取结果如实回报：新到账 / 已领过 / 失败三档分开说。
    「已领过」是上游的幂等回执（granted:false），不是错误——混在一起会让人以为没领到。
    移动端那 3000 曾因为挂在签到成功路径上一直没领，这里必须一眼看出这次到底领到什么。 */
@@ -3831,16 +3655,11 @@ function grantsMsg(gs) {
   return parts.length ? parts.join('；') : '没有可领礼包的账号（账号池为空或都已禁用）';
 }
 
-  $('btnCheckinAll').onclick = async () => {
-    try {
-      const d = await api('checkin', { method: 'POST', body: '{}' });
-      toast(checkinMsg(d.checkin || [], d.accounts || []), 'ok');
-    } catch (e) { toast(e.message, 'err'); }
-    loadOverview(true);
-  };
   // 「刷新积分」= 串行队列（服务端一个一个刷、号间 1~2s 随机间隔）。
   // 进度在账号表上方而不在弹窗里：它要跑几分钟，而用户此刻正在看这张表。
   $('btnBalanceAll').onclick = () => startBalanceAll();
+  // 每日积分需在官网手动领取（阿里云人机验证无法自动化），这里给个直达入口。
+  if ($('btnOpenClaimSite')) $('btnOpenClaimSite').onclick = () => window.open('https://xiaohuanxiong.com/account/usage?lang=zh', '_blank', 'noopener');
   $('btnBalStop').onclick = () => {
     if (confirm('中止刷新全部积分？\n已刷新的账号保留结果，剩下的不再请求。')) stopBalanceAll();
   };
@@ -3874,50 +3693,6 @@ function grantsMsg(gs) {
         ? '已存在更新的凭证，未覆盖' : '已导入 ' + (d.nickname || d.uid), 'ok');
     } catch (e) { toast(e.message, 'err'); }
     loadOverview(true);
-  };
-  // 领取每日积分（全部）：逐号 prepare→验证→claim。无感验证自动通过；
-  // 风控命中时会依次弹滑块。最后汇总成功/已领/失败。
-  const btnDailyClaimAll = $('btnDailyClaimAll');
-  if (btnDailyClaimAll) btnDailyClaimAll.onclick = async () => {
-    const b = btnDailyClaimAll;
-    if (!confirm('对全部账号领取今日每日积分？\n无感验证会自动通过；若触发风控会逐个弹出滑块，请配合拖动一次。\n（数量多时耗时较长）')) return;
-    b.disabled = true;
-    const accts = (overviewData && overviewData.accounts) || [];
-    let ok = 0, already = 0, fail = 0, gained = 0; const fails = [];
-    try {
-      for (const acc of accts) {
-        if (acc.disabled) continue;
-        b.textContent = '领取中…';
-        const r = await claimOne(String(acc.uid));
-        if (r.ok) { ok++; gained += r.granted || 0; }
-        else if (r.already) already++;
-        else { fail++; fails.push((acc.nickname || acc.uid) + '：' + (r.message || '失败')); }
-      }
-      const parts = ['成功 ' + ok + (gained ? '（+' + gained + ' 分）' : ''), '已领 ' + already];
-      if (fail) parts.push('失败 ' + fail);
-      toast('领取完成：' + parts.join(' · ') + (fails.length ? '\n' + fails.slice(0, 5).join('\n') : ''), fail ? 'err' : 'ok');
-    } catch (e) { toast(e.message, 'err'); }
-    finally { b.disabled = false; b.textContent = '领取每日积分'; await loadOverview(true); }
-  };
-
-  // 签到状态：只读查一次（不领取、不吃额度），结果落在行上的「今日已签/未签」标记里。
-  $('btnCheckinState').onclick = async () => {
-    const b = $('btnCheckinState');
-    b.disabled = true;
-    let note = '';
-    try {
-      const d = await api('checkin_status');
-      checkinState = {};
-      for (const r of (d.accounts || [])) checkinState[String(r.uid)] = !!r.checked_in;
-      const parts = ['已签 ' + d.checked, '未签 ' + d.unchecked];
-      if (d.failed) parts.push('查询失败 ' + d.failed);
-      const skipped = (d.accounts || []).filter(r => r.skipped).length;
-      if (skipped) parts.push('无签到接口 ' + skipped);
-      note = '签到状态：' + parts.join(' · ');
-    } catch (e) { toast(e.message, 'err'); }
-    // 摘要要写在刷新**之后**：loadOverview() 每次都会重写 accNote（"已启用密钥鉴权"），
-    // 先写就被它覆盖，用户永远看不到这次查询的结果。
-    finally { b.disabled = false; await loadOverview(true); if (note) $('accNote').textContent = note; }
   };
   // 领一次性新手礼包（全池）：桌面端 + 移动端各 3000 分。领过的号上游回「已领过」，
   // 不是失败——所以「新到账 / 已领过 / 失败」三档分开报，别把幂等回执说成错误。
@@ -4140,19 +3915,6 @@ function grantsMsg(gs) {
     if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
     if (a === 'disable' && !confirm('禁用后该账号不再参与选号，需手动解冻才能恢复。确认禁用？')) return;
     if (a === 'enable' && !confirm('重新启用该账号，让它立刻参与选号？')) return;
-    // 每日积分领取是 prepare→验证→claim 三段式，不走下面那条单次 POST 通用路径。
-    if (a === 'daily-claim') {
-      b.disabled = true;
-      toast('正在准备领取…', 'ok');
-      try {
-        const r = await claimOne(u);
-        if (r.ok) { toast('领取成功 +' + r.granted + ' 分（7 天有效）', 'ok'); await loadOverview(true); }
-        else if (r.already) { toast('今天已经领过了', 'ok'); await loadOverview(true); }
-        else toast(r.message || '领取未成功', 'err');
-      } catch (e) { toast(e.message, 'err'); }
-      finally { b.disabled = false; }
-      return;
-    }
     // 小眼睛：按需拉取并切换显示明文密码（不随 overview 轮询下发）。
     if (a === 'show-password') {
       const cell = b.parentElement && b.parentElement.querySelector('.pw-text');
@@ -4193,12 +3955,7 @@ function grantsMsg(gs) {
     b.disabled = true;
     try {
       const r = await api('accounts/' + encodeURIComponent(u) + '/' + a, { method: 'POST', body: '{}' });
-      if (a === 'checkin') {
-        const brief = grantsBrief(r.grants);
-        toast((r.status === 'already' ? '今天已经签过了'
-          : (r.earned ? '签到完成 +' + r.earned + ' 分' : '签到完成，本次没有新增积分'))
-          + (brief ? '；' + brief : ''), 'ok');
-      } else if (a === 'grants') {
+      if (a === 'grants') {
         const gs = r.grants || [];
         toast(grantsMsg(gs), gs.some(g => g.error) ? 'err' : 'ok');
       } else if (a === 'balance') {

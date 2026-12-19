@@ -95,6 +95,9 @@ type Data struct {
 	Claimable       bool   `json:"claimable,omitempty"`
 	ClaimKnown      bool   `json:"claim_known,omitempty"`
 	PointsAt        string `json:"points_at,omitempty"`
+	// ClaimsAt 最近一次从 setting_info.daily_point_claim 刷新每日积分领取状态的日期（YYYY-MM-DD）。
+	// 跨天后 claim_known 视为过期（面板/签到流程会重新查）。
+	ClaimsAt string `json:"claims_at,omitempty"`
 
 	// 一次性新手礼包上次问询的日期（YYYY-MM-DD）与「已确认领到」标记。
 	// 日期只用于自动轮次的限频；Granted 才是真的终态（只有上游 granted=true 才置位）。
@@ -249,6 +252,23 @@ func (a *Auth) SetCredit(credit int64) {
 func (a *Auth) MarkCheckedIn() {
 	a.mu.Lock()
 	a.CheckedIn = time.Now().Format("2006-01-02")
+	a.mu.Unlock()
+}
+
+// ClaimKnownToday 报告每日积分领取状态是否已知且为今天观测的。
+func (a *Auth) ClaimKnownToday() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.ClaimKnown && a.ClaimsAt == grantToday()
+}
+
+// SetClaimState 记录一次从 setting_info.daily_point_claim 得到的领取状态（调用方随后 SaveAtomic）。
+func (a *Auth) SetClaimState(claimed, claimable bool) {
+	a.mu.Lock()
+	a.ClaimedToday = claimed
+	a.Claimable = claimable
+	a.ClaimKnown = true
+	a.ClaimsAt = grantToday()
 	a.mu.Unlock()
 }
 
@@ -430,6 +450,7 @@ func (a *Auth) snapshotLocked() Data {
 		Claimable:       a.Claimable,
 		ClaimKnown:      a.ClaimKnown,
 		PointsAt:        a.PointsAt,
+		ClaimsAt:        a.ClaimsAt,
 	}
 }
 
@@ -477,6 +498,7 @@ func Parse(raw []byte) (*Auth, error) {
 		Claimable       bool   `json:"claimable"`
 		ClaimKnown      bool   `json:"claim_known"`
 		PointsAt        string `json:"points_at"`
+		ClaimsAt        string `json:"claims_at"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, fmt.Errorf("解析账号 JSON: %w", err)
@@ -514,6 +536,7 @@ func Parse(raw []byte) (*Auth, error) {
 		Claimable:       in.Claimable,
 		ClaimKnown:      in.ClaimKnown,
 		PointsAt:        in.PointsAt,
+		ClaimsAt:        in.ClaimsAt,
 	}}
 	if a.ExpiresAt == 0 {
 		a.ExpiresAt = JWTExpiry(access)

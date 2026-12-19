@@ -50,6 +50,9 @@ type EntUsage struct {
 	// BucketsExact 四桶（每日/月会员/奖励/充值）是否来自 v1 balance 的权威拆分。
 	// setting_info 回退路径只有总额，四桶是流水推算/合并的，此时为 false。
 	BucketsExact bool `json:"buckets_exact,omitempty"`
+	// BucketsKnown 四桶本次是否真的算出来了（v1 balance 或 QuotaBuckets 成功）。
+	// 流水 403 时 QuotaBuckets 失败 → false，调用方应保留上一份桶快照，不能拿 0 覆盖。
+	BucketsKnown bool `json:"buckets_known,omitempty"`
 	// DailyTodayKnown 今天发放的每日积分是否已知（需要看流水；v1 balance 本身没有）。
 	DailyTodayKnown bool `json:"daily_today_known,omitempty"`
 	// 冻结/企业保留标记：为 true 时对应桶不能当可花费余额算。
@@ -134,6 +137,24 @@ func (c *Client) noteBillsError(err error) {
 	if errors.As(err, &ue) && ue.Status == http.StatusForbidden {
 		c.quotaMu.Lock()
 		c.billsBlockedUntil = time.Now().Add(quotaBlockDuration)
+		c.quotaMu.Unlock()
+	}
+}
+
+// v2BillsBlocked 报告 v2 积分流水（/points/v2/bills）是否处于 403 静默窗口。
+func (c *Client) v2BillsBlocked() bool {
+	c.quotaMu.Lock()
+	defer c.quotaMu.Unlock()
+	return time.Now().Before(c.v2BillsBlockedUntil)
+}
+
+// noteV2BillsError 把 v2 流水的 403 记成 30 分钟静默：网关频率风控（X-TT-System-Error:3）
+// 一旦触发，全池逐号重打只会把风控窗口越撑越长（2026-12-19 实测：100 号余额刷新后全池 403）。
+func (c *Client) noteV2BillsError(err error) {
+	var ue *Error
+	if errors.As(err, &ue) && ue.Status == http.StatusForbidden {
+		c.quotaMu.Lock()
+		c.v2BillsBlockedUntil = time.Now().Add(quotaBlockDuration)
 		c.quotaMu.Unlock()
 	}
 }
@@ -267,6 +288,7 @@ func (c *Client) UserEntUsageDetail(a *auth.Auth) (EntUsage, error) {
 				Chargeable:         chargeable,
 				ChargeableKnown:    chargeableOK,
 				BucketsExact:       dailyOK && monthlyOK && rewardOK && topupOK,
+				BucketsKnown:       true,
 				TopupFrozen:        frozen,
 				FrozenTopup:        frozenTopup,
 				EnterpriseReserved: boolOf(data["enterprise_reserved"]),
@@ -322,6 +344,14 @@ func (c *Client) UserEntUsageDetail(a *auth.Auth) (EntUsage, error) {
 						usage.Reward = 0
 					}
 					usage.Expire = bk.EarliestExpire
+					usage.BucketsKnown = true
+				}
+				// setting_info 带 daily_point_claim（每日积分手动领取状态）：顺手写进账号对象，
+				// 面板行上的「积分已领 / 可领积分」标签与每日积分状态就靠它——不额外发请求。
+				if a != nil {
+					if cl := DailyPointClaimOf(data); cl.Enabled || cl.Status != "" {
+						a.SetClaimState(cl.Status == "claimed", cl.Status == "claimable")
+					}
 				}
 				cache(usage)
 				return usage, nil
@@ -838,9 +868,11 @@ type QuotaBuckets struct {
 	EarliestExpire int64 // 最早未过期每日批次的到期时刻（Unix 秒）
 }
 
-// QuotaBuckets 拉发放流水并汇总两桶（只读，一次 1-10 个请求）。
+// QuotaBuckets 拉发放流水并汇总两桶（只读，一次 1-2 个请求）。
 func (c *Client) QuotaBuckets(a *auth.Auth) (QuotaBuckets, error) {
-	items, err := c.IncomeBills(a, 10)
+	// income 通常只有几十条，2 页（100 条）足够覆盖一个多月；原 10 页 × 100 号 = 上千请求，
+	// 是 2026-12-19 网关 403 风控的直接诱因。
+	items, err := c.IncomeBills(a, 2)
 	if err != nil {
 		return QuotaBuckets{}, err
 	}
@@ -882,6 +914,9 @@ func (c *Client) IncomeBills(a *auth.Auth, pages int) ([]BillRow, error) {
 	if pages <= 0 {
 		pages = 1
 	}
+	if c.v2BillsBlocked() {
+		return nil, &Error{Kind: ErrSoftRate, Status: http.StatusForbidden, Msg: "积分流水接口 403 静默中，稍后再试"}
+	}
 	out := []BillRow{}
 	cursor := ""
 	for i := 0; i < pages; i++ {
@@ -891,10 +926,12 @@ func (c *Client) IncomeBills(a *auth.Auth, pages int) ([]BillRow, error) {
 		}
 		resp, err := c.doJSON(http.MethodGet, c.pointsV2Base()+PointsBillsV2Path+"?"+q, nil, c.authHeader(a))
 		if err != nil {
+			c.noteV2BillsError(err)
 			return nil, err
 		}
 		data, err := payloadOf(resp, "积分流水")
 		if err != nil {
+			c.noteV2BillsError(err)
 			return nil, err
 		}
 		items, _ := data["items"].([]any)

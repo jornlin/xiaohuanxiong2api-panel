@@ -311,6 +311,9 @@ type Client struct {
 	// v1 流水同批（2026-11-19 实测）。签到与到期推算已全走 v2；继续每号重打 v1
 	// 只是白送请求，还会把网关风控窗口越撑越长。
 	billsBlockedUntil time.Time
+	// v2BillsBlockedUntil v2 /points/v2/bills 403 后的静默窗口（30 分钟）：2026-12-19 实测，
+	// 100 号余额刷新逐号翻 v2 流水（QuotaBuckets 每号最多 10 页）后全池 403 X-TT-System-Error:3。
+	v2BillsBlockedUntil time.Time
 	// imageMu/imageHTTP 生图专用 client（见 imageHTTPClient）。
 	imageMu   sync.Mutex
 	imageHTTP *http.Client

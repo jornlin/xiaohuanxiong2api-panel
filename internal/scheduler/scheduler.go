@@ -455,6 +455,13 @@ func (s *Scheduler) entUsageOf(uid string, a *auth.Auth) (upstream.EntUsage, err
 	}
 	// 到期时刻与每日/永久拆分已由 UserEntUsageDetail 一并算好：
 	// v1 有 earliestBatchExpiry；v1 403 时走 QuotaBuckets（v2 流水）补两桶与到期。
+	// v2 流水也 403（BucketsKnown=false）时保留上一份桶快照，不能拿 0 把拆分抹掉。
+	if !u.BucketsKnown {
+		if prev, ok := s.cfg.Pool.Status(uid); ok {
+			u.Daily, u.DailyToday, u.Monthly, u.Reward, u.Topup = prev.Daily, prev.DailyToday, prev.Monthly, prev.Reward, prev.Topup
+			u.DailyTodayKnown = prev.DailyTodayKnown
+		}
+	}
 	s.cfg.Pool.SetBalance(uid, pool.Balance{
 		Unit: u.Unit, Remain: u.Remain, Total: u.Total,
 		Daily: u.Daily, DailyToday: u.DailyToday,
@@ -468,6 +475,10 @@ func (s *Scheduler) entUsageOf(uid string, a *auth.Auth) (upstream.EntUsage, err
 		UsedUSD: u.UsedUSD, LimitUSD: u.LimitUSD,
 	}, u.Expire)
 	s.cfg.Pool.SetExpireCredits(uid, u.ExpirePoints)
+	// 余额查询顺手带回了 daily_point_claim（每日积分领取状态），落盘保存。
+	if serr := a.SaveAtomic(); serr != nil {
+		log.Printf("[balance] %s 余额快照落盘失败: %v", uid, serr)
+	}
 	return u, nil
 }
 

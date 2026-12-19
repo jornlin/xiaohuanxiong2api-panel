@@ -991,6 +991,13 @@ func (p *Panel) refreshBalance(uid string) error {
 	}
 	// 桶必须一起写：只传 Remain/Total 会把 daily/reward 清零，单号「刷新」等于
 	// 把「每日优先」刚算出来的拆分抹掉。
+	// v2 流水也 403（BucketsKnown=false）时保留上一份桶快照，不能拿 0 把拆分抹掉。
+	if !u.BucketsKnown {
+		if prev, ok := p.cfg.Pool.Status(uid); ok {
+			u.Daily, u.DailyToday, u.Monthly, u.Reward, u.Topup = prev.Daily, prev.DailyToday, prev.Monthly, prev.Reward, prev.Topup
+			u.DailyTodayKnown = prev.DailyTodayKnown
+		}
+	}
 	p.cfg.Pool.SetBalance(uid, pool.Balance{
 		Unit: u.Unit, Remain: u.Remain, Total: u.Total,
 		Daily: u.Daily, DailyToday: u.DailyToday,
@@ -1004,6 +1011,10 @@ func (p *Panel) refreshBalance(uid string) error {
 		UsedUSD: u.UsedUSD, LimitUSD: u.LimitUSD,
 	}, u.Expire)
 	p.cfg.Pool.SetExpireCredits(uid, u.ExpirePoints)
+	// 余额查询顺手带回了 daily_point_claim（每日积分领取状态），落盘保存。
+	if err := a.SaveAtomic(); err != nil {
+		log.Printf("panel: %s 余额快照落盘失败: %v", uid, err)
+	}
 	return nil
 }
 

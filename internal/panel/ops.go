@@ -435,19 +435,25 @@ func (p *Panel) checkinStatus(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		rw := row{UID: st.UID, Nickname: st.Nickname, Realm: st.Realm}
-		st, err := p.cfg.Upstream.CheckinStatus(a)
+		// 每日积分自 2026-12-09 起改为手动领取：状态以 setting_info.daily_point_claim 为准
+		// （稳定 200、免费，不依赖已被网关 403 的 v2 积分流水）。
+		claim, err := p.cfg.Upstream.DailyClaimPermission(a)
 		switch {
 		case err != nil:
 			rw.Error = publicErr(err)
 			failed++
-		case st.GrantErr != nil:
-			// 流水接口不可用（v1 已废弃 403 / 网络抖动）：签到状态未知，
-			// 既不算已签也不算未签，别让接口问题渲染成一片「未签到」。
-			rw.Error = "积分流水查询失败：" + publicErr(st.GrantErr)
-			failed++
+		case !claim.Enabled:
+			rw.Skipped = "上游未开启每日积分领取"
+			unchecked++
 		default:
-			rw.Checked, rw.Credits, rw.Enable = st.CheckedIn, st.Credits, st.Enable
-			if st.CheckedIn {
+			rw.Enable = true
+			rw.Checked = claim.Status == "claimed"
+			rw.Credits = claim.Points
+			a.SetClaimState(rw.Checked, claim.Status == "claimable")
+			if serr := a.SaveAtomic(); serr != nil {
+				log.Printf("panel: %s 领取状态落盘失败: %v", st.UID, serr)
+			}
+			if rw.Checked {
 				checked++
 			} else {
 				unchecked++

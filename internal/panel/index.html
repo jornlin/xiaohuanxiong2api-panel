@@ -1208,8 +1208,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             <div class="ov-stat ok"><b id="sHealthy">-</b><span>可用</span></div>
             <div class="ov-stat warn"><b id="sCooling">-</b><span>冷却中</span></div>
             <div class="ov-stat bad"><b id="sDisabled">-</b><span>已禁用</span></div>
-            <div class="ov-stat"><b id="sCheckin">-</b><span title="签到接口冷却中的账号数（不影响对话选号）">签到冷却</span></div>
-            <div class="ov-stat"><b id="sSchedule">-</b><span title="排程现状（面板只读）">下次签到</span></div>
+            <div class="ov-stat"><b id="sSchedule">-</b><span title="排程现状（面板只读）">下次保活</span></div>
           </div>
         </div>
         <div class="ov-card ov-credits">
@@ -1230,14 +1229,12 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
         <header class="pool-hd">
           <h3>账号池 <span class="hint" id="accNote"></span></h3>
           <span class="grow"></span>
-          <button class="primary xs" id="btnCheckinAll">全部签到</button>
-          <button class="primary xs" id="btnDailyClaimAll" title="对全账号领取今日每日积分（2026-12-09 起需手动领取）。无感验证自动通过；风控命中时会依次弹出滑块，人工拖一下即可。领取后 7 天有效。">领取每日积分</button>
           <button class="xs" id="btnBalanceAll" title="逐号串行刷新（号间 1~2 秒随机间隔，防频率风控）。全池约几分钟，进度显示在账号表上方">刷新积分</button>
+          <button class="xs" id="btnOpenClaimSite" title="每日积分需在官网手动领取（阿里云人机验证无法自动化）；点此打开官网「资源用量」页">官网领积分 ↗</button>
           <button class="xs" id="btnSetPasswords" title="批量设置密码：对未设密码且 token 仍有效的账号自动设随机密码并立即密码登录续期；已保存密码的号顺便续期；已设过密码（未知密码）/已过期的号会列出来">批量设密码</button>
           <details class="menu" id="accMore">
             <summary class="xs">更多操作</summary>
             <div class="menu-pop">
-              <button class="xs ghost" id="btnCheckinState" title="只读查询各账号今天签了没（不领取、不吃额度）">签到状态</button>
               <button class="xs ghost" id="btnGrants" title="领一次性新手礼包：桌面端 + 移动端各 3000 分。与每日积分无关（每日分自 2026-12-09 起改为手动领取），领过的号上游回「已领过」">领新手礼包</button>
               <button class="xs ghost" id="btnTasks" title="只读查看新手任务领了几项、邀请码与邀请进度（零额度消耗）">新手任务</button>
               <button class="xs ghost" id="btnInviteRecords" title="只读查看每个被邀请好友的注册时间、任务进度与积分到账（官方「赚取积分」页同款数据）">邀请记录</button>
@@ -1256,7 +1253,6 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             <option value="ok">可用</option>
             <option value="cool">冷却中</option>
             <option value="disabled">已禁用</option>
-            <option value="checkin">签到冷却</option>
           </select>
           <select id="accExpFilter" aria-label="按积分到期筛选">
             <option value="all">全部到期</option>
