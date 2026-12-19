@@ -45,7 +45,6 @@ type batchJob struct {
 	Error     string    `json:"error,omitempty"`   // 最近一次失败摘要
 	Last      string    `json:"last,omitempty"`    // 最近一条结果摘要
 	// 可选的补充细节（不同 kind 各自填，前端按 kind 展示）。
-	Renewed     int      `json:"renewed,omitempty"`
 	PasswordSet int      `json:"password_set,omitempty"`
 	Manual      []string `json:"manual,omitempty"` // 需人工处理的账号
 	Updated     int      `json:"updated,omitempty"`
@@ -160,7 +159,7 @@ func (p *Panel) runBatchTask(bt *batchTask, worker batchWorker) {
 	log.Printf("[batch] %s 完成：共 %d（成功 %d / 失败 %d / 跳过 %d）%s",
 		kind, snap.Total, snap.OK, snap.Failed, snap.Skipped, func() string {
 			if aborted {
-				return "（已中止：" + snap.Aborted + "）"
+				return "（" + snap.Aborted + "）"
 			}
 			return ""
 		}())
@@ -203,7 +202,7 @@ func (p *Panel) batchTaskStop(kind string) batchJob {
 		t.job.Running = false
 		t.job.Current = ""
 		t.job.CurrentAt = time.Time{}
-		t.job.Aborted = "已中止（当前账号跑完后停止）"
+		t.job.Aborted = "用户中止（当前账号跑完后停止）"
 		if t.job.EndedAt.IsZero() {
 			t.job.EndedAt = time.Now()
 		}

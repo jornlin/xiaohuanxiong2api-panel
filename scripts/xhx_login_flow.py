@@ -187,21 +187,55 @@ def show_accounts(api: Api, highlight: str = "") -> list[dict]:
 
 
 def show_tasks(api: Api) -> None:
-    """任务状态：桌面端/移动端礼包到底领没领到，看这里而不是猜余额。"""
+    """任务状态：桌面端/移动端礼包到底领没领到，看这里而不是猜余额。
+
+    2026-12-20 起 GET /panel/api/tasks 是后台进度任务：返回 {job}，逐号结果在
+    /panel/api/progress 的 jobs.tasks.results 里。轮询到结束再打印。
+    """
     out = api.call("GET", "/panel/api/tasks")
-    names = {
+    job = out.get("job") or {}
+    if not job.get("running"):
+        # 任务已在收尾/刚结束：直接拿快照里的 results（无结果就提示去面板看）。
+        rows = job.get("results") or []
+        if not rows:
+            warn("新手任务查询刚结束，结果不在快照里（可在面板「更多操作 → 新手任务」重跑）")
+        names = _TASK_NAMES()
+        for row in rows:
+            print_task_row(row, names)
+        return
+    deadline = time.time() + 120.0
+    while True:
+        job = api.call("GET", "/panel/api/progress").get("jobs", {}).get("tasks") or {}
+        if not job.get("running"):
+            break
+        if time.time() > deadline:
+            warn(f"新手任务查询超时（{job.get('done')}/{job.get('total')}），可在面板继续查看")
+            return
+        time.sleep(1.0)
+    rows = job.get("results") or []
+    if not rows:
+        warn("新手任务查询结束但没有逐号结果")
+    names = _TASK_NAMES()
+    for row in rows:
+        print_task_row(row, names)
+
+
+def _TASK_NAMES() -> dict:
+    return {
         "register_pack": "新人注册礼包", "desktop_login": "桌面端礼包",
         "mobile_login": "移动端礼包", "active_7d": "活跃 7 天", "first_payment": "首次付费",
     }
-    for row in out.get("accounts") or []:
-        if row.get("error"):
-            warn(f"{row.get('uid')} 任务状态查询失败：{row['error']}")
-            continue
-        items = (row.get("new_user_tasks") or []) + (row.get("invitee_tasks") or [])
-        done = sum(1 for t in items if t.get("status") == "completed")
-        detail = "、".join(f"{names.get(t['key'], t['key'])}={'已领' if t['status'] == 'completed' else t['status']}"
-                          for t in items)
-        print(f"  {row.get('uid')}  新手任务 {done}/{len(items)}：{detail}")
+
+
+def print_task_row(row: dict, names: dict) -> None:
+    if row.get("error"):
+        warn(f"{row.get('uid')} 任务状态查询失败：{row['error']}")
+        return
+    items = (row.get("new_user_tasks") or []) + (row.get("invitee_tasks") or [])
+    done = sum(1 for t in items if t.get("status") == "completed")
+    detail = "、".join(f"{names.get(t['key'], t['key'])}={'已领' if t['status'] == 'completed' else t['status']}"
+                      for t in items)
+    print(f"  {row.get('uid')}  新手任务 {done}/{len(items)}：{detail}")
 
 
 def main() -> int:

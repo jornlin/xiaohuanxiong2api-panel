@@ -593,6 +593,10 @@ func (p *Panel) profilesSync(w http.ResponseWriter, r *http.Request) {
 	uids := make([]string, 0, 16)
 	skipped := 0
 	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled {
+			skipped++
+			continue
+		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
 		if a == nil {
 			skipped++

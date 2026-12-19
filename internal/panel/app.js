@@ -865,7 +865,9 @@ function batchApply(jobs) {
     const prevStarted = prev ? (prev.started_at || '') : null;
     const curStarted = j.started_at || '';
     if (prev && prevStarted === curStarted && !prev.running && j.running && prev.ended_at) {
-      continue; // 旧快照回退，忽略
+      // 旧快照回退，忽略这一帧；但任务其实在跑，轮询不能停。
+      anyRunning = true;
+      continue;
     }
     // 刚结束（上一帧 running → 这一帧 running=false 且有 ended_at）：弹一次 toast。
     if (prev && prev.running && !j.running && j.ended_at) {
