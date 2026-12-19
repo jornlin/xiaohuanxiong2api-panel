@@ -176,20 +176,78 @@ func (p *Panel) accountImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "imported", "uid": uid, "nickname": nick})
 }
 
-// grantsAll 全池领一次性新手礼包（桌面端 + 移动端，各 3000 分）。
-// 强制问上游：进程内的「已问过」标记只是省一次幂等请求，不该拦下显式点击。
+// grantsAll 启动「领新手礼包」后台任务：逐号领一次性新手礼包（桌面端 + 移动端，
+// 各 3000 分）。强制问上游。与签到轮共用调度器 checkinLock：遇到 ErrRoundBusy
+// （签到轮在跑）时该号记为失败并继续，不阻塞整轮。进度走通用进度任务(kind=grants)。
 func (p *Panel) grantsAll(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Scheduler == nil {
 		writeErr(w, http.StatusNotImplemented, "scheduler unavailable")
 		return
 	}
-	grants, err := p.cfg.Scheduler.RunNewcomerNow()
-	if errors.Is(err, scheduler.ErrRoundBusy) {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
+	// 候选：禁用号跳过；凭证不可用跳过。顺序同 RunNewcomerNow（Pool.List 稳定序）。
+	uids := make([]string, 0, 16)
+	skipped := 0
+	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled {
+			skipped++
+			continue
+		}
+		if p.cfg.Pool.AuthByUID(st.UID) == nil {
+			skipped++
+			continue
+		}
+		uids = append(uids, st.UID)
 	}
-	log.Printf("panel: newcomer grants（全池），本次问上游 %d 笔", len(grants))
-	p.writeOverview(w, map[string]any{"grants": grants})
+	job := p.batchTaskStart(batchKindGrants, "领新手礼包", len(uids)+skipped, 3*time.Second, 6*time.Second,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			p.batchJobSkipInit(j, skipped)
+			for i, uid := range uids {
+				if i > 0 {
+					// 与签到轮同一节奏（号间 3~6s 随机），避免 9074。
+					if !batchSleep(stop, p.batchPaceForGrants()) {
+						return nil
+					}
+				}
+				if stop() {
+					return nil
+				}
+				label := p.batchLabel(uid)
+				grants, err := p.cfg.Scheduler.ClaimNewcomerNow(uid)
+				if errors.Is(err, scheduler.ErrRoundBusy) {
+					report(uid, label, 0, 1, 0, "上一轮签到/领取还在跑，跳过")
+					continue
+				}
+				if err != nil {
+					report(uid, label, 0, 1, 0, publicErr(err))
+					continue
+				}
+				okN, failN, msg := 0, 0, "已领/无需领"
+				for _, g := range grants {
+					if g.Error != "" {
+						failN++
+						if msg == "已领/无需领" {
+							msg = g.Error
+						}
+					} else if g.Granted {
+						okN++
+					}
+				}
+				if failN > 0 {
+					report(uid, label, okN, failN, 0, msg)
+				} else if okN > 0 {
+					report(uid, label, okN, 0, 0, msg)
+				} else {
+					report(uid, label, 0, 0, 1, "已领过")
+				}
+			}
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
+}
+
+// batchPaceForGrants 礼包任务的号间间隔：与调度器 checkinPace 同节奏（3~6s 随机）。
+func (p *Panel) batchPaceForGrants() time.Duration {
+	return batchGap(3*time.Second, 6*time.Second)
 }
 
 // accountGrants 单号领一次性新手礼包。
@@ -384,10 +442,10 @@ func (p *Panel) inviteRecords(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// tasksStatus 任务状态（**只读**，零额度消耗）：透传上游 /points/v1/tasks。
-//
-// 面板据此显示「新手任务领了几项」与邀请码——只靠余额猜「礼包到底领没领到」
-// 是这次踩坑的起点（移动端那 3000 一直没领，账面上看只是一个对不上的数字）。
+// tasksStatus 启动「新手任务查询」后台任务（只读，零额度消耗）：逐号透传上游
+// /points/v1/tasks。原先同步循环 100 个号要挂几十秒；现在后台串行 + 号间 300ms，
+// 进度走通用进度任务(kind=tasks)。结果写入快照 Results（逐号行），前端完成后画到
+// 行上的「新手任务 n/m」标记里。
 func (p *Panel) tasksStatus(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		UID      string                `json:"uid"`
@@ -397,25 +455,53 @@ func (p *Panel) tasksStatus(w http.ResponseWriter, r *http.Request) {
 		Invite   upstream.InviteStatus `json:"invite"`
 		Error    string                `json:"error,omitempty"`
 	}
-	out := []row{}
+	uids := make([]string, 0, 16)
 	for _, st := range p.cfg.Pool.List() {
-		a := p.cfg.Pool.AuthByUID(st.UID)
-		if a == nil {
-			continue
+		if p.cfg.Pool.AuthByUID(st.UID) != nil {
+			uids = append(uids, st.UID)
 		}
-		rw := row{UID: st.UID, Nickname: st.Nickname}
-		tasks, err := p.cfg.Upstream.Tasks(a)
-		if err != nil {
-			rw.Error = publicErr(err)
-		} else {
-			rw.NewUser, rw.Invitee, rw.Invite = tasks.NewUser, tasks.Invitee, tasks.Invite
-		}
-		out = append(out, rw)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "accounts": out})
+	job := p.batchTaskStart(batchKindTasks, "新手任务查询", len(uids), 250*time.Millisecond, 450*time.Millisecond,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			rows := make([]any, 0, len(uids))
+			for i, uid := range uids {
+				if i > 0 {
+					if !batchSleep(stop, batchGap(250*time.Millisecond, 450*time.Millisecond)) {
+						break
+					}
+				}
+				if stop() {
+					break
+				}
+				a := p.cfg.Pool.AuthByUID(uid)
+				st, _ := p.cfg.Pool.Status(uid)
+				label := p.batchLabel(uid)
+				if a == nil {
+					continue
+				}
+				rw := row{UID: uid, Nickname: st.Nickname}
+				tasks, err := p.cfg.Upstream.Tasks(a)
+				if err != nil {
+					rw.Error = publicErr(err)
+					report(uid, label, 0, 1, 0, rw.Error)
+				} else {
+					rw.NewUser, rw.Invitee, rw.Invite = tasks.NewUser, tasks.Invitee, tasks.Invite
+					report(uid, label, 1, 0, 0, "已查询")
+				}
+				rows = append(rows, rw)
+			}
+			p.prog.mu.Lock()
+			j.Results = rows
+			p.prog.mu.Unlock()
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
-// checkinStatus 批量签到状态（**只读**，只查 status 不 claim）：面板点「签到状态」时查一次。
+// checkinStatus 启动「每日领取状态刷新」后台任务（**只读**，只查 status 不 claim）：
+// 逐号查 setting_info.daily_point_claim 并落盘 claims_at。原先同步循环 100 个号
+// 要挂很久；现在后台串行 + 号间 200ms，进度走通用进度任务(kind=checkin_st)。
+// 返回 ok/unchecked/failed 计数与逐号结果（放 Results）。
 func (p *Panel) checkinStatus(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		UID      string `json:"uid"`
@@ -427,43 +513,68 @@ func (p *Panel) checkinStatus(w http.ResponseWriter, r *http.Request) {
 		Skipped  string `json:"skipped,omitempty"`
 		Error    string `json:"error,omitempty"`
 	}
-	out := []row{}
-	checked, unchecked, failed := 0, 0, 0
+	uids := make([]string, 0, 16)
 	for _, st := range p.cfg.Pool.List() {
-		a := p.cfg.Pool.AuthByUID(st.UID)
-		if a == nil {
-			continue
+		if p.cfg.Pool.AuthByUID(st.UID) != nil {
+			uids = append(uids, st.UID)
 		}
-		rw := row{UID: st.UID, Nickname: st.Nickname, Realm: st.Realm}
-		// 每日积分自 2026-12-09 起改为手动领取：状态以 setting_info.daily_point_claim 为准
-		// （稳定 200、免费，不依赖已被网关 403 的 v2 积分流水）。
-		claim, err := p.cfg.Upstream.DailyClaimPermission(a)
-		switch {
-		case err != nil:
-			rw.Error = publicErr(err)
-			failed++
-		case !claim.Enabled:
-			rw.Skipped = "上游未开启每日积分领取"
-			unchecked++
-		default:
-			rw.Enable = true
-			rw.Checked = claim.Status == "claimed"
-			rw.Credits = claim.Points
-			a.SetClaimState(rw.Checked, claim.Status == "claimable")
-			if serr := a.SaveAtomic(); serr != nil {
-				log.Printf("panel: %s 领取状态落盘失败: %v", st.UID, serr)
-			}
-			if rw.Checked {
-				checked++
-			} else {
-				unchecked++
-			}
-		}
-		out = append(out, rw)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "checked": checked, "unchecked": unchecked, "failed": failed, "accounts": out,
-	})
+	job := p.batchTaskStart(batchKindCheckinSt, "每日领取状态", len(uids), 150*time.Millisecond, 350*time.Millisecond,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			rows := make([]any, 0, len(uids))
+			checked, unchecked, failed := 0, 0, 0
+			for i, uid := range uids {
+				if i > 0 {
+					if !batchSleep(stop, batchGap(150*time.Millisecond, 350*time.Millisecond)) {
+						break
+					}
+				}
+				if stop() {
+					break
+				}
+				a := p.cfg.Pool.AuthByUID(uid)
+				st, _ := p.cfg.Pool.Status(uid)
+				label := p.batchLabel(uid)
+				if a == nil {
+					continue
+				}
+				rw := row{UID: uid, Nickname: st.Nickname, Realm: st.Realm}
+				// 每日积分自 2026-12-09 起改为手动领取：状态以 setting_info.daily_point_claim 为准
+				// （稳定 200、免费，不依赖已被网关 403 的 v2 积分流水）。
+				claim, err := p.cfg.Upstream.DailyClaimPermission(a)
+				switch {
+				case err != nil:
+					rw.Error = publicErr(err)
+					failed++
+					report(uid, label, 0, 1, 0, rw.Error)
+				case !claim.Enabled:
+					rw.Skipped = "上游未开启每日积分领取"
+					unchecked++
+					report(uid, label, 0, 0, 1, rw.Skipped)
+				default:
+					rw.Enable = true
+					rw.Checked = claim.Status == "claimed"
+					rw.Credits = claim.Points
+					a.SetClaimState(rw.Checked, claim.Status == "claimable")
+					if serr := a.SaveAtomic(); serr != nil {
+						log.Printf("panel: %s 领取状态落盘失败: %v", uid, serr)
+					}
+					if rw.Checked {
+						checked++
+						report(uid, label, 1, 0, 0, "已领")
+					} else {
+						unchecked++
+						report(uid, label, 1, 0, 0, "可领")
+					}
+				}
+				rows = append(rows, rw)
+			}
+			p.prog.mu.Lock()
+			j.Results = rows
+			p.prog.mu.Unlock()
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
 // profilesSync 批量补全手机号：对缺少 phone 的账号逐个查一次 user_info
@@ -478,47 +589,76 @@ func (p *Panel) profilesSync(w http.ResponseWriter, r *http.Request) {
 		NationCode string `json:"nation_code,omitempty"`
 		Error      string `json:"error,omitempty"`
 	}
-	out := []row{}
-	updated := 0
-	first := true
+	// 候选：缺手机号或缺邀请归因的号才查（两个字段都齐跳过）；禁用号跳过。
+	uids := make([]string, 0, 16)
+	skipped := 0
 	for _, st := range p.cfg.Pool.List() {
 		a := p.cfg.Pool.AuthByUID(st.UID)
 		if a == nil {
+			skipped++
 			continue
 		}
-		// 缺手机号或缺邀请归因的号都要补（两个字段都齐才跳过）。
 		phone, _ := a.PhoneValue()
 		if phone != "" && a.InvitedByValue() != "" {
+			skipped++
 			continue
 		}
-		if !first {
-			time.Sleep(1500 * time.Millisecond) // 与余额刷新同节奏，避免网关频率风控
-		}
-		first = false
-		pr, err := p.cfg.Upstream.FetchProfile(a)
-		if err != nil {
-			out = append(out, row{UID: st.UID, Error: publicErr(err)})
-			continue
-		}
-		if pr.Phone == "" && pr.InvitedBy == "" {
-			out = append(out, row{UID: st.UID, Error: "上游未返回手机号/邀请归因"})
-			continue
-		}
-		if pr.Phone != "" {
-			a.SetPhone(pr.Phone, pr.NationCode)
-		}
-		if pr.InvitedBy != "" {
-			a.SetInvitedBy(pr.InvitedBy)
-		}
-		if serr := a.SaveAtomic(); serr != nil {
-			out = append(out, row{UID: st.UID, Phone: pr.Phone, Error: "落盘失败：" + serr.Error()})
-			continue
-		}
-		updated++
-		out = append(out, row{UID: st.UID, Phone: pr.Phone, NationCode: pr.NationCode})
+		uids = append(uids, st.UID)
 	}
-	log.Printf("panel: profiles sync 补全 %d 个账号手机号（失败 %d）", updated, len(out)-updated)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated, "results": out})
+	job := p.batchTaskStart(batchKindProfiles, "补全手机号", len(uids)+skipped, 1500*time.Millisecond, 1500*time.Millisecond,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			p.batchJobSkipInit(j, skipped)
+			rows := make([]any, 0, len(uids))
+			updated := 0
+			for i, uid := range uids {
+				if i > 0 {
+					if !batchSleep(stop, 1500*time.Millisecond) { // 与余额刷新同节奏，避免网关频率风控
+						break
+					}
+				}
+				if stop() {
+					break
+				}
+				a := p.cfg.Pool.AuthByUID(uid)
+				label := p.batchLabel(uid)
+				if a == nil {
+					continue
+				}
+				pr, err := p.cfg.Upstream.FetchProfile(a)
+				if err != nil {
+					msg := publicErr(err)
+					rows = append(rows, row{UID: uid, Error: msg})
+					report(uid, label, 0, 1, 0, msg)
+					continue
+				}
+				if pr.Phone == "" && pr.InvitedBy == "" {
+					rows = append(rows, row{UID: uid, Error: "上游未返回手机号/邀请归因"})
+					report(uid, label, 0, 1, 0, "上游未返回手机号/邀请归因")
+					continue
+				}
+				if pr.Phone != "" {
+					a.SetPhone(pr.Phone, pr.NationCode)
+				}
+				if pr.InvitedBy != "" {
+					a.SetInvitedBy(pr.InvitedBy)
+				}
+				if serr := a.SaveAtomic(); serr != nil {
+					msg := "落盘失败：" + serr.Error()
+					rows = append(rows, row{UID: uid, Phone: pr.Phone, Error: msg})
+					report(uid, label, 0, 1, 0, msg)
+					continue
+				}
+				updated++
+				rows = append(rows, row{UID: uid, Phone: pr.Phone, NationCode: pr.NationCode})
+				report(uid, label, 1, 0, 0, "已补全 "+pr.Phone)
+			}
+			p.prog.mu.Lock()
+			j.Updated = updated
+			j.Results = rows
+			p.prog.mu.Unlock()
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
 // bindInvite 给单个账号补绑邀请码（POST /panel/api/accounts/{uid}/bind_invite）。

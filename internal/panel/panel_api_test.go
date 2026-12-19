@@ -173,8 +173,23 @@ func TestCheckinStatusEndpoint(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("status = %d", code)
 	}
-	if body["unchecked"].(float64) != 1 {
-		t.Errorf("unchecked = %v（本地没签到时应为 1）", body["unchecked"])
+	// 2026-12-19 起改为后台进度任务：接口立即返回 job，逐号结果在完成后体现。
+	job, _ := body["job"].(map[string]any)
+	if job == nil || job["kind"] != batchKindCheckinSt {
+		t.Fatalf("job = %v", body["job"])
+	}
+	res := waitBatchIdle(t, pn, batchKindCheckinSt)
+	if res.Running {
+		t.Fatal("任务没有在超时内结束")
+	}
+	// 假上游 setting_info 返回 claimable：查询成功、状态为「可领」，计入 ok/成功。
+	if res.OK != 1 {
+		t.Errorf("ok = %d，期望 1（query 成功）", res.OK)
+	}
+	rows, _ := res.Results[0].(map[string]any)
+	_ = rows
+	if len(res.Results) != 1 {
+		t.Errorf("results 长度 = %d，期望 1", len(res.Results))
 	}
 }
 

@@ -201,71 +201,96 @@ func (p *Panel) accountRenewPassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "renewed", "account": st, "expires_at": a.ExpiresAtValue()})
 }
 
-// renewAllPasswords 全池密码续期：
+// renewAllPasswords 启动「全池密码续期」后台任务（原同步 POST，点完要等几十秒没反馈）：
 //   - 已保存密码的账号 → 密码登录续期；
 //   - 未保存密码、token 仍有效 → 设随机密码并立即密码登录续期；
-//   - 已设过密码（无法重设）/ token 已过期 → 列入 manual，等人工填写密码或重登。
+//   - 已设过密码（无法重设）/ token 已过期 / 缺手机号 → 列入 manual，等人工填写密码或重登。
+//
+// 逐号串行 + 号间 150ms，进度走通用进度任务(kind=renew)，可中止。
 //
 // POST /panel/api/accounts/renew-all
 func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
-	type item struct {
-		UID   string `json:"uid"`
-		Error string `json:"error,omitempty"`
+	// 与「自动设密码」互斥：两者都会给同一批号设密码/密码登录，并发会互相顶掉新票。
+	if p.batchKindRunning(batchKindAutoPw) {
+		writeErr(w, http.StatusConflict, "自动设密码正在跑，等它结束再操作")
+		return
 	}
-	renewed, passwordSet := 0, 0
-	manual := []string{}
-	failed := []item{}
-	now := time.Now().UnixMilli()
+	uids := make([]string, 0, 16)
 	for _, st := range p.cfg.Pool.List() {
-		a := p.cfg.Pool.AuthByUID(st.UID)
-		if a == nil {
-			continue
+		if p.cfg.Pool.AuthByUID(st.UID) != nil {
+			uids = append(uids, st.UID)
 		}
-		phone, nation := a.PhoneValue()
-		if strings.TrimSpace(phone) == "" {
-			manual = append(manual, st.UID)
-			continue
-		}
-		if pw := a.PasswordValue(); pw != "" {
-			if _, err := p.passwordLoginAndSave(st.UID, phone, nation, pw); err != nil {
-				failed = append(failed, item{st.UID, publicErr(err)})
-			} else {
-				renewed++
-			}
-			time.Sleep(150 * time.Millisecond)
-			continue
-		}
-		exp := a.ExpiresAtValue()
-		if exp > 0 && exp < now {
-			manual = append(manual, st.UID)
-			continue
-		}
-		pw, err := genPassword()
-		if err != nil {
-			failed = append(failed, item{st.UID, err.Error()})
-			continue
-		}
-		if err := p.cfg.Upstream.SetPassword(a, pw); err != nil {
-			if errors.Is(err, upstream.ErrPasswordAlreadySet) {
-				manual = append(manual, st.UID)
-			} else {
-				failed = append(failed, item{st.UID, publicErr(err)})
-			}
-			time.Sleep(150 * time.Millisecond)
-			continue
-		}
-		if _, err := p.passwordLoginAndSave(st.UID, phone, nation, pw); err != nil {
-			failed = append(failed, item{st.UID, "设密码后登录失败: " + publicErr(err)})
-		} else {
-			passwordSet++
-		}
-		time.Sleep(150 * time.Millisecond)
 	}
-	log.Printf("panel: 全池密码续期完成：续期 %d，新设密码 %d，需人工 %d，失败 %d", renewed, passwordSet, len(manual), len(failed))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "renewed": renewed, "password_set": passwordSet,
-		"manual": manual, "failed": failed,
-	})
+	job := p.batchTaskStart(batchKindRenew, "全池密码续期", len(uids), 150*time.Millisecond, 150*time.Millisecond,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			now := time.Now().UnixMilli()
+			for i, uid := range uids {
+				if i > 0 {
+					if !batchSleep(stop, 150*time.Millisecond) {
+						return nil
+					}
+				}
+				if stop() {
+					return nil
+				}
+				a := p.cfg.Pool.AuthByUID(uid)
+				label := p.batchLabel(uid)
+				if a == nil {
+					continue
+				}
+				phone, nation := a.PhoneValue()
+				if strings.TrimSpace(phone) == "" {
+					p.addJobManual(j, uid)
+					report(uid, label, 0, 0, 1, "缺手机号，需人工")
+					continue
+				}
+				if pw := a.PasswordValue(); pw != "" {
+					if _, err := p.passwordLoginAndSave(uid, phone, nation, pw); err != nil {
+						report(uid, label, 0, 1, 0, publicErr(err))
+					} else {
+						report(uid, label, 1, 0, 0, "续期成功")
+					}
+					continue
+				}
+				exp := a.ExpiresAtValue()
+				if exp > 0 && exp < now {
+					p.addJobManual(j, uid)
+					report(uid, label, 0, 0, 1, "token 已过期，需人工")
+					continue
+				}
+				pw, err := genPassword()
+				if err != nil {
+					report(uid, label, 0, 1, 0, err.Error())
+					continue
+				}
+				if err := p.cfg.Upstream.SetPassword(a, pw); err != nil {
+					if errors.Is(err, upstream.ErrPasswordAlreadySet) {
+						p.addJobManual(j, uid)
+						report(uid, label, 0, 0, 1, "上游已设过密码，需人工「填写密码」")
+					} else {
+						report(uid, label, 0, 1, 0, publicErr(err))
+					}
+					continue
+				}
+				if _, err := p.passwordLoginAndSave(uid, phone, nation, pw); err != nil {
+					report(uid, label, 0, 1, 0, "设密码后登录失败: "+publicErr(err))
+					continue
+				}
+				p.prog.mu.Lock()
+				j.PasswordSet++
+				p.prog.mu.Unlock()
+				report(uid, label, 1, 0, 0, "新设密码并续期")
+			}
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
+}
+
+// addJobManual 把 uid 记进快照的 manual 列表（跨坑：写时持 prog 锁）。
+func (p *Panel) addJobManual(j *batchJob, uid string) {
+	p.prog.mu.Lock()
+	j.Manual = append(j.Manual, uid)
+	p.prog.mu.Unlock()
 }
 
 // ---------------------------------------------------------------- 入池自动设密码（2026-12-19）
@@ -366,39 +391,58 @@ func (p *Panel) accountAutoPassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "password_set", "password": pw, "account": st, "expires_at": a.ExpiresAtValue()})
 }
 
-// autoPasswordAll 全池自动初始化：给所有**已入池但未保存密码**的账号逐个补设密码
-// （随机密码 → 设密码 → 立即密码登录 → 保存）。已保存密码的跳过；已设过密码/过期的
-// 列 manual 等人工填。串行 + 号间 150ms，避免同时打爆 IAM 域。
+// autoPasswordAll 启动「自动设密码（补跑）」后台任务：给所有已入池但未保存密码的账号
+// 逐个补设密码（随机密码 → 设密码 → 立即密码登录 → 保存）。已保存密码的跳过；已设过
+// 密码/过期的列 manual 等人工填。串行 + 号间 150ms，进度走通用进度任务(kind=autopw)。
 //
 // POST /panel/api/accounts/auto-password-all
 func (p *Panel) autoPasswordAll(w http.ResponseWriter, r *http.Request) {
-	type item struct {
-		UID   string `json:"uid"`
-		Error string `json:"error,omitempty"`
+	// 与「全池密码续期」互斥（同 renewAllPasswords 的说明）。
+	if p.batchKindRunning(batchKindRenew) {
+		writeErr(w, http.StatusConflict, "全池密码续期正在跑，等它结束再操作")
+		return
 	}
-	set, skipped := 0, 0
-	manual := []string{}
-	failed := []item{}
+	uids := make([]string, 0, 16)
 	for _, st := range p.cfg.Pool.List() {
-		a := p.cfg.Pool.AuthByUID(st.UID)
-		if a == nil {
-			continue
+		if p.cfg.Pool.AuthByUID(st.UID) != nil {
+			uids = append(uids, st.UID)
 		}
-		if a.PasswordValue() != "" {
-			skipped++
-			continue
-		}
-		_, err := p.autoInitAccountPassword(st.UID)
-		switch {
-		case err == nil:
-			set++
-		case errors.Is(err, upstream.ErrPasswordAlreadySet):
-			manual = append(manual, st.UID)
-		default:
-			failed = append(failed, item{st.UID, publicErr(err)})
-		}
-		time.Sleep(150 * time.Millisecond)
 	}
-	log.Printf("panel: 全池自动设密码完成：新设 %d，跳过已有 %d，需人工 %d，失败 %d", set, skipped, len(manual), len(failed))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "password_set": set, "skipped": skipped, "manual": manual, "failed": failed})
+	job := p.batchTaskStart(batchKindAutoPw, "自动设密码", len(uids), 150*time.Millisecond, 150*time.Millisecond,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			for i, uid := range uids {
+				if i > 0 {
+					if !batchSleep(stop, 150*time.Millisecond) {
+						return nil
+					}
+				}
+				if stop() {
+					return nil
+				}
+				a := p.cfg.Pool.AuthByUID(uid)
+				if a == nil {
+					continue
+				}
+				label := p.batchLabel(uid)
+				if a.PasswordValue() != "" {
+					report(uid, label, 0, 0, 1, "已保存密码，跳过")
+					continue
+				}
+				_, err := p.autoInitAccountPassword(uid)
+				switch {
+				case err == nil:
+					p.prog.mu.Lock()
+					j.PasswordSet++
+					p.prog.mu.Unlock()
+					report(uid, label, 1, 0, 0, "已设密码并续期")
+				case errors.Is(err, upstream.ErrPasswordAlreadySet):
+					p.addJobManual(j, uid)
+					report(uid, label, 0, 0, 1, "上游已设过密码，需人工「填写密码」")
+				default:
+					report(uid, label, 0, 1, 0, publicErr(err))
+				}
+			}
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }

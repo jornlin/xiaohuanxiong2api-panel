@@ -102,6 +102,11 @@ type Panel struct {
 	// saveMu 串行化 saveAccount（落盘 + Pool.Add）：同 uid 并发入池时，
 	// 「继承旧密码 → 写盘 → 入池」必须原子，否则两条路径会互相覆盖刚写进去的密码。
 	saveMu sync.Mutex
+
+	// prog 所有批量进度任务（保活/密码/补全手机号/新手任务/新手礼包/每日领取状态…）。
+	// 「刷新积分」「打卡挑战」另有专用任务（panel_balancetask.go / challenge_task.go），
+	// 因为它们持有调度器锁、快照字段更多（并发/重试队列）。
+	prog *progressHub
 }
 
 // New 构建面板。Logs 为空时自建一个环，但 main 应传入和标准日志共用的那个。
@@ -115,6 +120,7 @@ func New(cfg Config) *Panel {
 		mux:         http.NewServeMux(),
 		started:     time.Now(),
 		logs:        cfg.Logs,
+		prog:        newProgressHub(),
 		logins:      map[string]loginSession{},
 		smsAttempts: map[string][]time.Time{},
 		loginDone:   map[string]loginDone{},
@@ -123,6 +129,9 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("GET /panel/app.js", p.appScript)
 	p.mux.HandleFunc("GET /panel/theme.js", p.themeScript)
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
+	// 通用批量进度任务：GET 全部快照 / POST 中止某 kind（见 progtask.go）。
+	p.mux.HandleFunc("GET /panel/api/progress", p.withAuth(p.batchProgressHandler))
+	p.mux.HandleFunc("POST /panel/api/progress/{kind}/stop", p.withAuth(p.batchStopHandler))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
 	p.mux.HandleFunc("GET /panel/api/request_logs", p.withAuth(p.requestLogs))
 	p.mux.HandleFunc("GET /panel/api/models", p.withAuth(p.models))
@@ -470,6 +479,11 @@ func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 	if p.cfg.Scheduler != nil {
 		body["schedule"] = p.cfg.Scheduler.Status()
 	}
+	// 当前所有批量任务的进度快照（kind → job 摘要，不带逐号 Results）：overview 轮询
+	// 一并带回，前端不必为每个按钮单独轮询；空 map 也带上，前端好判断「没有在跑的任务」。
+	// 注意：打卡挑战的 ChallengeTaskStatus 会触发全池现查（缓存过期时 ~7s），不能塞进
+	// overview；挑战页有自己的 /challenge/task/status 轮询。
+	body["batch_jobs"] = p.batchTaskSummaryAll()
 	for k, v := range extra {
 		body[k] = v
 	}
@@ -805,27 +819,132 @@ func (p *Panel) saveConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restart})
 }
 
+// checkinAll 启动「批量签到」后台任务（按钮已下线，接口兼容保留）：逐号跑 CheckinUID
+// （每日积分自 2026-12-09 起改为手动领取，签到不再给分，这里只保留状态查询语义）。
+// 后台串行 + 号间 3~6s 随机，进度走通用进度任务(kind=checkin)。
 func (p *Panel) checkinAll(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Scheduler == nil {
 		writeErr(w, http.StatusNotImplemented, "scheduler unavailable")
 		return
 	}
-	results, errs := p.cfg.Scheduler.RunCheckinNowManual()
-	if len(errs) != 0 {
-		writeErr(w, checkinErrorStatus(errs[0]), publicErr(errs[0]))
-		return
+	uids := make([]string, 0, 16)
+	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled {
+			continue
+		}
+		if p.cfg.Pool.AuthByUID(st.UID) == nil {
+			continue
+		}
+		uids = append(uids, st.UID)
 	}
-	p.writeOverview(w, map[string]any{"checkin": results})
+	job := p.batchTaskStart(batchKindCheckin, "批量签到", len(uids), 3*time.Second, 6*time.Second,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			results := make([]any, 0, len(uids))
+			for i, uid := range uids {
+				if i > 0 {
+					if !batchSleep(stop, p.batchPaceForGrants()) {
+						break
+					}
+				}
+				if stop() {
+					break
+				}
+				label := p.batchLabel(uid)
+				res, err := p.cfg.Scheduler.RunCheckinOne(uid)
+				results = append(results, res)
+				if err != nil {
+					report(uid, label, 0, 1, 0, publicErr(err))
+					continue
+				}
+				switch res.Status {
+				case "ok":
+					report(uid, label, 1, 0, 0, "签到成功")
+				case "already":
+					report(uid, label, 0, 0, 1, "今日已签")
+				default:
+					report(uid, label, 0, 0, 1, res.Reason)
+				}
+			}
+			p.prog.mu.Lock()
+			j.Results = results
+			p.prog.mu.Unlock()
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
-// keepaliveAll 立即对全账号刷一遍 token（保活）。不花积分：只刷新凭证，不调对话。
+// keepaliveAll 启动「全部保活」后台任务：逐号刷新 token（不花积分，只刷新凭证）。
+// 后台串行 + 号间 200ms，进度走通用进度任务（kind=keepalive），前端 1s 轮询。
 func (p *Panel) keepaliveAll(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Scheduler == nil {
 		writeErr(w, http.StatusNotImplemented, "scheduler unavailable")
 		return
 	}
-	p.cfg.Scheduler.RunRefreshNow()
-	p.overview(w, r)
+	// 调度器自动保活（整点轮）走 RunRefreshNow（自带 refreshLock 单飞）；本任务每次
+	// RefreshToken 是纯 HTTP 调用，调度器并发跑时两边都在刷新同一批号——概率低且
+	// ExchangeToken 幂等，不额外加锁。任务本身已有「同 kind 只跑一条」保护。
+	// 名额：禁用号不刷；没有 refresh_token 的号跳（与 RunRefreshNow 同口径）。
+	uids := make([]string, 0, 16)
+	skipped := 0
+	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled {
+			skipped++
+			continue
+		}
+		a := p.cfg.Pool.AuthByUID(st.UID)
+		if a == nil || a.RefreshTokenValue() == "" {
+			skipped++
+			continue
+		}
+		uids = append(uids, st.UID)
+	}
+	job := p.batchTaskStart(batchKindKeepalive, "全部保活", len(uids)+skipped, 150*time.Millisecond, 350*time.Millisecond,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			// 与周期刷新 / 定时保活 / 面板刷新积分共用调度器的刷新通道（refreshLock）：
+			// 别的刷新在跑时等它结束（可被中止打断），避免两路同时刷新同一批 token。
+			if p.cfg.Scheduler != nil {
+				for !p.cfg.Scheduler.TryLockRefresh() {
+					if stop() {
+						return nil
+					}
+					p.batchSetLast(j, "等待刷新积分/定时任务结束…")
+					if !batchSleep(stop, 500*time.Millisecond) {
+						return nil
+					}
+				}
+				defer p.cfg.Scheduler.UnlockRefresh()
+			}
+			p.batchJobSkipInit(j, skipped)
+			for i, uid := range uids {
+				if i > 0 {
+					if !batchSleep(stop, batchGap(150*time.Millisecond, 350*time.Millisecond)) {
+						return nil
+					}
+				}
+				if stop() {
+					return nil
+				}
+				a := p.cfg.Pool.AuthByUID(uid)
+				label := p.batchLabel(uid)
+				if a == nil {
+					report(uid, label, 0, 0, 1, "凭证不可用，跳过")
+					continue
+				}
+				if err := p.cfg.Upstream.RefreshToken(a); err != nil {
+					p.noteSessionDeadMaybe(uid, err)
+					report(uid, label, 0, 1, 0, publicErr(err))
+					continue
+				}
+				p.cfg.Pool.ClearSessionDead(uid)
+				if err := a.SaveAtomic(); err != nil {
+					report(uid, label, 0, 1, 0, "新票落盘失败: "+err.Error())
+					continue
+				}
+				report(uid, label, 1, 0, 0, "保活成功")
+			}
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
 // balanceAll 启动「刷新全部积分」（异步，串行队列见 panel_balancetask.go）。

@@ -337,7 +337,7 @@ function go(v) {
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.view === v));
   $('ttl').textContent = TITLES[v];
   if (!ready) return;                    // 认证探测通过后 start() 会再调一次
-  if (v === 'accounts') { loadOverview(true); balanceFollow(); }
+  if (v === 'accounts') { loadOverview(true); balanceFollow(); batchFollow(); }
   if (v === 'invites') loadInvites();
   if (v === 'challenge') {
     loadChallenge();
@@ -741,6 +741,252 @@ function renderExpiry(list) {
     : '积分流水里没有未过期的每日发放批次，或余额已为 0';
 }
 
+/* ── 通用批量任务进度条（2026-12-19）─────────────────────────────
+   后端所有「全部/批量」操作都改成了后台任务（internal/panel/progtask.go），启动即返回，
+   进度由 /panel/api/progress 轮询（overview 里也带一份 batch_jobs）。
+   这里统一画：每个 kind 一条进度条，当前号 / 完成数 / 成功失败跳过 / 中止按钮 / 用时。
+   刷新页面或切视图回来后，进入账号页会拉一次进度，仍在跑的任务自动继续显示。 */
+let batchJobs = {};          // kind → job（最近一次快照；含已结束带 ended_at 的）
+let batchTimer = null;       // 1s 轮询定时器（有任务在跑才起）
+let batchEndedShown = {};    // kind → 已提示过结束的那一轮 started_at（防重复 toast）
+const BATCH_ZONES = {
+  keepalive:  { label: '全部保活', hint: '逐号刷新 token，不花积分' },
+  renew:      { label: '全池密码续期', hint: '已保存密码的号密码登录续期；未保存的设随机密码并续期' },
+  autopw:     { label: '自动设密码', hint: '只给未保存密码且 token 有效的号补设密码' },
+  profiles:   { label: '补全手机号', hint: '缺手机号/邀请归因的号逐个查 user_info' },
+  tasks:      { label: '新手任务查询', hint: '逐号只读查新手任务进度（零额度消耗）' },
+  grants:     { label: '领新手礼包', hint: '逐号领一次性新手礼包（桌面端 + 移动端各 3000）' },
+  checkin:    { label: '批量签到', hint: '逐号查询每日领取状态（每日积分已手动领取）' },
+  checkin_st: { label: '每日领取状态', hint: '逐号查 setting_info.daily_point_claim' },
+};
+
+function batchEl(kind) { return $('bb-' + kind); }
+
+// batchJobHtml：一条进度条的 DOM（复用 .bal-bar 样式）。初始隐藏的容器每次重建。
+function batchRowHtml(kind, job) {
+  const z = BATCH_ZONES[kind] || { label: kind, hint: '' };
+  return '<div class="bal-bar" id="bb-' + esc(kind) + '" data-kind="' + esc(kind) + '" hidden>' +
+    '<i class="bal-fill" id="bbfill-' + esc(kind) + '"></i>' +
+    '<span class="bal-dot" aria-hidden="true"></span>' +
+    '<span class="bal-kind">' + esc(z.label) + '</span>' +
+    '<span class="bal-txt" id="bbtxt-' + esc(kind) + '"></span>' +
+    '<span class="grow"></span>' +
+    '<span class="bal-num" id="bbnum-' + esc(kind) + '"></span>' +
+    '<button class="xs ghost" data-batch-stop="' + esc(kind) + '" title="中止：当前这个号跑完就停，不再取下一个">中止</button>' +
+    '</div>';
+}
+
+function batchRenderAll() {
+  const box = $('batchBars');
+  if (!box) return;
+  const isShop = j => String(j && j.action || '').startsWith('shop:');
+  const kinds = Object.keys(batchJobs).filter(k => batchJobs[k]);
+  // 只展示「运行中」或「2 分钟内刚结束」的；更早的不占位（避免进度条永久堆积）。
+  const now = Date.now();
+  const show = kinds.filter(k => {
+    const j = batchJobs[k];
+    if (j.running) return true;
+    if (!j.ended_at) return false;
+    const t = Date.parse(j.ended_at);
+    return !isNaN(t) && now - t < 120000;
+  });
+  if (!show.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    box.dataset.sig = '';
+    return;
+  }
+  box.hidden = false;
+  // 重建容器（按固定顺序），再逐条填状态。重建只为结构正确，状态填充见下。
+  const order = ['keepalive','renew','autopw','profiles','tasks','grants','checkin','checkin_st'];
+  const sorted = show.slice().sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  const want = sorted.map(k => batchRowHtml(k, batchJobs[k])).join('');
+  if (box.dataset.sig !== sorted.join(',')) {
+    box.innerHTML = want;
+    box.dataset.sig = sorted.join(',');
+  }
+  for (const k of sorted) batchRenderOne(k, batchJobs[k]);
+}
+
+function batchRenderOne(kind, job) {
+  const el = batchEl(kind);
+  if (!el) return;
+  el.hidden = false;
+  const z = BATCH_ZONES[kind] || { label: kind, hint: '' };
+  const total = Number(job.total || 0), done = Number(job.done || 0);
+  const ok = Number(job.ok || 0), failed = Number(job.failed || 0), skipped = Number(job.skipped || 0);
+  const pct = total > 0 ? Math.min(100, Math.round(done / total * 100)) : (job.running ? 0 : 100);
+  const fill = $('bbfill-' + kind);
+  if (fill) fill.style.width = pct + '%';
+  el.classList.toggle('done', !job.running && !job.aborted);
+  el.classList.toggle('err', !job.running && !!job.aborted);
+  const stopBtn = el.querySelector('[data-batch-stop]');
+  if (stopBtn) stopBtn.hidden = !job.running;
+  let txt;
+  if (job.running) {
+    const cur = job.current ? String(job.current).split(' · ')[0] : '';
+    const at = job.current_at ? Date.parse(job.current_at) : 0;
+    const waited = at ? Math.round((Date.now() - at) / 1000) : 0;
+    txt = '正在处理 <b>' + esc(cur || '…') + '</b>' + (cur && waited >= 4 ? '（已等 ' + waited + ' 秒）' : '');
+    if (job.last) txt += ' · ' + esc(job.last);
+  } else if (job.aborted) {
+    txt = '已中止：' + esc(job.aborted);
+  } else {
+    const secs = job.started_at && job.ended_at
+      ? fmtDur(Date.parse(job.ended_at) - Date.parse(job.started_at)) : '';
+    txt = esc(z.label) + '完成 · 用时 ' + esc(secs);
+    if (job.updated) txt += ' · 补全 ' + job.updated + ' 个';
+    if (job.password_set) txt += ' · 新设密码 ' + job.password_set + ' 个';
+    if (job.manual && job.manual.length) txt += ' · <span style="color:var(--warn)">需人工 ' + job.manual.length + ' 个</span>';
+    if (job.last) txt += ' · ' + esc(job.last);
+  }
+  const t = $('bbtxt-' + kind);
+  if (t) t.innerHTML = txt;
+  const n = $('bbnum-' + kind);
+  if (n) n.innerHTML = done + ' / ' + total +
+    (ok ? ' <span class="s">成功 ' + ok + '</span>' : '') +
+    (skipped ? ' <span class="s">跳过 ' + skipped + '</span>' : '') +
+    (failed ? ' <span class="f">失败 ' + failed + '</span>' : '');
+}
+
+// batchApply：收到一批 job 快照（来自 /progress 或 overview.batch_jobs）。
+function batchApply(jobs) {
+  if (!jobs || typeof jobs !== 'object') return;
+  let anyRunning = false;
+  for (const k of Object.keys(jobs)) {
+    const prev = batchJobs[k];
+    const j = jobs[k];
+    if (!j) continue;
+    // 同一轮任务的旧快照保护：overview 每 5s 拉一次、可能比 /progress 慢半拍，
+    // 不能让「上一帧 running=true」覆盖掉已经拿到的「running=false + ended_at」。
+    const prevStarted = prev ? (prev.started_at || '') : null;
+    const curStarted = j.started_at || '';
+    if (prev && prevStarted === curStarted && !prev.running && j.running && prev.ended_at) {
+      continue; // 旧快照回退，忽略
+    }
+    // 刚结束（上一帧 running → 这一帧 running=false 且有 ended_at）：弹一次 toast。
+    if (prev && prev.running && !j.running && j.ended_at) {
+      const key = k + '|' + curStarted;
+      if (batchEndedShown[key] !== true) {
+        batchEndedShown[key] = true;
+        batchTaskFinished(k, j);
+      }
+    }
+    if (j.running) anyRunning = true;
+    batchJobs[k] = j;
+  }
+  batchRenderAll();
+  if (anyRunning) startBatchPoll();
+}
+
+// batchTaskFinished：某类批量任务刚结束（running→false）时的一次性收尾。
+function batchTaskFinished(kind, j) {
+  const label = (BATCH_ZONES[kind] || {}).label || kind;
+  // 新手任务：把逐号结果写回行上的「新手任务 n/m」标记（与原同步按钮同口径）。
+  // overview 的摘要不带 Results（防首屏 JSON 膨胀）→ 这里补拉一次完整快照。
+  if (kind === 'tasks') {
+    const finish = rows => {
+      taskState = {};
+      for (const r of rows) taskState[String(r.uid)] = r;
+      const failed = rows.filter(r => r.error).length;
+      const tasksOf = r => (r.new_user_tasks || []).concat(r.invitee_tasks || []);
+      const done = rows.reduce((n, r) => n + tasksOf(r).filter(x => x.status === 'completed').length, 0);
+      const total = rows.reduce((n, r) => n + tasksOf(r).length, 0);
+      const parts = ['已领 ' + done + '/' + total];
+      if (failed) parts.push('查询失败 ' + failed);
+      const inv = rows[0] && rows[0].invite;
+      if (inv && inv.code) {
+        parts.push('邀请码 ' + inv.code + '（已邀 ' + (inv.registered_invitees || 0) +
+          ' 人，每邀一位 +' + (inv.register_reward_points || 0) + ' 分）');
+      }
+      toast('新手任务查询结束：' + parts.join(' · '), failed ? 'err' : 'ok');
+      // loadOverview 会把 accNote 重写回鉴权说明，所以先刷表再写结果。
+      loadOverview(true).then(() => { $('accNote').textContent = '新手任务：' + parts.join(' · '); });
+    };
+    if (Array.isArray(j.results) && j.results.length) { finish(j.results); return; }
+    api('progress').then(d => {
+      const full = d.jobs && d.jobs.tasks;
+      if (full && Array.isArray(full.results)) { batchJobs.tasks = full; finish(full.results); }
+      else finish([]);
+    }).catch(() => finish([]));
+    return;
+  }
+  // 需人工的号列出来（密码续期/自动设密码：上游已设过密码、缺手机号、过期等）。
+  if (j.manual && j.manual.length) {
+    console.log(label + ' 需人工处理的账号：', j.manual);
+    toast(label + '：有 ' + j.manual.length + ' 个账号需人工处理（控制台已列出），其余见进度条统计',
+      j.failed ? 'err' : 'ok');
+  } else {
+    toast(label + '结束：成功 ' + (j.ok || 0) + ' · 失败 ' + (j.failed || 0) +
+      (j.skipped ? ' · 跳过 ' + j.skipped : '') +
+      (j.aborted ? '（已中止）' : ''), j.aborted || j.failed ? 'err' : 'ok');
+  }
+  if (view === 'accounts') loadOverview(true);
+}
+
+async function batchProgressTick() {
+  let d;
+  try { d = await api('progress'); } catch (e) { return; }
+  batchApply(d.jobs || {});
+  const any = Object.values(batchJobs).some(j => j && j.running);
+  if (!any) stopBatchPoll();
+}
+
+function startBatchPoll() {
+  if (!batchTimer) batchTimer = setInterval(batchProgressTick, 1000);
+}
+function stopBatchPoll() {
+  if (batchTimer) { clearInterval(batchTimer); batchTimer = null; }
+}
+async function batchFollow() {
+  // 进入账号页时接管：拉一次全部任务快照，仍在跑的自动开始轮询。
+  try {
+    const d = await api('progress');
+    batchApply(d.jobs || {});
+  } catch (e) {}
+  const any = Object.values(batchJobs).some(j => j && j.running);
+  if (any) startBatchPoll();
+}
+
+async function batchStop(kind) {
+  try {
+    const d = await api('progress/' + encodeURIComponent(kind) + '/stop', { method: 'POST', body: '{}' });
+    if (d.job) { batchJobs[kind] = d.job; batchRenderAll(); }
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+// startBatch：通用启动器。POST 指定路径后拿到 {job}，登记该 kind 并开始轮询。
+async function startBatch(kind, path, body, okMsg, confirmMsg) {
+  if (confirmMsg && !confirm(confirmMsg)) return null;
+  const cur = batchJobs[kind];
+  if (cur && cur.running) {
+    toast((BATCH_ZONES[kind] || {}).label + ' 已经在跑（' + (cur.done || 0) + '/' + (cur.total || 0) + '），进度见账号表上方', 'err');
+    return cur;
+  }
+  try {
+    const d = await api(path, { method: 'POST', body: body || '{}' });
+    if (d.job) {
+      if (!d.job.kind) d.job.kind = kind;
+      if (!d.job.running) {
+        // 上一轮刚被中止、当前号请求还没返回（服务端收尾期）：这次启动被拒，提示稍后再试。
+        toast((BATCH_ZONES[kind] || {}).label + ' 上一轮还在收尾，请稍后再试', 'err');
+        batchJobs[kind] = d.job;
+        batchRenderAll();
+        return d.job;
+      }
+      batchJobs[kind] = d.job;
+      batchRenderAll();
+      startBatchPoll();
+      if (okMsg) toast(okMsg(d.job), 'ok');
+      return d.job;
+    }
+    return d;
+  } catch (e) { toast(e.message, 'err'); return null; }
+}
+
 /* ── 刷新全部积分：进度条 + 轮询 ─────────────────────────────
    服务端是串行队列（一个号跑完随机等 1~2s 再下一个），前端只负责「看」：
    1s 轮询一次 /balance/status，把当前号、完成数、失败数画出来。
@@ -999,6 +1245,7 @@ async function loadOverview(quiet) {
     // 表格刚从服务端重画过：如果刷新任务在跑，进度条与当前行标记立刻跟上
     // （首屏、切回账号页、5s 轮询重画都走这里）。
     if (balJob) balRender(balJob);
+    if (d.batch_jobs) batchApply(d.batch_jobs);
   } catch (e) { if (!quiet) toast(e.message, 'err'); }
 }
 
@@ -3539,6 +3786,7 @@ function start() {
   // 此前只有账号池视图会拉，直接落到「运行日志」时会一直显示「连接中」。
   if (view !== 'accounts') loadOverview(true);
   go(view);                              // 认证已通过，加载当前视图
+  batchFollow();                         // 刷新页面后接管仍在跑的批量任务进度条
   if (refTimer) clearInterval(refTimer);
   refTimer = setInterval(() => {
     if (document.hidden) return;
@@ -3666,43 +3914,32 @@ function grantsMsg(gs) {
   $('btnBalanceAll').onclick = () => startBalanceAll();
   // 每日积分需在官网手动领取（阿里云人机验证无法自动化），这里给个直达入口。
   if ($('btnOpenClaimSite')) $('btnOpenClaimSite').onclick = () => window.open('https://xiaohuanxiong.com/account/usage?lang=zh', '_blank', 'noopener');
+  // 通用批量进度条的「中止」按钮（#batchBars 内，动态生成 → 事件委托）。
+  $('batchBars').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-batch-stop]');
+    if (!b) return;
+    const kind = b.dataset.batchStop;
+    const label = (BATCH_ZONES[kind] || {}).label || kind;
+    if (!confirm('中止「' + label + '」？\n当前这个号跑完就停，已处理的保留结果。')) return;
+    batchStop(kind);
+  });
   $('btnBalStop').onclick = () => {
     if (confirm('中止刷新全部积分？\n已刷新的账号保留结果，剩下的不再请求。')) stopBalanceAll();
   };
-  const runRenewAll = async () => {
-    if (!confirm('批量设密码 / 续期：已保存密码的号直接密码登录续期；未设密码且 token 仍有效的号自动设随机密码并立即续期；已设过密码/已过期的号会列出等手动填密码。继续？')) return;
-    toast('批量设密码 / 续期开始（逐号串行，约几十秒）…', 'ok');
-    try {
-      const r = await api('accounts/renew-all', { method: 'POST', body: '{}' });
-      toast('完成：续期 ' + (r.renewed || 0) + '，新设密码 ' + (r.password_set || 0) +
-        '，需人工填密码 ' + ((r.manual || []).length) + '，失败 ' + ((r.failed || []).length), 'ok');
-      if ((r.manual || []).length) console.log('需人工填密码的账号：', r.manual);
-    } catch (e) { toast(e.message, 'err'); }
-    loadOverview(true);
-  };
+  const runRenewAll = () => startBatch('renew', 'accounts/renew-all', '{}',
+    j => '全池密码续期开始（逐号串行，进度见账号表上方）',
+    '批量设密码 / 续期：已保存密码的号直接密码登录续期；未设密码且 token 仍有效的号自动设随机密码并立即续期；已设过密码/已过期的号会列出等手动填密码。继续？');
   $('btnRenewAll').onclick = runRenewAll;
   if ($('btnSetPasswords')) $('btnSetPasswords').onclick = runRenewAll;
   // 入池自动设密码的手动补跑：只给「未保存密码」的号补设（已保存的跳过，不续期）。
-  const runAutoPasswords = async () => {
-    if (!confirm('自动设密码（补跑）：给所有已入池但未保存密码、token 仍有效的账号设随机密码并立即密码登录续期；已保存密码的号跳过；已设过密码/已过期的号列出来等手动填。继续？')) return;
-    toast('自动设密码开始（逐号串行）…', 'ok');
-    try {
-      const r = await api('accounts/auto-password-all', { method: 'POST', body: '{}' });
-      toast('完成：新设 ' + (r.password_set || 0) + '，跳过已有 ' + (r.skipped || 0) +
-        '，需人工 ' + ((r.manual || []).length) + '，失败 ' + ((r.failed || []).length), 'ok');
-      if ((r.manual || []).length) console.log('需人工填密码的账号：', r.manual);
-    } catch (e) { toast(e.message, 'err'); }
-    loadOverview(true);
-  };
+  const runAutoPasswords = () => startBatch('autopw', 'accounts/auto-password-all', '{}',
+    j => '自动设密码开始（逐号串行，进度见账号表上方）',
+    '自动设密码（补跑）：给所有已入池但未保存密码、token 仍有效的账号设随机密码并立即密码登录续期；已保存密码的号跳过；已设过密码/已过期的号列出来等手动填。继续？');
   if ($('btnAutoPasswords')) $('btnAutoPasswords').onclick = runAutoPasswords;
   if ($('btnAutoPasswordsMore')) $('btnAutoPasswordsMore').onclick = runAutoPasswords;
-  $('btnKeepalive').onclick = async () => {
-    try {
-      await api('keepalive', { method: 'POST', body: '{}' });
-      toast('token 已刷新（保活）', 'ok');
-    } catch (e) { toast(e.message, 'err'); }
-    loadOverview(true);
-  };
+  $('btnKeepalive').onclick = () => startBatch('keepalive', 'keepalive', '{}',
+    j => '全部保活开始（逐号刷新 token，不花积分；进度见账号表上方）',
+    '全部保活：对全池未禁用账号逐个刷新 token（不花积分，号间随机 0.15~0.35 秒）。继续？');
   // 导入凭证：粘贴「登录回调链接」或「凭证 JSON」，服务端按首字符分派，与「添加账号」同管线。
   $('btnImport').onclick = async () => {
     const txt = prompt('粘贴「登录回调链接」或「凭证 JSON」：');
@@ -3716,60 +3953,22 @@ function grantsMsg(gs) {
   };
   // 领一次性新手礼包（全池）：桌面端 + 移动端各 3000 分。领过的号上游回「已领过」，
   // 不是失败——所以「新到账 / 已领过 / 失败」三档分开报，别把幂等回执说成错误。
-  $('btnGrants').onclick = async () => {
-    const b = $('btnGrants');
-    b.disabled = true;
-    try {
-      const d = await api('grants', { method: 'POST', body: '{}' });
-      const gs = d.grants || [];
-      // 有失败就别报成绿色成功——「失败 N 笔」配绿底等于自相矛盾。
-      toast(grantsMsg(gs), gs.some(g => g.error) ? 'err' : 'ok');
-    } catch (e) { toast(e.message, 'err'); }
-    finally { b.disabled = false; loadOverview(true); }
-  };
+  $('btnGrants').onclick = () => startBatch('grants', 'grants', '{}',
+    j => '领新手礼包开始（逐号串行，号间 3~6 秒，进度见账号表上方）',
+    '领新手礼包：逐号领一次性新手礼包（桌面端 + 移动端各 3000 分；领过的号上游回「已领过」，不算失败）。继续？');
   // 新手任务状态：只读查一次（零额度消耗），结果落在行上的「新手任务 n/m」标记里。
   $('btnTasks').onclick = async () => {
-    const b = $('btnTasks');
-    b.disabled = true;
-    let note = '';
-    try {
-      const d = await api('tasks');
-      const rows = d.accounts || [];
-      taskState = {};
-      for (const r of rows) taskState[String(r.uid)] = r;
-      const failed = rows.filter(r => r.error).length;
-      // 分子分母都按「两组一起」算，与行上的 taskTags 同口径：
-      // 只算 new_user 的分子配含 invitee 的分母，会让行显示 4/4、工具栏显示 3/4。
-      const tasksOf = r => (r.new_user_tasks || []).concat(r.invitee_tasks || []);
-      const done = rows.reduce((n, r) => n + tasksOf(r).filter(x => x.status === 'completed').length, 0);
-      const total = rows.reduce((n, r) => n + tasksOf(r).length, 0);
-      const parts = ['已领 ' + done + '/' + total];
-      if (failed) parts.push('查询失败 ' + failed);
-      const inv = rows[0] && rows[0].invite;
-      if (inv && inv.code) {
-        parts.push('邀请码 ' + inv.code + '（已邀 ' + (inv.registered_invitees || 0) +
-          ' 人，每邀一位 +' + (inv.register_reward_points || 0) + ' 分）');
-      }
-      note = '新手任务：' + parts.join(' · ');
-    } catch (e) { toast(e.message, 'err'); }
-    finally { b.disabled = false; await loadOverview(true); if (note) $('accNote').textContent = note; }
+    const j = await startBatch('tasks', 'tasks', '{}',
+      j => '新手任务查询开始（逐号只读，进度见账号表上方）',
+      '新手任务查询：逐号只读查新手任务进度与邀请码（零额度消耗，号间 0.25~0.45 秒）。继续？');
+    if (!j) return;
   };
   // 邀请记录（只读）：选邀请人账号 → 按 20 条/页翻页。
   $('btnInviteRecords').onclick = openInviteRecords;
   // 批量补全手机号（授权码入池的号没有 loginid）。
-  $('btnProfiles').onclick = async () => {
-    const b = $('btnProfiles');
-    b.disabled = true;
-    try {
-      const d = await api('profiles/sync', { method: 'POST' });
-      const rs = d.results || [];
-      const bad = rs.filter(x => x.error);
-      toast('手机号补全：成功 ' + (d.updated || 0) + ' 个' +
-        (bad.length ? '，失败 ' + bad.length + ' 个：' + bad.slice(0, 3).map(x => x.uid + ' ' + x.error).join('；') : ''),
-        bad.length ? 'err' : 'ok');
-    } catch (e) { toast(e.message, 'err'); }
-    finally { b.disabled = false; loadOverview(true); }
-  };
+  $('btnProfiles').onclick = () => startBatch('profiles', 'profiles/sync', '{}',
+    j => '补全手机号开始（逐号查 user_info，号间 1.5 秒，进度见账号表上方）',
+    '补全手机号：对缺少手机号或缺邀请归因的账号逐个查 user_info 补全（只读；号间 1.5 秒避免风控）。继续？');
   // 账号池筛选：搜索防抖 120ms；状态下拉/到期下拉即时；三者叠加，筛完自动回第一页。
   let accQTimer = null;
   $('accQ').addEventListener('input', () => {

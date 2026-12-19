@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -54,6 +55,8 @@ func newGrantsPanel(t *testing.T) (*Panel, *pool.Pool) {
 }
 
 // TestPanelGrantsClaim 全池/单号领新手礼包：如实回报每笔的 granted，并带上账号池快照。
+// 2026-12-19 起「全池领礼包」POST /panel/api/grants 改为后台进度任务：立即返回 job，
+// 逐号结果在任务结束后体现（快照里按号计数：成功/跳过/失败）。
 func TestPanelGrantsClaim(t *testing.T) {
 	pn, _ := newGrantsPanel(t)
 
@@ -61,25 +64,25 @@ func TestPanelGrantsClaim(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("POST /panel/api/grants = %d (%v)", code, body)
 	}
-	grants, _ := body["grants"].([]any)
-	if len(grants) != 2 {
-		t.Fatalf("全池领取返回 %d 笔，期望 2 笔（桌面端 + 移动端）: %v", len(grants), body)
+	job, _ := body["job"].(map[string]any)
+	if job == nil || job["kind"] != batchKindGrants {
+		t.Fatalf("期望返回 grants 进度任务快照：%v", body)
 	}
-	for _, raw := range grants {
-		g, _ := raw.(map[string]any)
-		if g["uid"] != "u-1" {
-			t.Errorf("面板口径要带 uid: %v", g)
-		}
+	res := waitBatchIdle(t, pn, batchKindGrants)
+	// 逐号一行：桌面端 granted=false（已领过）不计失败，移动端 granted=true 计成功；
+	// 该号有实际到账 → ok=1（按号计，不按笔）。
+	if res.Running {
+		t.Fatal("礼包任务没有在超时内结束")
 	}
-	if _, ok := body["accounts"]; !ok {
-		t.Error("领取后应回账号池快照（前端据此刷新表格）")
+	if res.OK != 1 || res.Failed != 0 {
+		t.Fatalf("全池领取计数不对：ok=%d skipped=%d failed=%d（期望 1/0/0）", res.OK, res.Skipped, res.Failed)
 	}
 
 	code, body = call(t, pn, http.MethodPost, "/panel/api/accounts/u-1/grants", "{}")
 	if code != http.StatusOK {
 		t.Fatalf("单号领取 = %d (%v)", code, body)
 	}
-	grants, _ = body["grants"].([]any)
+	grants, _ := body["grants"].([]any)
 	if len(grants) != 2 {
 		t.Fatalf("单号领取返回 %d 笔，期望 2 笔（手动领取每次都真问上游）: %v", len(grants), body)
 	}
@@ -91,6 +94,8 @@ func TestPanelGrantsClaim(t *testing.T) {
 }
 
 // TestPanelTasksStatus 任务状态只读透传：带上分值表，失败项按号回报 error。
+// 2026-12-19 起改为后台进度任务：POST /panel/api/tasks 立即返回 job，逐号行在
+// 快照 Results 里（完成后取）。
 func TestPanelTasksStatus(t *testing.T) {
 	pn, _ := newGrantsPanel(t)
 
@@ -98,11 +103,18 @@ func TestPanelTasksStatus(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET /panel/api/tasks = %d (%v)", code, body)
 	}
-	accounts, _ := body["accounts"].([]any)
-	if len(accounts) != 1 {
-		t.Fatalf("accounts = %v", body["accounts"])
+	job, _ := body["job"].(map[string]any)
+	if job == nil || job["kind"] != batchKindTasks {
+		t.Fatalf("期望返回 tasks 进度任务快照：%v", body)
 	}
-	row, _ := accounts[0].(map[string]any)
+	res := waitBatchIdle(t, pn, batchKindTasks)
+	// Results 里是 Go struct（[]any），模拟前端拿到的是 JSON：先序列化再解析。
+	rb, _ := json.Marshal(res.Results)
+	var results []map[string]any
+	if err := json.Unmarshal(rb, &results); err != nil || len(results) != 1 {
+		t.Fatalf("results = %s (err=%v)", rb, err)
+	}
+	row := results[0]
 	if row["uid"] != "u-1" {
 		t.Errorf("uid = %v", row["uid"])
 	}

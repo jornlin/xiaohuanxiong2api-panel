@@ -217,10 +217,36 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 - 账号表「密码」列（可排序，默认已设在前）：已保存 → `••••••` + 眼睛（`GET /panel/api/accounts/{uid}/password` 按需取明文，5 秒轮询不重置展开态）；未保存 → ✎（`POST /panel/api/accounts/{uid}/password` 校验并保存）
 - 「设密码续期」`POST /panel/api/accounts/{uid}/set-password`（随机密码 → 设密码 → 立刻密码登录续期）
 - 「密码续期」`POST /panel/api/accounts/{uid}/renew-password`（用已保存密码续期）
-- 「批量设密码」`POST /panel/api/accounts/renew-all`（有密码的续期；无密码且 token 有效的设密码续期；其余列 manual）
-- 「自动设密码」`POST /panel/api/accounts/{uid}/auto-password`（单号：未保存密码则设随机密码+立即密码登录，已保存则直接返回）与 `POST /panel/api/accounts/auto-password-all`（全池：只给未保存密码的有效号补设；已保存的跳过）
+- 「批量设密码」`POST /panel/api/accounts/renew-all`（后台进度任务 kind=renew：有密码的续期；无密码且 token 有效的设密码续期；其余列 manual）
+- 「自动设密码」`POST /panel/api/accounts/{uid}/auto-password`（单号：未保存密码则设随机密码+立即密码登录，已保存则直接返回）与 `POST /panel/api/accounts/auto-password-all`（后台进度任务 kind=autopw：全池只给未保存密码的有效号补设；已保存的跳过；与 renew 互斥）
 - 入池自动设密码：`saveAccount` 入池后异步走同一套 `autoInitAccountPassword`（见上）
 - 调度器 `runPasswordRenewLoop`：启动即扫 + 每小时扫——已保存密码且 token 剩余 <7 天的号自动密码登录续期；**没保存密码且 token 仍有效的号自动设密码**（`RunAutoPasswordInit` 兜底）；请求前预刷新（`handler.renewTokenIfNeeded`）也走密码登录
+
+### 批量任务进度条（2026-12-19 起）
+
+面板上所有逐号打上游的「全部/批量」操作都改成了**后台任务 + 实时进度条**（之前是同步 POST，
+点完要干等几十秒到几分钟、看不到进度、不能中止）：
+
+| 按钮 | 端点 | 进度 kind | 号间间隔 |
+|---|---|---|---|
+| 刷新积分 | `POST /panel/api/balance`（原有独立进度条 `/balance/status`） | — | 按配置 `schedule.balance_refresh` |
+| 全部保活 | `POST /panel/api/keepalive` | `keepalive` | 0.15~0.35s |
+| 批量设密码 / 全池密码续期 | `POST /panel/api/accounts/renew-all` | `renew` | 150ms |
+| 自动设密码 | `POST /panel/api/accounts/auto-password-all` | `autopw` | 150ms |
+| 补全手机号 | `POST /panel/api/profiles/sync` | `profiles` | 1.5s |
+| 新手任务 | `GET /panel/api/tasks` | `tasks` | 0.25~0.45s |
+| 领新手礼包 | `POST /panel/api/grants` | `grants` | 3~6s（与签到轮同节奏） |
+| 批量签到（按钮已下线，接口兼容） | `POST /panel/api/checkin` | `checkin` | 3~6s |
+| 每日领取状态 | `GET /panel/api/checkin_status` | `checkin_st` | 0.15~0.35s |
+| 打卡挑战批量 / 批量兑换 | `POST /panel/api/challenge/task/start` 等（原有独立进度条） | — | 3~6s / 1.5~3s |
+
+- 启动接口立即返回 `{"ok":true,"job":{...}}`（同 kind 已在跑时返回当前快照，不排队不翻倍）；
+- `GET /panel/api/progress` 返回全部 kind 的进度快照（`jobs`），`POST /panel/api/progress/{kind}/stop` 中止（当前号跑完即停）；
+- `GET /panel/api/overview` 也带一份 `batch_jobs` 摘要（不含逐号 `results`，防首屏 JSON 膨胀）；
+- 前端账号表上方 `#batchBars` 为每个在跑/刚结束（2 分钟内）的任务画一条进度条：当前号 + 已等秒数、
+  `done/total`、成功/失败/跳过、中止按钮；1 秒轮询 `/panel/api/progress`，刷新/切页回来自动接管；
+- 互斥：「全池密码续期」与「自动设密码」不能同时跑（都会设密码/密码登录，409 提示）；同 kind 单飞；
+- 快照只在内存（重启清空，前端刷新后会重新拉到仍在跑的任务）。
 
 ### 一账号一设备 ID（这是不可妥协的）
 

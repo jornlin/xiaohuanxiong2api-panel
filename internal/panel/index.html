@@ -685,6 +685,13 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .pool-fbar > input[type=search] { flex: 1 1 220px; max-width: 320px; }
 .pool-fbar .note { white-space: nowrap; }
 
+/* 通用批量任务进度条组（#batchBars）里的每一条复用 .bal-bar 的样式，
+   这里只补「多条堆叠」与「每行一个标题」的样式。 */
+.batch-bars { display: flex; flex-direction: column; }
+.batch-bars .bal-bar { border-top: 1px solid var(--line-soft); }
+.batch-bars .bal-bar:first-child { border-top: none; }
+.batch-bars .bal-kind { font-weight: 550; color: var(--ink); white-space: nowrap; }
+.batch-bars .bal-bar .bal-txt { flex: 1 1 auto; }
 /* 刷新全部积分进度条。压在 .pool-fbar 下边框上（2px 底条 = 进度），
    文字与按钮在同一行读，不额外占一块视觉重量。 */
 .bal-bar {
@@ -1267,6 +1274,10 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <span class="note" id="accCount"></span>
           <button class="xs ghost" id="btnAccReset" title="清空搜索与筛选">重置</button>
         </div>
+        <!-- 批量任务进度条（2026-12-19）：所有「全部/批量」操作统一走这里——后端是后台任务，
+             前端 1 秒轮询 /panel/api/progress，每行一条进度条（当前号 / 完成数 / 成功失败 / 中止按钮）。
+             「刷新积分」与「打卡挑战」保留各自的专用条（字段更多），不重复显示。 -->
+        <div class="batch-bars" id="batchBars" hidden></div>
         <!-- 刷新全部积分：串行队列的进度条。位置选在账号表正上方而不是弹窗/角落 toast：
              它要覆盖几分钟，而用户此刻正在看这张表（哪一行在刷新、哪些失败了都在这里）。
              弹窗会挡住表格本身；toast 3.6s 就消失、还会挡住右下角。 -->

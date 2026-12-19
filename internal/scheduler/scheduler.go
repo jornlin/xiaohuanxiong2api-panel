@@ -431,6 +431,11 @@ func (s *Scheduler) runBalanceLoop(ctx context.Context) {
 func (s *Scheduler) LockBalanceRefresh()   { s.refreshLock.Lock() }
 func (s *Scheduler) UnlockBalanceRefresh() { s.refreshLock.Unlock() }
 
+// TryLockRefresh / UnlockRefresh：面板「全部保活」后台任务用非阻塞方式占同一条刷新通道
+// （与周期刷新、定时保活、面板刷新积分互斥）。拿不到就等或提示，不无限阻塞。
+func (s *Scheduler) TryLockRefresh() bool { return s.refreshLock.TryLock() }
+func (s *Scheduler) UnlockRefresh()       { s.refreshLock.Unlock() }
+
 // runBalanceRefreshCycle 跑一轮周期刷新。与面板「刷新积分」互斥：
 // 两边打的是同一个余额接口、同一个出口，同时跑等于把频率翻倍。
 // 面板那边正在跑时跳过本轮（下一轮照常），不排队。
