@@ -95,12 +95,12 @@ type chalJob struct {
 
 // chalStubborn 顽固失败号摘要（面板展示用）。
 type chalStubborn struct {
-	UID     string    `json:"uid"`
-	Label   string    `json:"label,omitempty"`
-	Err     string    `json:"error,omitempty"`
-	Streak  int       `json:"streak"`
-	At      time.Time `json:"at,omitzero"`
-	Cooldown bool     `json:"cooldown,omitempty"`
+	UID      string    `json:"uid"`
+	Label    string    `json:"label,omitempty"`
+	Err      string    `json:"error,omitempty"`
+	Streak   int       `json:"streak"`
+	At       time.Time `json:"at,omitzero"`
+	Cooldown bool      `json:"cooldown,omitempty"`
 }
 
 // 重试队列的起始过滤阈值：冷却 / 连续失败达到该值即判为「顽固」。

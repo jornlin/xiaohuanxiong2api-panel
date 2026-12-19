@@ -756,8 +756,6 @@ const BATCH_ZONES = {
   profiles:   { label: '补全手机号', hint: '缺手机号/邀请归因的号逐个查 user_info' },
   tasks:      { label: '新手任务查询', hint: '逐号只读查新手任务进度（零额度消耗）' },
   grants:     { label: '领新手礼包', hint: '逐号领一次性新手礼包（桌面端 + 移动端各 3000）' },
-  checkin:    { label: '批量签到', hint: '逐号查询每日领取状态（每日积分已手动领取）' },
-  checkin_st: { label: '每日领取状态', hint: '逐号查 setting_info.daily_point_claim' },
 };
 
 function batchEl(kind) { return $('bb-' + kind); }
@@ -798,7 +796,7 @@ function batchRenderAll() {
   }
   box.hidden = false;
   // 重建容器（按固定顺序），再逐条填状态。重建只为结构正确，状态填充见下。
-  const order = ['keepalive','renew','autopw','profiles','tasks','grants','checkin','checkin_st'];
+  const order = ['keepalive','renew','autopw','profiles','tasks','grants'];
   const sorted = show.slice().sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
@@ -2123,8 +2121,8 @@ const CFG_MAP = {
   // 服务
   listen: ['listen'], auth_dir: ['auth_dir'], state_file: ['state_file'],
   // 排程（整段改动需重启）
-  checkin_hours: ['schedule', 'checkin_hours'], keepalive_hours: ['schedule', 'keepalive_hours'],
-  checkin_enabled: ['schedule', 'checkin_enabled'], keepalive_enabled: ['schedule', 'keepalive_enabled'],
+  keepalive_hours: ['schedule', 'keepalive_hours'],
+  keepalive_enabled: ['schedule', 'keepalive_enabled'],
   balance_refresh_enabled: ['schedule', 'balance_refresh_enabled'],
   balance_refresh_minutes: ['schedule', 'balance_refresh_minutes'],
   balance_refresh_concurrency: ['schedule', 'balance_refresh', 'concurrency'],
@@ -2158,8 +2156,8 @@ const CFG_MAP = {
 };
 // ARRAY_FIELDS 逗号分隔提交成 JSON 数组（后端是 []int）；BOOL_FIELDS 用 select 的
 // "true"/"false" 提交成 JSON 布尔——直接把字符串塞进 json 会让后端 Unmarshal 失败。
-const ARRAY_FIELDS = ['checkin_hours', 'keepalive_hours'];
-const BOOL_FIELDS = ['checkin_enabled', 'keepalive_enabled', 'balance_refresh_enabled', 'session_sticky_enabled'];
+const ARRAY_FIELDS = ['keepalive_hours'];
+const BOOL_FIELDS = ['keepalive_enabled', 'balance_refresh_enabled', 'session_sticky_enabled'];
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
   let o = obj;
@@ -3897,7 +3895,7 @@ function boot() {
 
 /* 礼包领取结果如实回报：新到账 / 已领过 / 失败三档分开说。
    「已领过」是上游的幂等回执（granted:false），不是错误——混在一起会让人以为没领到。
-   移动端那 3000 曾因为挂在签到成功路径上一直没领，这里必须一眼看出这次到底领到什么。 */
+   移动端那 3000 曾因为挂在每日领取成功路径上一直没领，这里必须一眼看出这次到底领到什么。 */
 function grantsMsg(gs) {
   const name = g => TASK_NAME[g.key] || g.key;
   const who = g => (g.uid ? g.uid + ' ' : '') + name(g);

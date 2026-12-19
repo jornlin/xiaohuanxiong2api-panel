@@ -125,7 +125,7 @@ func (p *Panel) BalanceStart() balanceJob {
 	// 整块重建而不是在旧快照上累加：上一轮的 Done/OK/Failed/Aborted 一个都不能带过来。
 	t.st = balanceJob{
 		Running: true, Total: len(uids) + skipped, Skipped: skipped,
-		StartedAt: now,
+		StartedAt:   now,
 		Concurrency: pace.Concurrency, GapMinSec: pace.GapMin.Seconds(), GapMaxSec: pace.GapMax.Seconds(),
 	}
 	out := t.st
@@ -231,10 +231,10 @@ func (p *Panel) runBalanceJob(uids []string, pace scheduler.Pace) {
 	limit := abortStreak(pace.Concurrency)
 
 	var (
-		mu        sync.Mutex // 只保护下面这几个计数，和 t.mu 分开避免锁顺序问题
-		streak    int
-		finished  int
-		aborted   bool
+		mu       sync.Mutex // 只保护下面这几个计数，和 t.mu 分开避免锁顺序问题
+		streak   int
+		finished int
+		aborted  bool
 	)
 	// sem 限制同时在途的请求数；发号顺序就是 uids 的顺序，配合随机间隔实现
 	// 「平均每 gap 秒发出一个请求，同时在途不超过 Concurrency」。

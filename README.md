@@ -58,7 +58,7 @@
 | 续期 | `POST /api/iam/v1/auth/login/password/phone` | **2026-12-19 起**：登录态是 IAM JWT（`iss=xiaohuanxiong.com/iam`，固定 30 天、**无 refresh**；旧 `POST {auth_base}/refresh` 对 IAM 是空操作）。续期靠「密码登录」：`{nation_code, phone, password}`（phone/password 走 AES-128-CFB 密文 `senseraccoon2023`）→ 新 30 天 token。密码用 `PUT /api/iam/v1/account/password/set` 首次设置（设完旧 token 立刻失效，须马上密码登录）；已设过密码的号上游拒绝重设（401 `AUTH_CREDENTIAL_INVALID`） |
 | 目录 | `GET {llm_base}/model_catalog` | `data.categories[].models[]`，`visible:false` 不展示 |
 | 积分 | `GET {points_base}/balance` | `data.available_points` + 四个钱包字段；`total_chargeable_points` 是实际可扣费额度，`topup_frozen`/`enterprise_reserved`/`enterprise_topup_points` 标出不可花费部分，`owner_type`/`owner_id` 用于校验凭证是否串号 |
-| 每日积分 | `GET {origin}/api/web/office/v3/setting_info` + `POST {points_base}/v2/daily-claim/prepare` + `POST {points_base}/v2/daily-claim` | **2026-12-09 起改为手动领取**：每日 300 分需用户主动领，`prepare` 拿 `claim_token` → 浏览器阿里云无痕验证产 `captcha_param` → `claim` 提交，领取后 7 天有效。`setting_info.daily_point_claim = {enabled,status:"claimable"|"claimed",points}` 是领取状态（面板「积分已领/可领积分」标签即来自它）。**无法自动化**（captcha 与真实会话绑定），面板只提供「官网领积分 ↗」入口。v2 积分流水（`/points/v2/bills`）2026-12-19 起被网关 403（`X-TT-System-Error:3`），面板对其做了 30 分钟静默 + 桶快照保留 |
+| 每日积分 | `GET {origin}/api/web/office/v3/setting_info` | **2026-12-09 起改为手动领取**：每日 300 分需用户在官网主动领（阿里云无痕验证，服务端无法自动化），领取后 7 天有效。`setting_info.daily_point_claim = {enabled,status:"claimable"|"claimed",points}` 是领取状态（面板「积分已领/可领积分」标签即来自它），面板只提供「官网领积分 ↗」入口 |
 | 手机端首登 | `POST {origin}/api/web/mobile/v1/login/points/grant` | 与桌面端那笔额度独立，桌面端领过的号照样能领 |
 | 任务状态 | `GET {points_base}/tasks` | 只读回任务三组：`new_user_task_states`（注册/桌面端/移动端礼包）、`invitee_task_states`（活跃 7 天/首次付费）、`invite`（邀请码与进度）。上游**没有任何「完成任务」写端点**（POST/PUT 全是 404），所以能靠 API 领的只有桌面端与移动端两笔礼包，活跃/付费由服务端按行为判定 |
 | 验证码登录 | `POST {auth_base}/send_sms` + `POST {auth_base}/login_with_sms` | 官方网页端同款通道：`phone` 必须是密文（AES-128-CFB，密钥 `senseraccoon2023` 就写在网页里，见 `upstream.EncryptSmsField`），明文回 `params_encryted_error`；`sms_code` 明文。**登录不需要图形验证码**（实测：假验证码回 `sms_code_verify_error` 而不是验证码挑战），发码则可能要阿里云滑块回执 |
@@ -71,7 +71,7 @@
 ## 快速开始
 
 ```bash
-git clone https://github.com/misakano7545/xiaohuanxiong2api-panel
+git clone https://github.com/jornlin/xiaohuanxiong2api-panel
 cd xiaohuanxiong2api-panel
 cp config.example.json config.json     # 按需改 listen / api_key
 go build -o xhx2api ./cmd/server
@@ -177,9 +177,9 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | `cooldown.plan_credit` / `soft_rate` / `soft_rate_max` | `12h/10s/60s` | 额度、限流冷却与退避封顶（429 由全局闸门限速，账号冷却只做短隔离） |
 | `pool.*` | 见示例 | 在途上限、熔断/降权阈值、闲置补偿、每日额度优先 |
 | `logging.*` | 见示例 | 调用来源记录；请求归档保留天数与体积上限（改动归档段需重启） |
-| `schedule.keepalive_hours` | `[3]` | token 保活时点（本地小时，0–23）。`checkin_enabled`/`checkin_hours` 因签到下线保留在 schema 中但已无效 |
+| `schedule.keepalive_hours` | `[3]` | token 保活时点（本地小时，0–23） |
 | `schedule.keepalive_enabled` | `true` | 保活定时任务开关 |
-| `schedule.balance_refresh_enabled` | `true` | 周期刷新余额（不改签到、不刷 token、**不解除**熔断/冷却） |
+| `schedule.balance_refresh_enabled` | `true` | 周期刷新余额（不刷 token、**不解除**熔断/冷却） |
 | `schedule.balance_refresh_minutes` | `5` | 刷新周期（分钟）。上一轮**结束**后开始计时，所以「每 N 分钟」实际是「每 N 分钟 + 一轮耗时」刷一遍 |
 | `schedule.balance_refresh.concurrency` | `1` | 同时在途的账号数，上限 8。`1` = 严格串行（最稳）；余额接口对并发敏感 |
 | `schedule.balance_refresh.gap_min_seconds` / `gap_max_seconds` | `1` / `2` | 号间随机间隔区间（秒，可带小数）。区间内随机取值；两者相等 = 固定间隔（不建议） |
@@ -196,13 +196,12 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 
 | 事项 | 说明 |
 |---|---|
-| 能自动的部分 | `prepare` 与 `claim` 两个接口不需要验证码，面板已在服务端实现 |
-| 不能自动的部分 | 阿里云验证参数与**真实交互会话**绑定，纯脚本生成的 `captcha_param` 一律 `captcha_invalid` |
+| 不能自动的部分 | 阿里云验证参数与**真实交互会话**绑定，服务端无法生成 `captcha_param` |
 | 面板怎么做 | 账号行显示「积分已领 / 可领积分」标签（来自 `setting_info.daily_point_claim`）；点工具栏「官网领积分 ↗」去官网手动领 |
 | 离线怎么做 | 把凭证注入官方客户端、用 CDP 真实鼠标轨迹点击「领取积分」（一账号一设备 ID，见下） |
 
-> 签到的旧逻辑（「全部签到」「签到」「领取每日积分」「领积分」「签到状态」按钮）已于 2026-12-19 下线：
-> 12-09 规则变更后签到不再触发每日积分，且 v2 积分流水 403 让签到状态查询失效。
+> 旧的签到任务（整点签到轮、`POST /panel/api/checkin`、单号签到、`checkin_status`）已于 2026-12-20 彻底删除：
+> 上游每日积分改为手动领取后签到不再触发任何发放，且 v2 积分流水 403 让签到状态查询失效。
 
 ### IAM token 续期（2026-12-19 起）
 
@@ -235,9 +234,7 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | 自动设密码 | `POST /panel/api/accounts/auto-password-all` | `autopw` | 150ms |
 | 补全手机号 | `POST /panel/api/profiles/sync` | `profiles` | 1.5s |
 | 新手任务 | `GET /panel/api/tasks` | `tasks` | 0.25~0.45s |
-| 领新手礼包 | `POST /panel/api/grants` | `grants` | 3~6s（与签到轮同节奏） |
-| 批量签到（按钮已下线，接口兼容） | `POST /panel/api/checkin` | `checkin` | 3~6s |
-| 每日领取状态 | `GET /panel/api/checkin_status` | `checkin_st` | 0.15~0.35s |
+| 领新手礼包 | `POST /panel/api/grants` | `grants` | 3~6s |
 | 打卡挑战批量 / 批量兑换 | `POST /panel/api/challenge/task/start` 等（原有独立进度条） | — | 3~6s / 1.5~3s |
 
 - 启动接口立即返回 `{"ok":true,"job":{...}}`（同 kind 已在跑时返回当前快照，不排队不翻倍）；
@@ -382,7 +379,7 @@ curl -X POST http://127.0.0.1:7867/v1/images/generations \
   入池（saveAccount）后立即异步领一次（`ClaimNewcomerNow`，遇单飞锁 `ErrRoundBusy` 退避重试 5 次），
   面板「领新手礼包」按钮强制问上游；`granted:false` 是上游的幂等回执（这个号早领过），不是失败。
   面板「新手任务」只读展示任务完成度与邀请码。
-- **签到/每日积分**：每日 300 分改为手动领取（见上），面板不自动化；`setting_info` 提供领取状态。
+- **每日积分**：每日 300 分改为手动领取（见上），面板不自动化；`setting_info` 提供领取状态。
 
 ## 开发
 

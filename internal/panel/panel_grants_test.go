@@ -44,9 +44,9 @@ func newGrantsPanel(t *testing.T) (*Panel, *pool.Pool) {
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt-1", RefreshToken: "drt-1",
 		ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		DeviceID: "m-1", UID: "u-1", Nickname: "测试号",
+		DeviceID:  "m-1", UID: "u-1", Nickname: "测试号",
 	}})
-	sch := scheduler.New(scheduler.Config{Pool: p, Upstream: up, CheckinEnabled: true, KeepaliveEnabled: true})
+	sch := scheduler.New(scheduler.Config{Pool: p, Upstream: up, KeepaliveEnabled: true})
 	pn := New(Config{
 		Pool: p, Upstream: up, Scheduler: sch, AuthDir: t.TempDir(), Version: "test",
 		Models: func() []map[string]any { return []map[string]any{} },

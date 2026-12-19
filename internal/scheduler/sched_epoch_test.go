@@ -10,19 +10,19 @@ import (
 func TestBalanceEpochRestartsOnForce(t *testing.T) {
 	s := New(Config{})
 	before := s.balanceEpoch.Load()
-	s.ApplySchedule(false, nil, false, nil, time.Hour, Pace{}, true)
+	s.ApplySchedule(false, nil, time.Hour, Pace{}, true)
 	if s.balanceEpoch.Load() == before {
 		t.Fatal("force=true 时 epoch 没有前进：改了间隔不会立即重算")
 	}
 	// 只是改签到时点（force=false 且余额周期不变）：不能把余额刷新的时钟重置掉，
 	// 否则签到时点一保存，余额刷新就被无限推迟。
 	mid := s.balanceEpoch.Load()
-	s.ApplySchedule(true, []int{9}, false, nil, time.Hour, Pace{}, false)
+	s.ApplySchedule(false, nil, time.Hour, Pace{}, false)
 	if s.balanceEpoch.Load() != mid {
 		t.Error("无关保存不应重置余额刷新时钟")
 	}
 	// 余额周期本身变了（即使 force=false）也要重算。
-	s.ApplySchedule(true, []int{9}, false, nil, 2*time.Hour, Pace{}, false)
+	s.ApplySchedule(false, nil, 2*time.Hour, Pace{}, false)
 	if s.balanceEpoch.Load() == mid {
 		t.Error("周期变化时 epoch 应前进")
 	}
@@ -31,7 +31,7 @@ func TestBalanceEpochRestartsOnForce(t *testing.T) {
 // TestPaceHotUpdate：节奏是热项，ApplySchedule 之后 Pace() 立即反映新值并做了兜底。
 func TestPaceHotUpdate(t *testing.T) {
 	s := New(Config{})
-	s.ApplySchedule(false, nil, false, nil, 0, Pace{Concurrency: 3, GapMin: 2 * time.Second, GapMax: time.Second}, false)
+	s.ApplySchedule(false, nil, 0, Pace{Concurrency: 3, GapMin: 2 * time.Second, GapMax: time.Second}, false)
 	p := s.Pace()
 	if p.Concurrency != 3 || p.GapMin != 2*time.Second || p.GapMax != 2*time.Second {
 		t.Fatalf("节奏没热生效或没兜底（上限<下限应抬到下限）: %+v", p)

@@ -81,12 +81,12 @@ type Data struct {
 	// 到期前自动密码登录续期。空 = 未保存（只能人工重登）。
 	Password string `json:"password,omitempty"`
 
-	// 额度与签到是最近一次查询的快照（面板展示用），随账号文件一起持久化。
+	// 额度是最近一次查询的快照（面板展示用），随账号文件一起持久化。
 	Credit    int64  `json:"credit"`
 	CreditAt  string `json:"credit_at,omitempty"`
 	CheckedIn string `json:"checked_in,omitempty"`
 
-	// 积分细分快照（来自 bills 流水 + setting_info，签到/刷新时更新并落盘）：
+	// 积分细分快照（来自 bills 流水 + setting_info，刷新时更新并落盘）：
 	// 每日积分（领取后 7 天有效）、永久积分、最早到期时刻、今日领取状态。
 	DailyPoints     int64  `json:"daily_points,omitempty"`
 	PermanentPoints int64  `json:"permanent_points,omitempty"`
@@ -96,7 +96,7 @@ type Data struct {
 	ClaimKnown      bool   `json:"claim_known,omitempty"`
 	PointsAt        string `json:"points_at,omitempty"`
 	// ClaimsAt 最近一次从 setting_info.daily_point_claim 刷新每日积分领取状态的日期（YYYY-MM-DD）。
-	// 跨天后 claim_known 视为过期（面板/签到流程会重新查）。
+	// 跨天后 claim_known 视为过期（面板会重新查）。
 	ClaimsAt string `json:"claims_at,omitempty"`
 
 	// 一次性新手礼包上次问询的日期（YYYY-MM-DD）与「已确认领到」标记。
@@ -275,7 +275,7 @@ func (a *Auth) SetCredit(credit int64) {
 	a.mu.Unlock()
 }
 
-// MarkCheckedIn 记一次签到成功。
+// MarkCheckedIn 记一次每日领取成功（保留供历史凭证读取，新流程不再写入）。
 func (a *Auth) MarkCheckedIn() {
 	a.mu.Lock()
 	a.CheckedIn = time.Now().Format("2006-01-02")
@@ -299,7 +299,7 @@ func (a *Auth) SetClaimState(claimed, claimable bool) {
 	a.mu.Unlock()
 }
 
-// CheckedInToday 报告今天是否已签到。
+// CheckedInToday 报告今天是否已签到（保留供历史凭证兼容）。
 func (a *Auth) CheckedInToday() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -342,7 +342,7 @@ func (a *Auth) SetInvitedBy(code string) {
 
 // DesktopGrantDone 是否已经不必再问桌面端礼包：
 // 真的领到过（Granted）或今天已经问过（At==今天）。
-// 「今天问过但没领到」只是限频，不代表终态——手动签到会 ResetGrantMarks 后重问。
+// 「今天问过但没领到」只是限频，不代表终态——手动领取会 ResetGrantMarks 后重问。
 func (a *Auth) DesktopGrantDone() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -380,7 +380,7 @@ func (a *Auth) MarkMobileGrantDone(granted bool) {
 // ResetGrantMarks 抹掉两笔礼包的「已问过」记忆，让面板上的手动领取能真问一次上游。
 // 给用户手动点「领新手礼包」用：进程内标记只是省一次幂等请求，不该拦下显式点击。
 // ResetGrantMarks 清空礼包问询的日期与终态：供**用户显式操作**（面板领礼包、
-// 手动签到）使用——点击的语义就是「现在就问上游」，不该被限频或旧终态挡住。
+// 手动领取）使用——点击的语义就是「现在就问上游」，不该被限频或旧终态挡住。
 // 自动轮次不调用它，仍按日期/终态限频，避免把网关风控打出来。
 func (a *Auth) ResetGrantMarks() {
 	a.mu.Lock()
@@ -453,24 +453,24 @@ func (a *Auth) SaveAtomic() error {
 // snapshotLocked 返回可序列化副本（调用方持锁）。
 func (a *Auth) snapshotLocked() Data {
 	return Data{
-		AccessToken:    a.AccessToken,
-		RefreshToken:   a.RefreshToken,
-		ExpiresAt:      a.ExpiresAt,
-		UID:            a.UID,
-		Nickname:       a.Nickname,
-		Email:          a.Email,
-		Phone:          a.Phone,
-		NationCode:     a.NationCode,
-		InvitedBy:      a.InvitedBy,
-		DeviceID:       a.DeviceID,
-		Password:       a.Password,
-		Credit:         a.Credit,
-		CreditAt:       a.CreditAt,
-		CheckedIn:      a.CheckedIn,
-		DesktopGrantAt: a.DesktopGrantAt,
-		MobileGrantAt:  a.MobileGrantAt,
-		DesktopGranted: a.DesktopGranted,
-		MobileGranted:  a.MobileGranted,
+		AccessToken:     a.AccessToken,
+		RefreshToken:    a.RefreshToken,
+		ExpiresAt:       a.ExpiresAt,
+		UID:             a.UID,
+		Nickname:        a.Nickname,
+		Email:           a.Email,
+		Phone:           a.Phone,
+		NationCode:      a.NationCode,
+		InvitedBy:       a.InvitedBy,
+		DeviceID:        a.DeviceID,
+		Password:        a.Password,
+		Credit:          a.Credit,
+		CreditAt:        a.CreditAt,
+		CheckedIn:       a.CheckedIn,
+		DesktopGrantAt:  a.DesktopGrantAt,
+		MobileGrantAt:   a.MobileGrantAt,
+		DesktopGranted:  a.DesktopGranted,
+		MobileGranted:   a.MobileGranted,
 		DailyPoints:     a.DailyPoints,
 		PermanentPoints: a.PermanentPoints,
 		DailyExpireAt:   a.DailyExpireAt,
@@ -518,7 +518,7 @@ func Parse(raw []byte) (*Auth, error) {
 		MobileGrantAt  string `json:"mobile_grant_at"`
 		DesktopGranted bool   `json:"desktop_granted"`
 		MobileGranted  bool   `json:"mobile_granted"`
-		// 积分细分快照（bills + setting_info 计算，签到/刷新时落盘）
+		// 积分细分快照（bills + setting_info 计算，刷新时落盘）
 		DailyPoints     int64  `json:"daily_points"`
 		PermanentPoints int64  `json:"permanent_points"`
 		DailyExpireAt   int64  `json:"daily_expire_at"`
@@ -539,24 +539,24 @@ func Parse(raw []byte) (*Auth, error) {
 		return nil, errors.New("access_token 过长")
 	}
 	a := &Auth{Data: Data{
-		AccessToken:    access,
-		RefreshToken:   stripBearer(in.RefreshToken),
-		ExpiresAt:      millisOf(in.ExpiresAt),
-		UID:            firstNonEmpty(in.UID, in.UserID),
-		Nickname:       firstNonEmpty(in.Nickname, in.Name),
-		Email:          in.Email,
-		Phone:          in.Phone,
-		NationCode:     in.NationCode,
-		InvitedBy:      in.InvitedBy,
-		DeviceID:       in.DeviceID,
-		Password:       in.Password,
-		Credit:         in.Credit,
-		CreditAt:       in.CreditAt,
-		CheckedIn:      in.CheckedIn,
-		DesktopGrantAt: in.DesktopGrantAt,
-		MobileGrantAt:  in.MobileGrantAt,
-		DesktopGranted: in.DesktopGranted,
-		MobileGranted:  in.MobileGranted,
+		AccessToken:     access,
+		RefreshToken:    stripBearer(in.RefreshToken),
+		ExpiresAt:       millisOf(in.ExpiresAt),
+		UID:             firstNonEmpty(in.UID, in.UserID),
+		Nickname:        firstNonEmpty(in.Nickname, in.Name),
+		Email:           in.Email,
+		Phone:           in.Phone,
+		NationCode:      in.NationCode,
+		InvitedBy:       in.InvitedBy,
+		DeviceID:        in.DeviceID,
+		Password:        in.Password,
+		Credit:          in.Credit,
+		CreditAt:        in.CreditAt,
+		CheckedIn:       in.CheckedIn,
+		DesktopGrantAt:  in.DesktopGrantAt,
+		MobileGrantAt:   in.MobileGrantAt,
+		DesktopGranted:  in.DesktopGranted,
+		MobileGranted:   in.MobileGranted,
 		DailyPoints:     in.DailyPoints,
 		PermanentPoints: in.PermanentPoints,
 		DailyExpireAt:   in.DailyExpireAt,

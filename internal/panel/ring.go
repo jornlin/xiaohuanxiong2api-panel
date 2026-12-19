@@ -42,7 +42,7 @@ func classifyLine(line string) string {
 	switch {
 	case strings.HasPrefix(line, "chat_stream") || strings.HasPrefix(line, "| #"):
 		return ChChat
-	case strings.HasPrefix(line, "checkin") || strings.HasPrefix(line, "refresh") || strings.HasPrefix(line, "panel:"):
+	case strings.HasPrefix(line, "refresh") || strings.HasPrefix(line, "panel:"):
 		return ChTask
 	default:
 		return ChSys

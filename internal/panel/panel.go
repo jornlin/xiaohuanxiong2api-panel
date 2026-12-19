@@ -157,18 +157,12 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/login/sms", p.withAuth(p.loginSms))
 	// refreshToken 直登：不经过浏览器把号加进来（对方只给了一条 refresh_token 时的备用入口）。
 	p.mux.HandleFunc("POST /panel/api/login/refresh", p.withAuth(p.loginRefresh))
-	p.mux.HandleFunc("POST /panel/api/checkin", p.withAuth(p.checkinAll))
 	p.mux.HandleFunc("POST /panel/api/balance", p.withAuth(p.balanceAll))
 	// 刷新全部积分的进度 / 中止。POST /balance 本身已经变成异步（启动即返回），
 	// 这三个端点合起来就是一个「串行队列」：任何入口都只会有一条队列在打上游。
 	p.mux.HandleFunc("GET /panel/api/balance/status", p.withAuth(p.balanceStatus))
 	p.mux.HandleFunc("POST /panel/api/balance/stop", p.withAuth(p.balanceStop))
 	p.mux.HandleFunc("POST /panel/api/keepalive", p.withAuth(p.keepaliveAll))
-	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.withAuth(p.accountCheckin))
-	// 每日积分手动领取（2026-12-09 起）：查资格 / 准备 claim_token / 提交阿里云验证结果。
-	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/daily-claim", p.withAuth(p.dailyClaimStatus))
-	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/daily-claim/prepare", p.withAuth(p.dailyClaimPrepare))
-	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/daily-claim/claim", p.withAuth(p.dailyClaimCommit))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.withAuth(p.accountBalance))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/disable", p.withAuth(p.accountDisable))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/enable", p.withAuth(p.accountEnable))
@@ -191,9 +185,8 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/device", p.withAuth(p.accountDeviceSet))
 	p.mux.HandleFunc("POST /panel/api/accounts/import", p.withAuth(p.accountImport))
-	p.mux.HandleFunc("GET /panel/api/checkin_status", p.withAuth(p.checkinStatus))
 	// 一次性新手礼包（桌面端/移动端各 3000）与任务状态：前者是领取动作，后者只读。
-	// 两者都独立于签到——礼包挂在签到成功路径上会永远领不到（见 scheduler.claimNewcomerGrants）。
+	// 礼包独立成一步（不挂每日领取路径，见 scheduler.claimNewcomerGrants）。
 	p.mux.HandleFunc("POST /panel/api/grants", p.withAuth(p.grantsAll))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/grants", p.withAuth(p.accountGrants))
 	p.mux.HandleFunc("GET /panel/api/tasks", p.withAuth(p.tasksStatus))
@@ -324,11 +317,11 @@ type accountRow struct {
 	SuccessCount int64     `json:"success_count,omitempty"`
 	ErrTotal     int64     `json:"err_total,omitempty"`
 	LastSuccess  time.Time `json:"last_success,omitempty"`
-	// ug 族设备指纹（签到/积分用的那套，按 uid + 种子派生）：面板展示 + 「换指纹」用。
+	// ug 族设备指纹（按 uid + 种子派生）：面板展示 + 「换指纹」用。
 	// DeviceID 是该账号专属的小浣熊设备标识（一账号一设备，生成后固定）。
 	// 上游按设备绑定活跃会话，两个号共用同一设备 ID 会互相顶下线（实测 2026-12-13）。
 	DeviceID string `json:"device_id,omitempty"`
-	// 积分细分（签到/刷新时从 bills 流水 + setting_info 落盘）。
+	// 积分细分（刷新时从 bills 流水 + setting_info 落盘）。
 	DailyPoints     int64 `json:"daily_points,omitempty"`     // 未过期的每日积分（7 天有效）
 	PermanentPoints int64 `json:"permanent_points,omitempty"` // 永久积分
 	ClaimedToday    bool  `json:"claimed_today,omitempty"`    // 今日每日积分已领
@@ -344,7 +337,7 @@ type accountRow struct {
 
 func (p *Panel) overview(w http.ResponseWriter, r *http.Request) { p.writeOverview(w, nil) }
 
-// writeOverview 面板首屏 JSON。extra 让动作类端点（签到）把「本次发生了什么」搭车带回：
+// writeOverview 面板首屏 JSON。extra 让动作类端点把「本次发生了什么」搭车带回：
 // 前端一次请求就拿到账号状态 + 结果，不必再猜本次拿了多少分。
 func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 	list := p.cfg.Pool.List()
@@ -475,7 +468,7 @@ func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 	for k, v := range hostInfo {
 		body[k] = v
 	}
-	// 排程现状（下次签到/保活几点）：面板首屏就能看到，不必翻日志猜。
+	// 排程现状（下次保活几点 / 余额刷新周期）：面板首屏就能看到，不必翻日志猜。
 	if p.cfg.Scheduler != nil {
 		body["schedule"] = p.cfg.Scheduler.Status()
 	}
@@ -819,60 +812,6 @@ func (p *Panel) saveConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restart})
 }
 
-// checkinAll 启动「批量签到」后台任务（按钮已下线，接口兼容保留）：逐号跑 CheckinUID
-// （每日积分自 2026-12-09 起改为手动领取，签到不再给分，这里只保留状态查询语义）。
-// 后台串行 + 号间 3~6s 随机，进度走通用进度任务(kind=checkin)。
-func (p *Panel) checkinAll(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Scheduler == nil {
-		writeErr(w, http.StatusNotImplemented, "scheduler unavailable")
-		return
-	}
-	uids := make([]string, 0, 16)
-	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled {
-			continue
-		}
-		if p.cfg.Pool.AuthByUID(st.UID) == nil {
-			continue
-		}
-		uids = append(uids, st.UID)
-	}
-	job := p.batchTaskStart(batchKindCheckin, "批量签到", len(uids), 3*time.Second, 6*time.Second,
-		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
-			results := make([]any, 0, len(uids))
-			for i, uid := range uids {
-				if i > 0 {
-					if !batchSleep(stop, p.batchPaceForGrants()) {
-						break
-					}
-				}
-				if stop() {
-					break
-				}
-				label := p.batchLabel(uid)
-				res, err := p.cfg.Scheduler.RunCheckinOne(uid)
-				results = append(results, res)
-				if err != nil {
-					report(uid, label, 0, 1, 0, publicErr(err))
-					continue
-				}
-				switch res.Status {
-				case "ok":
-					report(uid, label, 1, 0, 0, "签到成功")
-				case "already":
-					report(uid, label, 0, 0, 1, "今日已签")
-				default:
-					report(uid, label, 0, 0, 1, res.Reason)
-				}
-			}
-			p.prog.mu.Lock()
-			j.Results = results
-			p.prog.mu.Unlock()
-			return nil
-		})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
-}
-
 // keepaliveAll 启动「全部保活」后台任务：逐号刷新 token（不花积分，只刷新凭证）。
 // 后台串行 + 号间 200ms，进度走通用进度任务（kind=keepalive），前端 1s 轮询。
 func (p *Panel) keepaliveAll(w http.ResponseWriter, r *http.Request) {
@@ -969,41 +908,6 @@ func (p *Panel) balanceStop(w http.ResponseWriter, r *http.Request) {
 	job := p.BalanceStop()
 	log.Printf("[balance] 用户中止了刷新全部（已完成 %d/%d）", job.Done, job.Total)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
-}
-
-func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
-	uid, ok := p.uidFrom(w, r)
-	if !ok {
-		return
-	}
-	if p.cfg.Scheduler == nil {
-		writeErr(w, http.StatusNotImplemented, "scheduler unavailable")
-		return
-	}
-	res, err := p.cfg.Scheduler.RunCheckinOne(uid)
-	if errors.Is(err, scheduler.ErrDisabled) {
-		writeErr(w, http.StatusConflict, "account disabled")
-		return
-	}
-	if errors.Is(err, scheduler.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, "account not found")
-		return
-	}
-	if errors.Is(err, scheduler.ErrRoundBusy) {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	}
-	if err != nil {
-		writeErr(w, checkinErrorStatus(err), publicErr(err))
-		return
-	}
-	st, _ := p.cfg.Pool.Status(uid)
-	// grants 必须一起回报：这一轮可能顺手把桌面端/移动端礼包领了，
-	// 只回 credits 的话界面会说"没有新增积分"，而实际到账 3000 —— 那正是要消灭的"靠余额猜"。
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "status": res.Status, "earned": res.Credits,
-		"grants": res.Grants, "account": st,
-	})
 }
 
 func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
@@ -1179,14 +1083,6 @@ func authPath(dir, uid string) (string, error) {
 		return "", fmt.Errorf("bad uid")
 	}
 	return full, nil
-}
-
-func checkinErrorStatus(err error) int {
-	var be *upstream.BusinessError
-	if errors.As(err, &be) {
-		return http.StatusConflict
-	}
-	return http.StatusBadGateway
 }
 
 func publicErr(err error) string {

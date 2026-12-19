@@ -15,7 +15,7 @@ func TestWakeBroadcast(t *testing.T) {
 	s := New(Config{})
 	first, second := s.wakeup(), s.wakeup()
 
-	s.ApplySchedule(false, nil, false, nil, 0, Pace{}, false)
+	s.ApplySchedule(false, nil, 0, Pace{}, false)
 	for i, ch := range []<-chan struct{}{first, second} {
 		select {
 		case <-ch:
@@ -26,7 +26,7 @@ func TestWakeBroadcast(t *testing.T) {
 
 	// 换代之后重新取的通道还能收到下一次广播（不能等已关闭的旧 chan）。
 	third := s.wakeup()
-	s.ApplySchedule(true, []int{9}, true, []int{3}, time.Minute, Pace{}, false)
+	s.ApplySchedule(true, []int{3}, time.Minute, Pace{}, false)
 	select {
 	case <-third:
 	case <-time.After(time.Second):
@@ -48,7 +48,7 @@ func TestWakeBroadcast(t *testing.T) {
 //  3. wake 容量 1 + 非阻塞发：连续改排程不会把面板请求卡住。
 func TestApplyScheduleHot(t *testing.T) {
 	// runBalanceLoop 用到的周期给 0：这个用例不测余额刷新，别起真 ticker。
-	sch := New(Config{CheckinEnabled: false, KeepaliveEnabled: false, BalanceRefreshInterval: 0})
+	sch := New(Config{KeepaliveEnabled: false, BalanceRefreshInterval: 0})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); sch.Run(ctx) }()
@@ -61,15 +61,15 @@ func TestApplyScheduleHot(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	sch.ApplySchedule(true, []int{9}, true, []int{3}, time.Minute, Pace{}, false)
+	sch.ApplySchedule(true, []int{3}, time.Minute, Pace{}, false)
 	st := sch.Status()
-	if !st.CheckinEnabled || !st.KeepaliveEnabled {
+	if !st.KeepaliveEnabled {
 		t.Fatalf("开关没热生效: %+v", st)
 	}
-	if len(st.CheckinHours) != 1 || st.CheckinHours[0] != 9 {
-		t.Fatalf("签到时点没热生效: %v", st.CheckinHours)
+	if len(st.KeepaliveHours) != 1 || st.KeepaliveHours[0] != 3 {
+		t.Fatalf("保活时点没热生效: %v", st.KeepaliveHours)
 	}
-	if st.CheckinNext == "" || st.KeepaliveNext == "" {
+	if st.KeepaliveNext == "" {
 		t.Fatalf("下次时点没算出来: %+v", st)
 	}
 	if st.BalanceIntervalSec != 60 {
@@ -79,8 +79,8 @@ func TestApplyScheduleHot(t *testing.T) {
 	// 连改两次：close+换代，不阻塞。
 	freed := make(chan struct{})
 	go func() {
-		sch.ApplySchedule(false, nil, true, []int{4}, 0, Pace{}, false)
-		sch.ApplySchedule(true, []int{10}, false, nil, 2*time.Minute, Pace{}, false)
+		sch.ApplySchedule(true, []int{4}, 0, Pace{}, false)
+		sch.ApplySchedule(false, nil, 2*time.Minute, Pace{}, false)
 		close(freed)
 	}()
 	select {
@@ -95,7 +95,7 @@ func TestApplyScheduleHot(t *testing.T) {
 		t.Fatal("改排程后 Run 退出了")
 	default:
 	}
-	if st := sch.Status(); !st.CheckinEnabled || st.KeepaliveEnabled || st.BalanceIntervalSec != 120 {
+	if st := sch.Status(); st.KeepaliveEnabled || st.BalanceIntervalSec != 120 {
 		t.Fatalf("第二次改排程没生效: %+v", st)
 	}
 }

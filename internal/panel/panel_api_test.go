@@ -83,7 +83,7 @@ func newTestPanel(t *testing.T) (*Panel, *upstream.Client, *pool.Pool) {
 	p.Add(&auth.Auth{Data: auth.Data{
 		AccessToken: "dt-1", RefreshToken: "drt-1",
 		ExpiresAt: time.Now().Add(48 * time.Hour).UnixMilli(),
-		DeviceID: "m-1", UID: "u-1", Nickname: "测试号",
+		DeviceID:  "m-1", UID: "u-1", Nickname: "测试号",
 	}})
 	h := &apiShim{up: up}
 	pn := New(Config{
@@ -167,32 +167,6 @@ func TestPackages(t *testing.T) {
 	}
 }
 
-func TestCheckinStatusEndpoint(t *testing.T) {
-	pn, _, _ := newTestPanel(t)
-	code, body := call(t, pn, http.MethodGet, "/panel/api/checkin_status", "")
-	if code != http.StatusOK {
-		t.Fatalf("status = %d", code)
-	}
-	// 2026-12-19 起改为后台进度任务：接口立即返回 job，逐号结果在完成后体现。
-	job, _ := body["job"].(map[string]any)
-	if job == nil || job["kind"] != batchKindCheckinSt {
-		t.Fatalf("job = %v", body["job"])
-	}
-	res := waitBatchIdle(t, pn, batchKindCheckinSt)
-	if res.Running {
-		t.Fatal("任务没有在超时内结束")
-	}
-	// 假上游 setting_info 返回 claimable：查询成功、状态为「可领」，计入 ok/成功。
-	if res.OK != 1 {
-		t.Errorf("ok = %d，期望 1（query 成功）", res.OK)
-	}
-	rows, _ := res.Results[0].(map[string]any)
-	_ = rows
-	if len(res.Results) != 1 {
-		t.Errorf("results 长度 = %d，期望 1", len(res.Results))
-	}
-}
-
 func TestImportPAT(t *testing.T) {
 	pn, _, p := newTestPanel(t)
 	code, body := call(t, pn, http.MethodPost, "/panel/api/accounts/import",
@@ -250,9 +224,19 @@ func TestLoopbackLoginFlow(t *testing.T) {
 		t.Errorf("重复回调应 400，得到 %d", code)
 	}
 
-	code, body = call(t, pn, http.MethodGet, "/panel/api/login/poll?id="+state, "")
-	if code != http.StatusOK || body["done"] != true {
-		t.Fatalf("回调后 poll = %d %v", code, body)
+	// authCallback 后台换票是异步的：poll 可能在换票进行中返回 done:false（Busy），
+	// 前端会继续轮询；测试里等它完成（最多 2 秒）。
+	var pollDone bool
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		code, body = call(t, pn, http.MethodGet, "/panel/api/login/poll?id="+state, "")
+		if code == http.StatusOK && body["done"] == true {
+			pollDone = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !pollDone {
+		t.Fatalf("回调后 poll 未完成：code=%d body=%v", code, body)
 	}
 	if body["uid"] != "u-9" {
 		t.Errorf("uid = %v（授权码换票应返回 u-9）", body["uid"])

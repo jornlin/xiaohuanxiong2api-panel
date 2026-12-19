@@ -55,7 +55,7 @@ func (k CoolKind) String() string {
 type Status struct {
 	UID      string `json:"uid"`
 	Nickname string `json:"nickname,omitempty"`
-	// Realm 账号地区（cn / intl）：国际版账号没有签到接口、只能做国际版模型。
+	// Realm 账号地区（cn / intl）：国际版账号只能做国际版模型。
 	Realm   string `json:"realm,omitempty"`
 	Credits int64  `json:"credits"`
 	// CreditsKnown 是否真的拿到过余额快照。上游余额接口 403 期间新号的 credits
@@ -114,12 +114,6 @@ type Status struct {
 	CreditUnit string  `json:"credit_unit,omitempty"`
 	UsedUSD    float64 `json:"used_usd,omitempty"`
 	LimitUSD   float64 `json:"limit_usd,omitempty"`
-
-	// 签到域冷却：只挡自动签到轮次，不参与 healthy()/选号。
-	// 签到接口拥塞（9074）不代表对话额度不可用，两者不能混。
-	CheckinCooling bool      `json:"checkin_cooling,omitempty"`
-	CheckinUntil   time.Time `json:"checkin_until,omitempty"`
-	CheckinReason  string    `json:"checkin_reason,omitempty"`
 }
 
 type entry struct {
@@ -156,13 +150,10 @@ type entry struct {
 	unit     string
 	usedUSD  float64
 	limitUSD float64
-	// 签到域冷却，与网关冷却（until/reason）分开：前者只挡签到轮次。
-	coolUntil  time.Time
-	coolReason string
-	disabled   bool
-	reason     string
-	until      time.Time
-	errCount   int // 熔断计数（连败达阈出池）
+	disabled bool
+	reason   string
+	until    time.Time
+	errCount int // 熔断计数（连败达阈出池）
 	// degradeCount 降权计数（不罚号失败）；breakerStreak 熔断已触发次数，用于指数退避。
 	degradeCount  int
 	breakerStreak int
@@ -251,8 +242,6 @@ type stateAccount struct {
 	Disabled      bool      `json:"disabled"`
 	Reason        string    `json:"reason,omitempty"`
 	Until         time.Time `json:"until,omitempty"`
-	CoolUntil     time.Time `json:"checkin_until,omitempty"`
-	CoolReason    string    `json:"checkin_reason,omitempty"`
 	// 连败/退避档位要持久化：重启丢掉退避档位等于每次重启都给故障号一次免费重试。
 	Breaker  int `json:"breaker_streak,omitempty"`
 	Soft     int `json:"soft_streak,omitempty"`
@@ -803,7 +792,7 @@ func (p *Pool) SetCredits(uid string, credits int64) {
 	p.saveLocked()
 }
 
-// SetCreditsExpire 同时更新积分、积分总额与最早到期时间（签到/刷新余额后调用）。
+// SetCreditsExpire 同时更新积分、积分总额与最早到期时间（刷新余额后调用）。
 func (p *Pool) SetCreditsExpire(uid string, credits, total, expire int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -851,7 +840,7 @@ type Balance struct {
 
 // SetBalance 写一个账号的额度快照（口径感知版，取代只有积分口径的 SetCreditsExpire）。
 //
-// unit 为空按 credit 处理：签到路径只算积分，走老逻辑不会把国际号写成 usd。
+// unit 为空按 credit 处理：走老逻辑不会把国际号写成 usd。
 func (p *Pool) SetBalance(uid string, b Balance, expire int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -916,7 +905,7 @@ func (p *Pool) SetBalance(uid string, b Balance, expire int64) {
 // SetExpireCredits 写「那个到期时刻会作废多少分」。
 //
 // 与 SetBalance 分开是因为它来自流水而不是余额接口：余额只需要一次请求，而算这个要拉
-// 一次积分流水——签到前的紧迫度探询等廉价路径不该被迫多打一次上游。
+// 一次积分流水——廉价路径不该被迫多打一次上游。
 func (p *Pool) SetExpireCredits(uid string, credits int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -926,7 +915,7 @@ func (p *Pool) SetExpireCredits(uid string, credits int64) {
 	}
 }
 
-// Cooldown 冷却账号至 now+d（通用入口：计划冷却/签到域之外的显式冷却走它）。
+// Cooldown 冷却账号至 now+d（通用入口：显式冷却走它）。
 func (p *Pool) Cooldown(uid string, kind CoolKind, d time.Duration, reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -943,9 +932,9 @@ func (p *Pool) cooldownLocked(uid string, d time.Duration, reason string) {
 }
 
 // setCooldownLocked 网关冷却只延长、不缩短（模块头承诺的「不叠加：取更长者」，也是
-// CooldownCheckin 的做法）。四种失败路径都走它：并发请求下 12h 的 plan 硬冷却曾被随后
+// Cooldown 的做法）。四种失败路径都走它：并发请求下 12h 的 plan 硬冷却曾被随后
 // 一次 60s 软冷却改写成 60s，号提前回池被再选中 → 重复打 1005/429，面板原因也被改写。
-// 提前解除冷却只有显式路径（ClearCooldown / ReenableIfCredits / 面板按钮）。
+// 提前解除冷却只有显式路径（ClearCooldown / 面板按钮）。
 func (e *entry) setCooldownLocked(until time.Time, reason string) {
 	if until.After(e.until) {
 		e.until, e.reason = until, reason
@@ -1055,62 +1044,6 @@ func (p *Pool) Remove(uid string) (*auth.Auth, bool) {
 	delete(p.byUID, uid)
 	p.saveLocked()
 	return e.a, true
-}
-
-// CooldownCheckin 签到失败后记一次签到域冷却，避免下一轮对拥塞的上游反复重试。
-//
-// 与 Cooldown（网关冷却）分开：签到接口失败不代表对话额度不可用，
-// 混在一起会把账号从代理选号里踢掉。已在冷却中的不覆盖，避免更短的冷却缩短它。
-func (p *Pool) CooldownCheckin(uid string, d time.Duration, reason string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	e, ok := p.byUID[uid]
-	if !ok || e.disabled {
-		return
-	}
-	now := time.Now()
-	until := now.Add(d)
-	if !e.coolUntil.IsZero() && now.Before(e.coolUntil) && !until.After(e.coolUntil) {
-		// 已在冷却中：更重的判罚（plan 权益不足 12h）可以加长，轻的不许缩短已有的。
-		return
-	}
-	e.coolUntil = until
-	e.coolReason = reason
-	p.saveLocked()
-}
-
-// ClearCheckinCooldown 签到成功后清掉签到域冷却。
-func (p *Pool) ClearCheckinCooldown(uid string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if e, ok := p.byUID[uid]; ok {
-		e.coolUntil = time.Time{}
-		e.coolReason = ""
-	}
-	p.saveLocked()
-}
-
-// CheckinCooling 报告账号是否处于签到域冷却中（自动签到轮次据此跳过）。
-func (p *Pool) CheckinCooling(uid string) bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	e, ok := p.byUID[uid]
-	return ok && !e.coolUntil.IsZero() && time.Now().Before(e.coolUntil)
-}
-
-// ReenableIfCredits 签到后解冻：仅当 remain > 0 且账号处于冷却（非禁用）时恢复。
-func (p *Pool) ReenableIfCredits(uid string, remain int64) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if e, ok := p.byUID[uid]; ok {
-		e.credits = remain
-		if remain > 0 && !e.disabled {
-			e.until = time.Time{}
-			e.reason = ""
-			e.errCount = 0
-		}
-	}
-	p.saveLocked()
 }
 
 // NoteError 记一次"罚号失败"（429/5xx/传输层）：连败达 breaker_threshold 触发熔断，
@@ -1300,10 +1233,6 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		ErrCount:           e.errCount,
 		Degraded:           e.degradeCount,
 		InFlight:           e.inFlight,
-
-		CheckinCooling: !e.coolUntil.IsZero() && now.Before(e.coolUntil),
-		CheckinUntil:   e.coolUntil,
-		CheckinReason:  e.coolReason,
 	}
 }
 
@@ -1343,8 +1272,6 @@ func (p *Pool) load() {
 			disabled:           s.Disabled,
 			reason:             s.Reason,
 			until:              s.Until,
-			coolUntil:          s.CoolUntil,
-			coolReason:         s.CoolReason,
 			breakerStreak:      s.Breaker,
 			softStreak:         s.Soft,
 			degradeCount:       s.Degrade,
@@ -1389,8 +1316,6 @@ func (p *Pool) saveLocked() {
 			Disabled:           e.disabled,
 			Reason:             e.reason,
 			Until:              e.until,
-			CoolUntil:          e.coolUntil,
-			CoolReason:         e.coolReason,
 			Breaker:            e.breakerStreak,
 			Soft:               e.softStreak,
 			Degrade:            e.degradeCount,

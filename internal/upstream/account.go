@@ -109,9 +109,6 @@ func (c *Client) FetchQuota(a *auth.Auth) (map[string]any, error) {
 	return payloadOf(resp, "额度查询")
 }
 
-// FetchPlan 返回订阅节点：小浣熊没有订阅接口，交给同一个额度响应兜住。
-func (c *Client) FetchPlan(a *auth.Auth) (map[string]any, error) { return c.FetchQuota(a) }
-
 // quotaBlockDuration 余额接口 403 后的静默窗口。30 个号轮流重打只会让上游风控更久，
 // 期间用最后一次成功快照顶上。
 const quotaBlockDuration = 30 * time.Minute
@@ -372,12 +369,6 @@ func (c *Client) UserEntUsageDetail(a *auth.Auth) (EntUsage, error) {
 		Msg: "余额接口受限（v1 balance 与 setting_info 均不可用）"}
 }
 
-// UserEntUsage 是老接口形状（remain,total,expire）。
-func (c *Client) UserEntUsage(a *auth.Auth) (remain, total, expire int64, err error) {
-	u, err := c.UserEntUsageDetail(a)
-	return u.Remain, u.Total, u.Expire, err
-}
-
 // BalancePackages 返回面板额度页需要的钱包明细。
 //
 // 上游没有「资源包」概念，构成页口径 = balance 的四个来源分类（每日/每月会员/
@@ -541,45 +532,13 @@ func (c *Client) CreditPackages(a *auth.Auth) ([]CreditPackage, int64, int64, er
 	return packs, usage.Remain, usage.Expire, err
 }
 
-// 每日积分按服务端 00:00（东八区）自动发放、午夜自动清零：bills 流水里
-// 有当天的 daily_grant 即为「今日已到账」。不存在可触发的签到开关，面板的
-// 「签到」只是登录领取检查 + 以流水为准的状态确认。
+// 东八区时区（上游每日批次按北京时间 00:00 切日）。
 var shanghaiTZ = func() *time.Location {
 	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
 		return loc
 	}
 	return time.FixedZone("CST", 8*3600)
 }()
-
-// UserCreatedAt 取账号注册时间（东八区语义由调用方解释）。
-//
-// 只用来区分「上游今天还没发每日积分」和「签到了但没落账」：小浣熊的每日积分发放是
-// 服务端 00:00 的定时任务，当天新注册的号要等次日首批，此前 bills 里根本没有
-// daily_grant——那不是签到失败，是还没到发放时点。
-func (c *Client) UserCreatedAt(a *auth.Auth) (time.Time, bool) {
-	if a == nil || a.JWT() == "" {
-		return time.Time{}, false
-	}
-	resp, err := c.doJSON(http.MethodGet, c.authBase()+UserInfoPath, nil,
-		map[string]string{"Accept": "application/json", "Authorization": "Bearer " + a.JWT()})
-	if err != nil {
-		return time.Time{}, false
-	}
-	data, err := payloadOf(resp, "用户资料")
-	if err != nil {
-		return time.Time{}, false
-	}
-	raw := text(data, "created_at", "register_time", "createdAt")
-	if raw == "" {
-		return time.Time{}, false
-	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
-		if t, perr := time.Parse(layout, raw); perr == nil {
-			return t, true
-		}
-	}
-	return time.Time{}, false
-}
 
 // RecentBills 拉最近若干条积分流水（含消费行），用于把「每次请求到底扣了多少分」
 // 对回面板记录：消费行的 event_name 会带上我们出站时的 X-RACCOON-Title
@@ -631,235 +590,6 @@ type BillRow struct {
 	ExpireAt string `json:"expire_at,omitempty"`
 }
 
-// PointsBreakdown 是「每日积分 / 永久积分 / 是否已领」的细分快照。
-//
-// 数据来源（均为实测可用接口）：
-//   - setting_info：available_points（总额）+ daily_point_claim.status（今日是否已领）
-//   - points/v2/bills（type=income）：每笔发放带 biz_type 与 expire_at。
-//     每日批次 daily_grant 有 expire_at（领取后 7 天有效）；永久积分（reward_grant 等）
-//     无 expire_at。据此可精确算出「当前有效的每日积分余额」与「永久积分余额」，
-//     不再依赖已被限流（403）的 v1 /balance 分类桶。
-type PointsBreakdown struct {
-	Available    int64 `json:"available"`    // 账面可用总额（setting_info.available_points）
-	ClaimedToday bool  `json:"claimed_today"` // 今日每日积分已领
-	Claimable    bool  `json:"claimable"`    // 今日仍可领（claimable）
-	DailyPoints  int64 `json:"daily_points"`  // 未过期的每日积分余额
-	Permanent    int64 `json:"permanent_points"` // 不会过期的积分余额
-	DailyExpireAt int64 `json:"daily_expire_at,omitempty"` // 最早到期的每日积分时刻（Unix 毫秒）
-	DailyKnown   bool  `json:"daily_known"`   // DailyPoints 是否来自真实流水
-	ClaimKnown   bool  `json:"claim_known"`   // ClaimedToday/Claimable 是否可信（setting_info 成功）
-	Err          error `json:"-"`
-}
-
-// UserPointsBreakdown 查询账号的积分细分：总额、今日领取状态、每日/永久余额。
-//
-// 即使 bills 查询失败也会返回 available_points + claim 状态（这两个来自稳定的
-// setting_info），并把错误放进 Err 供调用方判断 DailyPoints 是否可信。
-func (c *Client) UserPointsBreakdown(a *auth.Auth) PointsBreakdown {
-	out := PointsBreakdown{}
-	if data, err := c.OfficeSettingInfo(a); err == nil {
-		out.Available = nonNeg(mustInt(data["available_points"]))
-		claim := DailyPointClaimOf(data)
-		out.ClaimedToday = claim.Status == "claimed"
-		out.Claimable = claim.Claimable()
-		out.ClaimKnown = true
-	} else {
-		out.Err = err
-	}
-
-	bills, berr := c.IncomeBills(a, 2)
-	if berr != nil {
-		if out.Err == nil {
-			out.Err = berr
-		}
-		return out
-	}
-	now := time.Now()
-	today := now.In(shanghaiTZ).Format("2006-01-02")
-	for _, b := range bills {
-		// 今日是否已领：bills 里今天的 daily_grant 存在即已领。
-		// 这条判定不依赖 setting_info（它对 Bearer 令牌常 403），bills 只要可用就准。
-		if b.BizType == "daily_grant" {
-			if at, ok := parseBillTime(b.CreatedAt); ok &&
-				at.In(shanghaiTZ).Format("2006-01-02") == today {
-				out.ClaimedToday = true
-				out.ClaimKnown = true
-			}
-		}
-		pts := nonNeg(b.Points)
-		if pts == 0 {
-			continue
-		}
-		if b.ExpireAt != "" {
-			// 带到期的发放（每日批次）：只累计未过期的部分。
-			if t, ok := parseBillTime(b.ExpireAt); ok && t.After(now) {
-				out.DailyPoints += pts
-				if out.DailyExpireAt == 0 || t.UnixMilli() < out.DailyExpireAt {
-					out.DailyExpireAt = t.UnixMilli()
-				}
-			}
-			continue
-		}
-		// 无到期的发放（奖励/充值等）：永久积分。
-		out.Permanent += pts
-	}
-	out.DailyKnown = true
-	return out
-}
-
-// CheckinState 是一次签到状态查询的结果。
-type CheckinState struct {
-	CheckedIn    bool      // 今天（东八区）是否已有 daily_grant 入账
-	Credits      int64     // 可用积分（CreditsKnown=false 时无意义）
-	CreditsKnown bool      // 余额快照是否拿到了
-	Enable       bool      // 上游是否允许该账号使用积分
-	EverGranted  bool      // 历史上有没有过 daily_grant
-	LastGrant    time.Time // 最近一次 daily_grant 的时间（零值 = 没有）
-	// TodayPoints 今天已入账的每日积分合计（0 = 今天没有 daily_grant）。
-	TodayPoints int64
-	// TodayGrantAt 今天这笔每日积分在上游的入账时刻（created_at，零值 = 未知）。
-	// 用来判断「是不是本次调用刚触发的」：签到面板据此回报 +300 而不是「已签」。
-	TodayGrantAt time.Time
-	// GrantErr 非 nil 表示流水查询失败（接口/权限问题）：此时 CheckedIn 不可信，
-	// 调用方不能据此判「签到失败」，更不能记签到冷却。
-	GrantErr error
-
-	// 以下来自 PointsBreakdown（bills 流水 + setting_info），用于面板展示
-	// 每日积分 / 永久积分 / 领取状态。DailyKnown=false 时 DailyPoints/Permanent 不可信。
-	ClaimedToday    bool  `json:"claimed_today,omitempty"`
-	Claimable       bool  `json:"claimable,omitempty"`
-	DailyPoints     int64 `json:"daily_points,omitempty"`   // 未过期的每日积分余额
-	PermanentPoints int64 `json:"permanent_points,omitempty"` // 不会过期的积分余额
-	DailyExpireAt   int64 `json:"daily_expire_at,omitempty"` // 最早到期时刻（Unix 毫秒）
-	PointsKnown     bool  `json:"points_known,omitempty"`
-	ClaimKnown      bool  `json:"claim_known,omitempty"`
-}
-
-// CheckinStatus 查「今日每日发放是否已到账」：口径是 v2 流水里今天有没有 daily_grant。
-//
-// 流水查不到时**不再**退回 `usage.Daily > 0`：daily 是「今日剩余额度」，花完就是 0，
-// 拿它当「今天已发放」会把正常号误判成未签到。2026-11-19 实测 v1 bills 全线 403，
-// 回退逻辑导致 13/15 个号每轮签到失败并反复记冷却——那是「动不动冷却」的主要来源。
-//
-// 余额查询失败**不阻断签到**：v1 /points/v1/balance 从 2026-11-19 下午起对 Bearer
-// 令牌返回 403（与 v1 bills 同一批次收紧），而余额只是展示字段。签到判定只看 v2 流水，
-// 余额拿不到就标记 CreditsKnown=false，交给调用方沿用池里的旧快照。
-func (c *Client) CheckinStatus(a *auth.Auth) (CheckinState, error) {
-	st := CheckinState{Enable: true}
-	if usage, uerr := c.UserEntUsageDetail(a); uerr == nil {
-		st.Credits, st.CreditsKnown = usage.Remain, true
-	}
-	today, ever, last, todayPoints, todayAt, berr := c.DailyGrant(a)
-	if berr != nil {
-		st.GrantErr = berr
-		return st, nil
-	}
-	st.EverGranted, st.LastGrant, st.CheckedIn = ever, last, today
-	st.TodayPoints, st.TodayGrantAt = todayPoints, todayAt
-	if today {
-		a.MarkCheckedIn()
-	}
-
-	// 顺带查积分细分（bills 流水算每日/永久余额，setting_info 给领取状态）。
-	// 失败不阻断签到：账单查询失败时这些字段保持零值、PointsKnown=false，
-	// 面板显示「—」，与旧行为一致。
-	pb := c.UserPointsBreakdown(a)
-	st.ClaimedToday = pb.ClaimedToday
-	st.Claimable = pb.Claimable
-	st.DailyPoints = pb.DailyPoints
-	st.PermanentPoints = pb.Permanent
-	st.DailyExpireAt = pb.DailyExpireAt
-	st.PointsKnown = pb.DailyKnown
-	st.ClaimKnown = pb.ClaimKnown
-
-	// 顺带更新账号对象上的细分快照（调用方在确认后 SaveAtomic 落盘）。
-	if a != nil && pb.DailyKnown {
-		a.DailyPoints = pb.DailyPoints
-		a.PermanentPoints = pb.Permanent
-		a.DailyExpireAt = pb.DailyExpireAt
-		if pb.ClaimKnown {
-			a.ClaimedToday = pb.ClaimedToday
-			a.Claimable = pb.Claimable
-		}
-		a.ClaimKnown = pb.ClaimKnown
-		a.PointsAt = time.Now().Format(time.RFC3339)
-	}
-	return st, nil
-}
-
-// DailyGrant 读 v2 发放流水：今天（东八区）是否已有 daily_grant、历史上有没有过、
-// 最近一次是何时。
-//
-// 后两者给「上游压根不给这个号发每日积分」与「曾经发过、后来停发」两种情况用：
-// 实测 2026-11-19，多个号最后一次 daily_grant 停在 11-12，之后每天都是 0；老逻辑
-// 只要有历史就判「签到复核未通过」，于是每轮都失败 + 冷却。看到最近发放时间，
-// 调度器就能把「停发」如实报成 skipped，而不是谎报失败。
-func (c *Client) DailyGrant(a *auth.Auth) (today, ever bool, last time.Time, points int64, todayAt time.Time, err error) {
-	items, err := c.IncomeBills(a, 2)
-	if err != nil {
-		return false, false, time.Time{}, 0, time.Time{}, err
-	}
-	day := time.Now().In(shanghaiTZ).Format("2006-01-02")
-	for _, item := range items {
-		if item.BizType != "daily_grant" {
-			continue
-		}
-		ever = true
-		at, ok := parseBillTime(item.CreatedAt)
-		if !ok {
-			if len(item.CreatedAt) >= 10 && item.CreatedAt[:10] == day {
-				today = true
-			}
-			continue
-		}
-		if at.In(shanghaiTZ).Format("2006-01-02") == day {
-			today = true
-			points += item.Points
-			if created, ok := parseBillTime(item.CreatedAt); ok && created.After(todayAt) {
-				todayAt = created
-			}
-		}
-		if at.After(last) {
-			last = at
-		}
-	}
-	return today, ever, last, points, todayAt, nil
-}
-
-// EarliestDailyExpiry 从 v2 发放流水里找**未过期的每日批次**最早到期时刻（Unix 秒）。
-//
-// v1 balance/bills 403 时，「到期」列仍要有数：每日批次在 v2 income 里自带 expire_at
-// （2026-11-19 实测），永久积分没有。返回 0 = 没有未过期的每日批次。
-func (c *Client) EarliestDailyExpiry(a *auth.Auth) (int64, error) {
-	items, err := c.IncomeBills(a, 2)
-	if err != nil {
-		return 0, err
-	}
-	now := time.Now()
-	var earliest int64
-	for _, it := range items {
-		if it.BizType != "daily_grant" || it.ExpireAt == "" {
-			continue
-		}
-		t, ok := parseBillTime(it.ExpireAt)
-		if !ok || !t.After(now) {
-			continue
-		}
-		if earliest == 0 || t.Unix() < earliest {
-			earliest = t.Unix()
-		}
-	}
-	return earliest, nil
-}
-
-// QuotaBuckets 从 v2 发放流水推算「每日/限时」与「永久」两桶。
-//
-// 上游按失效先后（FEFO）扣减：先花未过期的 daily_grant，再花不过期的
-// reward/topup/invite 等。所以：
-//
-//	每日剩余 = min(未过期每日发放合计, max(0, available - 永久发放合计))
-//	永久剩余 = available - 每日剩余
-//
 // 不需要 v1 balance（它 403）；income 通常只有几十条，10 页上限足够。
 type QuotaBuckets struct {
 	Daily          int64 // 未过期 daily_grant 发放合计
@@ -1037,10 +767,8 @@ func (c *Client) ConfirmAttribution(a *auth.Auth, inviteCode string) error {
 
 // ClaimDesktopGrant 领桌面端礼包（一次性新手福利之一，与每日 300 分无关）。
 //
-// 与 CheckinClaim 是同一条端点：上游对「还没领的桌面端礼包」和「手动登录领取」
-// 共用 login/points/grant，granted 说的是本次到底发出去了什么（实测首次回
-// granted=true + popup.source=desktop_login，此后恒 false）。所以调用方只需
-// 关心 granted，不必区分是礼包还是每日兜底。
+// 上游对「还没领的桌面端礼包」与登录领取共用 login/points/grant，granted 说的是
+// 本次到底发出去了什么（实测首次回 granted=true + popup.source=desktop_login，此后恒 false）。
 func (c *Client) ClaimDesktopGrant(a *auth.Auth) (bool, error) {
 	resp, err := c.doJSON(http.MethodPost, c.desktopBase()+PointsGrantPath, map[string]any{}, c.authHeader(a))
 	if err != nil {
@@ -1051,23 +779,6 @@ func (c *Client) ClaimDesktopGrant(a *auth.Auth) (bool, error) {
 		return false, err
 	}
 	granted, _ := data["granted"].(bool)
-	return granted, nil
-}
-
-// CheckinClaim 走登录领取接口（上游幂等：今日已发放则 granted=false）。
-// 只有 granted=true 才记本地签到台账——发放本体是服务端 00:00 做的，这里只是兜住
-// 登录弹窗式的手动领取路径。
-//
-// 返回 granted：这条端点同时也是**桌面端一次性礼包**的领取入口，调用方要能如实回报
-// "这一笔到底发出去了什么"（否则面板上只会看到移动端那笔，像是少领了）。
-func (c *Client) CheckinClaim(a *auth.Auth) (bool, error) {
-	granted, err := c.ClaimDesktopGrant(a)
-	if err != nil {
-		return false, err
-	}
-	if granted {
-		a.MarkCheckedIn()
-	}
 	return granted, nil
 }
 
@@ -1216,11 +927,11 @@ func (c *Client) exchangeCode(code string) (*auth.Auth, error) {
 // 于是流程是：面板给出授权页 URL → 用户在自己浏览器登录（图形验证码由页面自己做）
 // → 页面把 code 打到我们自己的 /auth/callback → 面板 exchangeCode 换票入池。
 type DeviceLogin struct {
-	client  *Client
-	realm   string
+	client   *Client
+	realm    string
 	deviceID string
-	state   string
-	url     string
+	state    string
+	url      string
 
 	mu    sync.Mutex
 	code  string // 回调已经送到的授权码（单次使用）
@@ -1252,11 +963,11 @@ func NewDeviceLogin(client *Client, realm, deviceID, callbackBase string) (*Devi
 	query.Set("redirect", callback)
 	query.Set("desktop_callback", "loopback")
 	return &DeviceLogin{
-		client:  client,
-		realm:   realm,
+		client:   client,
+		realm:    realm,
 		deviceID: deviceID,
-		state:   state,
-		url:     client.originBase() + "/code/authorize?" + query.Encode(),
+		state:    state,
+		url:      client.originBase() + "/code/authorize?" + query.Encode(),
 	}, nil
 }
 
@@ -1401,18 +1112,6 @@ func ParseCallbackCode(raw string) (code, state string, ok bool) {
 	return code, query.Get("state"), code != ""
 }
 
-// AuthorizeURL 构造网页授权页（面板展示给人手动打开用）。
-func (c *Client) AuthorizeURL(appName string) string {
-	if appName == "" {
-		appName = "办公小浣熊客户端"
-	}
-	query := url.Values{}
-	query.Set("login_source", "desktop")
-	query.Set("client", "desktop")
-	query.Set("app_name", appName)
-	return c.originBase() + "/code/authorize?" + query.Encode()
-}
-
 func (c *Client) authHeader(a *auth.Auth) map[string]string {
 	h := c.clientIDHeaders()
 	if a == nil {
@@ -1458,10 +1157,11 @@ func (c *Client) webAuthHeader(a *auth.Auth) map[string]string {
 //   - platform 改为按运行主机推导/配置覆盖（desktop-macos/windows/linux），不再写死 windows-x64
 //   - 不再发送 x-client-channel（v1.3.1 已移除该头）
 //   - 补发 X-Raccoon-Language（客户端全局带，值 zh/en）
+//
 // 三项均可被 config.upstream（client_version/client_platform）覆盖。
 func (c *Client) clientIDHeaders() map[string]string {
 	h := map[string]string{
-		"x-client-name":      DefaultClientName,
+		"x-client-name": DefaultClientName,
 		// 临时回滚：平台头恢复写死 windows-x64（旧行为）。新版 desktop-* 命名会触发风控。
 		"x-client-platform":  "desktop-windows-x64",
 		"x-client-version":   c.currentVersion(),

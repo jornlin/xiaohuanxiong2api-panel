@@ -259,14 +259,12 @@ func (p *Panel) batchStopHandler(w http.ResponseWriter, r *http.Request) {
 
 // 批量进度任务 kind（前端按这个 key 画对应位置的进度条）。
 const (
-	batchKindKeepalive = "keepalive"  // 全部保活
-	batchKindCheckin   = "checkin"    // 批量签到（每日积分已下线，入口保留）
-	batchKindGrants    = "grants"     // 领新手礼包
-	batchKindRenew     = "renew"      // 全池密码续期（renew-all）
-	batchKindAutoPw    = "autopw"     // 自动设密码（auto-password-all）
-	batchKindProfiles  = "profiles"   // 补全手机号
-	batchKindTasks     = "tasks"      // 新手任务查询
-	batchKindCheckinSt = "checkin_st" // 每日领取状态刷新
+	batchKindKeepalive = "keepalive" // 全部保活
+	batchKindGrants    = "grants"    // 领新手礼包
+	batchKindRenew     = "renew"     // 全池密码续期（renew-all）
+	batchKindAutoPw    = "autopw"    // 自动设密码（auto-password-all）
+	batchKindProfiles  = "profiles"  // 补全手机号
+	batchKindTasks     = "tasks"     // 新手任务查询
 )
 
 // batchGap 随机等待 [lo, hi]。

@@ -44,13 +44,11 @@ type Config struct {
 	} `json:"cooldown"`
 
 	Schedule struct {
-		// CheckinHours 每日签到时点；KeepaliveHours token 保活时点（每日无条件全账号刷一遍，均在 0-23）。
-		CheckinHours   []int `json:"checkin_hours"`   // [0, 9]
+		// KeepaliveHours token 保活时点（每日无条件全账号刷一遍，本地小时 0-23）。
 		KeepaliveHours []int `json:"keepalive_hours"` // [3]
 		// 开关缺省 true：键缺席保留默认，空数组仍回落默认时点——「禁用」只走开关，语义不混。
-		CheckinEnabled   bool `json:"checkin_enabled"`
 		KeepaliveEnabled bool `json:"keepalive_enabled"`
-		// BalanceRefresh* 两次签到之间也刷新积分（面板/状态观测更准），不做签到、不刷 token。
+		// BalanceRefresh* 周期刷新积分（面板/状态观测更准），不刷 token。
 		BalanceRefreshEnabled bool `json:"balance_refresh_enabled"`
 		BalanceRefreshMinutes int  `json:"balance_refresh_minutes"`
 		// BalanceRefresh 是周期刷新与面板「刷新积分」共用的**节奏**参数，改完即时生效。
@@ -167,10 +165,8 @@ func Default() *Config {
 	c.Cooldown.PlanCredit = "12h"
 	c.Cooldown.SoftRate = "10s"
 	c.Cooldown.SoftRateMax = "60s"
-	c.Schedule.CheckinHours = []int{0, 9}
 	c.Schedule.KeepaliveHours = []int{3}
-	// 签到已于 2026-12-19 下线（上游每日积分改手动领取），默认关闭；保活/余额刷新缺省 true。
-	c.Schedule.CheckinEnabled = false
+	// 保活/余额刷新缺省 true（每日积分自 2026-12-09 起改为手动领取，签到任务已下线）。
 	c.Schedule.KeepaliveEnabled = true
 	c.Schedule.BalanceRefreshEnabled = true
 	c.Schedule.BalanceRefreshMinutes = 5
@@ -291,9 +287,6 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("Q2A_SOFT_RATE_MAX"); v != "" {
 		c.Cooldown.SoftRateMax = v
-	}
-	if v := os.Getenv("Q2A_CHECKIN_HOURS"); v != "" {
-		envHours("Q2A_CHECKIN_HOURS", v, &c.Schedule.CheckinHours)
 	}
 	if v := os.Getenv("Q2A_KEEPALIVE_HOURS"); v != "" {
 		envHours("Q2A_KEEPALIVE_HOURS", v, &c.Schedule.KeepaliveHours)
@@ -491,9 +484,6 @@ func (c *Config) normalize() error {
 	}
 	// 空数组/null 会覆盖掉 Default() 的时点（键缺席才保留），在此补齐：
 	// 空 = 未配置 → 回落默认；「禁用」一律走 *_enabled=false。
-	if len(c.Schedule.CheckinHours) == 0 {
-		c.Schedule.CheckinHours = []int{9}
-	}
 	if len(c.Schedule.KeepaliveHours) == 0 {
 		c.Schedule.KeepaliveHours = []int{3}
 	}
@@ -560,9 +550,6 @@ func (c *Config) normalizePrompt() error {
 
 // validateScheduleHours 校验排程时点落在 0-23，错误信息指向正确的开关。
 func (c *Config) validateScheduleHours() error {
-	if err := checkHourRange("schedule.checkin_hours", "checkin_enabled", c.Schedule.CheckinHours); err != nil {
-		return err
-	}
 	return checkHourRange("schedule.keepalive_hours", "keepalive_enabled", c.Schedule.KeepaliveHours)
 }
 
@@ -581,7 +568,6 @@ func (c *Config) Clone() *Config {
 		return nil
 	}
 	cp := *c
-	cp.Schedule.CheckinHours = append([]int(nil), c.Schedule.CheckinHours...)
 	cp.Schedule.KeepaliveHours = append([]int(nil), c.Schedule.KeepaliveHours...)
 	return &cp
 }

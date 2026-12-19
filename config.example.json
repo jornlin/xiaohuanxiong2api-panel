@@ -10,14 +10,9 @@
     "soft_rate_max": "60s"
   },
   "schedule": {
-    "checkin_hours": [
-      0,
-      9
-    ],
     "keepalive_hours": [
       3
     ],
-    "checkin_enabled": false,
     "keepalive_enabled": true,
     "balance_refresh_enabled": true,
     "balance_refresh_minutes": 5,

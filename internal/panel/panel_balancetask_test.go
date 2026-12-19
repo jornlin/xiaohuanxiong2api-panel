@@ -256,7 +256,8 @@ func TestBalanceHandlerResponseShape(t *testing.T) {
 	job, _ = body["job"].(map[string]any)
 	if job["running"] != false || job["done"] == nil {
 		t.Errorf("结束后 status 形状不对：%v", job)
-	}}
+	}
+}
 
 // TestBalanceTagUsesHeaderIndex：进度条要标在「刷新中」的那一行上，标签必须插进
 // 「状态」列。曾经按下标 tr.children[3] 取单元格，而账号表首列是隐藏色条、

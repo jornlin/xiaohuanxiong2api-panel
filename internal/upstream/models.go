@@ -33,9 +33,9 @@ type ModelInfo struct {
 	BillingStatus string `json:"billing_status,omitempty"`
 	FreeNote      string `json:"free_note,omitempty"`
 	BaseCredits   string `json:"base_credits,omitempty"`
-	Source        string   `json:"function,omitempty"`
-	UpstreamKey   string   `json:"upstream_key,omitempty"`
-	Visible       bool     `json:"visible"`
+	Source        string `json:"function,omitempty"`
+	UpstreamKey   string `json:"upstream_key,omitempty"`
+	Visible       bool   `json:"visible"`
 }
 
 // staticModels 是目录拉不到时的兜底（同名同 id，避免面板空表）。

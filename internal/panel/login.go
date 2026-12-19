@@ -612,13 +612,13 @@ func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) 
 	// 由面板「填写密码」人工补。
 	p.scheduleAutoPassword(creds.UID)
 	// 入池后立刻异步领一次性礼包（桌面端/移动端各 3000）：不等下一轮定时任务。
-	// 与签到轮共用 checkinLock；遇到 ErrRoundBusy 会退避重试（见下）。
+	// 与单号领礼包共用 checkinLock；遇到 ErrRoundBusy 会退避重试（见下）。
 	if p.cfg.Scheduler != nil {
 		uid := creds.UID
 		go func() {
 			// 入池即领一次性新手礼包：桌面端 + 移动端各 3000 分（另 3000 新人注册礼包由上游
-			// 注册时服务端直接发，三笔合计 9000）。这两条 login/points/grant 端点与签到轮
-			// 共用单飞锁；遇到 ErrRoundBusy 等几秒重试——签到按钮已下线，不能指望「下一轮签到会补」。
+			// 注册时服务端直接发，三笔合计 9000）。这两条 login/points/grant 端点与单号领取
+			// 共用单飞锁；遇到 ErrRoundBusy 等几秒重试。
 			var err error
 			for attempt := 0; attempt < 5; attempt++ {
 				if _, err = p.cfg.Scheduler.ClaimNewcomerNow(uid); err == nil {

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # ubuntu runner 自带 node → 面板包的 JS 冒烟测试（frontend_chart_test.go）会真实执行
+      # ubuntu runner 自带 node → 面板包的 JS 语法检查（assets_test.go 的 node --check）会真实执行
       - run: go test ./...
 
   build:
