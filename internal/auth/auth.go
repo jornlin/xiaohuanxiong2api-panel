@@ -281,7 +281,8 @@ func (a *Auth) CheckedInToday() bool {
 
 // grantToday 返回东八区今天的日期串（与 CheckedIn 同口径）。
 func grantToday() string {
-	return time.Now().Format("2006-01-02")
+	// 与上游「今天」同口径：固定东八区（进程时区可能是 UTC，不能依赖本地 TZ）。
+	return time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
 }
 
 // PhoneValue 返回绑定手机号与区号（读锁快照）。

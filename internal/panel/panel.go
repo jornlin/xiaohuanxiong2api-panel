@@ -349,9 +349,12 @@ func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 			rows[i].HasPassword = a.PasswordValue() != ""
 			rows[i].DailyPoints = a.DailyPoints
 			rows[i].PermanentPoints = a.PermanentPoints
-			rows[i].ClaimedToday = a.ClaimedToday
-			rows[i].Claimable = a.Claimable
-			rows[i].ClaimKnown = a.ClaimKnown
+			// 领取状态只在「今天观测过」时展示：跨天后的旧快照不能冒充今日状态。
+			if a.ClaimKnownToday() {
+				rows[i].ClaimedToday = a.ClaimedToday
+				rows[i].Claimable = a.Claimable
+				rows[i].ClaimKnown = true
+			}
 			rows[i].DailyExpireAt = a.DailyExpireAt
 			// 字段口径是 Unix 秒，但凭证文件里的 exp 历史上存过毫秒；按量级归一，
 			// 否则前端会算出「2000 万天后到期」这种明显错的行。

@@ -1370,16 +1370,11 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <header><h3>排程</h3><span class="grow"></span><span class="note">整段改动需重启进程</span></header>
           <div class="pad">
             <div class="grid2">
-              <label class="fld"><span class="lb">签到时点（小时，逗号分隔）</span>
-                <input name="checkin_hours" placeholder="9">
-                <span class="hint">0-23；留空想关掉签到请用下面的开关，别填 0</span></label>
               <label class="fld"><span class="lb">token 保活时点（小时，逗号分隔）</span>
                 <input name="keepalive_hours" placeholder="3">
                 <span class="hint">这些时点无条件全账号刷新 token（不看剩余有效期；只在快过期时刷等于让凭证链长期闲置）</span></label>
             </div>
             <div class="grid3">
-              <label class="fld"><span class="lb">启用签到</span>
-                <select name="checkin_enabled"><option value="true">开</option><option value="false">关</option></select></label>
               <label class="fld"><span class="lb">启用 token 保活</span>
                 <select name="keepalive_enabled"><option value="true">开</option><option value="false">关</option></select></label>
               <label class="fld"><span class="lb">周期刷新积分</span>
@@ -1388,7 +1383,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             <div class="grid3">
               <label class="fld"><span class="lb">刷新间隔（分钟）</span>
                 <input name="balance_refresh_minutes" type="number" min="1" placeholder="5">
-                <span class="hint">两次签到之间也保持余额新鲜。全池跑一轮需要的时长见下方说明</span></label>
+                <span class="hint">两次保活之间也保持余额新鲜。全池跑一轮需要的时长见下方说明</span></label>
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">同时刷新账号数</span>
@@ -1401,7 +1396,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
                 <input name="balance_refresh_gap_max" type="number" min="0.1" max="300" step="0.1" placeholder="2">
                 <span class="hint">与下限相等 = 固定间隔；建议保留抖动，固定节拍更易被识别</span></label>
             </div>
-            <div class="hint" id="balPaceHint">签到错过时点会在进程启动时补跑一轮；周期刷新只更新余额，<b>不解除</b>熔断/降权/权益冷却。
+            <div class="hint" id="balPaceHint">保活错过时点会在进程启动时补跑一轮；周期刷新只更新余额，<b>不解除</b>熔断/降权/权益冷却。
               周期刷新与账号池的「刷新积分」共用同一套节奏，且同一时刻只会有一条在跑。</div>
           </div>
         </div>
