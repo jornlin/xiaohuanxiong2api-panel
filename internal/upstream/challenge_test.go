@@ -2,11 +2,13 @@ package upstream
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 )
@@ -144,10 +146,12 @@ func TestChallengeAcceptRules(t *testing.T) {
 func TestChallengeCheckinServerSide(t *testing.T) {
 	var chatHeaders http.Header
 	var chatBody map[string]any
+	// 用「今天（东八区）」做 mock 日期：写死 2026-12-16 会在次日就匹配不到今日案例。
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/web/office/v3/activity_cases":
-			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{"cases":[{"date":"2026-12-16","example_id":"ex-1","name":"今日任务","prompt":"今日任务的完整 prompt","available":true}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"biz_code":"OK","code":0,"data":{"cases":[{"date":"%s","example_id":"ex-1","name":"今日任务","prompt":"今日任务的完整 prompt","available":true}]}}`, today))
 		case "/api/web/office/v3/activity_cases/local_turns":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -164,7 +168,7 @@ func TestChallengeCheckinServerSide(t *testing.T) {
 		case "/api/web/community/v1/winter/consent":
 			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"accepted":true}}`)
 		case "/api/web/community/v1/activities/2026-winter/checkin/calendar":
-			_, _ = io.WriteString(w, `{"biz_code":"success","data":{"activity_status":"active","cycles":[{"cycle_index":1,"days":[{"date":"2026-12-16","status":"today"}]}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"biz_code":"success","data":{"activity_status":"active","cycles":[{"cycle_index":1,"days":[{"date":"%s","status":"today"}]}]}}`, today))
 		default:
 			http.NotFound(w, r)
 		}

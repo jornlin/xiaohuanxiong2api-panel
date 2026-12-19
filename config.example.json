@@ -17,7 +17,7 @@
     "keepalive_hours": [
       3
     ],
-    "checkin_enabled": true,
+    "checkin_enabled": false,
     "keepalive_enabled": true,
     "balance_refresh_enabled": true,
     "balance_refresh_minutes": 5,

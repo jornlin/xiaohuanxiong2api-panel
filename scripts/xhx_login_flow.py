@@ -30,8 +30,8 @@ REALM = "cn"                      # 小浣熊只有国内版，别改
 
 PHONE = ""                        # 可选：登录时用的手机号，只用于在屏幕上提醒你（不会自动填）
 AUTO_OPEN_BROWSER = True          # 自动用默认浏览器打开授权页
-CHECKIN_AFTER_LOGIN = True        # 入池后顺手签到一次（会把两笔一次性新手礼包一起领掉）
-SHOW_TASKS_AFTER_CHECKIN = True   # 签到后打印「桌面端/移动端礼包领没领到」
+GRANT_AFTER_LOGIN = True          # 入池后顺手领一次新手礼包（桌面端 + 移动端各 3000）
+SHOW_TASKS_AFTER_GRANT = True     # 领完后打印「桌面端/移动端礼包领没领到」
 
 CALLBACK_URL = ""                 # 已有回调链接就粘到这里，留空则运行时提示你粘贴
 INSECURE = False                  # 面板走 https 自签证书时改 True
@@ -214,9 +214,9 @@ def main() -> int:
     ap.add_argument("--url", default=CALLBACK_URL, help="已有回调链接时直接传，跳过交互式粘贴")
     ap.add_argument("--no-open", action="store_true", default=not AUTO_OPEN_BROWSER,
                     help="不自动打开浏览器（配置 AUTO_OPEN_BROWSER=False 等价）")
-    ap.add_argument("--checkin", action="store_true", default=CHECKIN_AFTER_LOGIN,
-                    help="入池后立刻签到一次（含两笔新手礼包）")
-    ap.add_argument("--no-checkin", dest="checkin", action="store_false", help="这次不签到")
+    ap.add_argument("--grants", action="store_true", default=GRANT_AFTER_LOGIN,
+                    help="入池后立刻领取一次性新手礼包（桌面端 + 移动端各 3000）")
+    ap.add_argument("--no-grants", dest="grants", action="store_false", help="这次不领礼包")
     ap.add_argument("--insecure", action="store_true", default=INSECURE)
     args = ap.parse_args()
 
@@ -311,25 +311,16 @@ def main() -> int:
 
         step("5) 核对结果")
         show_accounts(api, highlight=new_uid)
-        if args.checkin:
+        if args.grants:
             print()
-            step("顺带签到（每日积分 + 两笔一次性新手礼包）")
+            step("顺带领一次性新手礼包（桌面端 + 移动端各 3000）")
             try:
-                res = api.call("POST", "/panel/api/checkin", {})
-                for r in res.get("checkin") or []:
-                    line = f"{r.get('nickname') or r.get('uid')}  {r.get('status')}"
-                    if r.get("credits"):
-                        line += f"  +{r['credits']}"
-                    if r.get("grants"):
-                        got = [f"{g['key']}={g.get('granted')}" for g in r["grants"] if not g.get("error")]
-                        if got:
-                            line += "  礼包：" + "、".join(got)
-                    if r.get("reason"):
-                        line += f"  （{r['reason']}）"
-                    print(f"  {line}")
+                res = api.call("POST", f"/panel/api/accounts/{new_uid}/grants", {})
+                for g in res.get("grants") or []:
+                    print(f"  {g.get('key')}  granted={g.get('granted')}" + (f"  {g['error']}" if g.get("error") else ""))
             except PanelError as e:
-                warn(f"签到失败（不影响入池）：{e.message}")
-            if SHOW_TASKS_AFTER_CHECKIN:
+                warn(f"领礼包失败（不影响入池，可在面板点「领新手礼包」重试）：{e.message}")
+            if SHOW_TASKS_AFTER_GRANT:
                 print()
                 show_tasks(api)
         return 0

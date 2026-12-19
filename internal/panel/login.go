@@ -593,9 +593,8 @@ func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) 
 		p.cfg.Pool.Enable(creds.UID)
 	}
 	log.Printf("panel: 账号已入池 uid=%s realm=%s", creds.UID, creds.Realm())
-	// 入池后立刻异步领一次性礼包（桌面端/移动端各 3000）：不等下一轮定时签到，
-	// 否则「刚加号 → 点签到」这段窗口里会显示没有新增积分。
-	// 与签到轮共用 checkinLock；正在跑一轮时返回 ErrRoundBusy，下一轮会补。
+	// 入池后立刻异步领一次性礼包（桌面端/移动端各 3000）：不等下一轮定时任务。
+	// 与签到轮共用 checkinLock；遇到 ErrRoundBusy 会退避重试（见下）。
 	if p.cfg.Scheduler != nil {
 		uid := creds.UID
 		go func() {

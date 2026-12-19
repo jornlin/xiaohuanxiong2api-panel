@@ -169,8 +169,8 @@ func Default() *Config {
 	c.Cooldown.SoftRateMax = "60s"
 	c.Schedule.CheckinHours = []int{0, 9}
 	c.Schedule.KeepaliveHours = []int{3}
-	// 开关「缺省 true」靠这几行：Load 先取 Default() 再被 JSON 覆盖，键缺席即保留 true。
-	c.Schedule.CheckinEnabled = true
+	// 签到已于 2026-12-19 下线（上游每日积分改手动领取），默认关闭；保活/余额刷新缺省 true。
+	c.Schedule.CheckinEnabled = false
 	c.Schedule.KeepaliveEnabled = true
 	c.Schedule.BalanceRefreshEnabled = true
 	c.Schedule.BalanceRefreshMinutes = 5

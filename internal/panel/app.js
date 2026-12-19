@@ -644,7 +644,7 @@ function renderAccounts(list) {
     if (a.disabled) st.push(tag('bad', '已禁用'));
     else if (a.cooling) st.push(tag('warn', '冷却中', a.reason));
     else st.push(tag('ok', '可用'));
-    // 今日每日积分领取状态：来自 bills+setting_info 快照（签到/刷新时更新）。
+    // 今日每日积分领取状态：来自 setting_info.daily_point_claim（余额刷新时更新，claims_at 当天有效）。
     if (!a.disabled && a.claim_known === true) {
       if (a.claimed_today === true) st.push(tag('mute', '积分已领'));
       else if (a.claimable === true) st.push(tag('ok', '可领积分'));
