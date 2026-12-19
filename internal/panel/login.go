@@ -19,6 +19,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/scheduler"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/upstream"
 )
 
@@ -598,8 +599,21 @@ func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) 
 	if p.cfg.Scheduler != nil {
 		uid := creds.UID
 		go func() {
-			if _, err := p.cfg.Scheduler.ClaimNewcomerNow(uid); err != nil {
-				log.Printf("panel: 新号 %s 立即领取礼包未完成（下一轮签到会补）：%v", uid, err)
+			// 入池即领一次性新手礼包：桌面端 + 移动端各 3000 分（另 3000 新人注册礼包由上游
+			// 注册时服务端直接发，三笔合计 9000）。这两条 login/points/grant 端点与签到轮
+			// 共用单飞锁；遇到 ErrRoundBusy 等几秒重试——签到按钮已下线，不能指望「下一轮签到会补」。
+			var err error
+			for attempt := 0; attempt < 5; attempt++ {
+				if _, err = p.cfg.Scheduler.ClaimNewcomerNow(uid); err == nil {
+					break
+				}
+				if !errors.Is(err, scheduler.ErrRoundBusy) {
+					break
+				}
+				time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
+			}
+			if err != nil {
+				log.Printf("panel: 新号 %s 立即领取礼包未完成（可在面板点「领新手礼包」重试）：%v", uid, err)
 			}
 		}()
 	}
