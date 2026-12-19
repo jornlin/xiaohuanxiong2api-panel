@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -243,6 +244,7 @@ func sameDayShanghai(a, b time.Time) bool {
 func (s *Scheduler) Run(ctx context.Context) {
 	go s.runBalanceLoop(ctx)
 	go s.runCheckinRetryLoop(ctx)
+	go s.runPasswordRenewLoop(ctx)
 	var (
 		hours     []int
 		next      time.Time
@@ -1199,6 +1201,74 @@ func (s *Scheduler) CatchUp() {
 	if _, errs := s.RunCheckinNow(); len(errs) != 0 {
 		log.Printf("checkin catch-up: %d 个账号失败", len(errs))
 	}
+}
+
+// passwordRenewSkew 密码续期窗口：token 剩余不足这么久（或已过期）就用保存的密码重新登录换新票。
+const passwordRenewSkew = 7 * 24 * time.Hour
+
+// runPasswordRenewLoop 每小时扫一次：有保存密码、且 token 快到期/已过期的账号用密码登录续期。
+// IAM token 30 天固定有效期、无 refresh（旧 refresh 对 IAM 是空操作），这是唯一的自动续期路径。
+func (s *Scheduler) runPasswordRenewLoop(ctx context.Context) {
+	// 启动后先扫一遍（有快到期/已过期的号立即续期），之后每小时一次。
+	s.RunPasswordRenew()
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.RunPasswordRenew()
+		}
+	}
+}
+
+// RunPasswordRenew 扫全池：有保存密码且 token 剩余 < passwordRenewSkew 的账号，密码登录换新票。
+// 返回 (续期成功数, 失败数)。
+func (s *Scheduler) RunPasswordRenew() (int, int) {
+	if s.cfg.Pool == nil || s.cfg.Upstream == nil {
+		return 0, 0
+	}
+	now := time.Now().UnixMilli()
+	renewed, failed := 0, 0
+	for _, st := range s.cfg.Pool.List() {
+		a := s.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			continue
+		}
+		pw := a.PasswordValue()
+		if pw == "" {
+			continue
+		}
+		if exp := a.ExpiresAtValue(); exp > 0 && exp > now+passwordRenewSkew.Milliseconds() {
+			continue
+		}
+		phone, nation := a.PhoneValue()
+		if strings.TrimSpace(phone) == "" {
+			continue
+		}
+		fresh, err := s.cfg.Upstream.LoginWithPassword(nation, phone, pw)
+		if err != nil {
+			failed++
+			log.Printf("[renew] 密码续期失败 uid=%s: %v", st.UID, err)
+			continue
+		}
+		if fresh.UID != "" && a.UID != "" && fresh.UID != a.UID {
+			failed++
+			log.Printf("[renew] 密码续期返回了不同账号 uid=%s", st.UID)
+			continue
+		}
+		a.SetTokens(fresh.JWT(), fresh.JWT(), fresh.ExpiresAtValue())
+		if err := a.SaveAtomic(); err != nil {
+			failed++
+			log.Printf("[renew] 密码续期落盘失败 uid=%s: %v", st.UID, err)
+			continue
+		}
+		s.cfg.Pool.ClearSessionDead(st.UID)
+		renewed++
+		log.Printf("[renew] 密码续期成功 uid=%s 到期=%s", st.UID, time.Unix(a.ExpiresAtValue()/1000, 0).Format("2006-01-02 15:04"))
+	}
+	return renewed, failed
 }
 
 // RunRefreshNow 立即对所有账号刷新 token（保活：不看剩余有效期，每天无条件刷一遍）。

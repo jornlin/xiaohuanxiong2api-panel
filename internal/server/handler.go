@@ -675,12 +675,32 @@ func (h *Handler) acquireAccount(ctx context.Context, tried map[string]bool, ses
 // 不会等，直接 503；这里的等待只吸收瞬时并发尖峰。
 const poolCapacityWait = 5 * time.Second
 
+// renewTokenIfNeeded 在 token 快过期时换新票：有保存密码的账号走 IAM 密码登录
+// （上游 IAM token 30 天固定有效期、没有 refresh，旧 /refresh 对它是空操作），
+// 否则退回旧 refresh 流程。
+func (h *Handler) renewTokenIfNeeded(a *auth.Auth) (bool, error) {
+	if !a.NeedsRefresh(h.cfg.RefreshSkew) {
+		return false, nil
+	}
+	if pw := a.PasswordValue(); pw != "" {
+		if phone, nation := a.PhoneValue(); phone != "" {
+			fresh, err := h.cfg.Upstream.LoginWithPassword(nation, phone, pw)
+			if err == nil && (fresh.UID == "" || a.UID == "" || fresh.UID == a.UID) {
+				a.SetTokens(fresh.JWT(), fresh.JWT(), fresh.ExpiresAtValue())
+				return true, nil
+			}
+			// 密码登录失败（密码失效等）：落到旧 refresh，保持原错误语义。
+		}
+	}
+	return h.cfg.Upstream.RefreshTokenIfNeeded(a, h.cfg.RefreshSkew)
+}
+
 // attempt 对一个账号跑一次完整尝试：预刷新 token → 出站 → 分类记账 → 写响应。
 //
 // done=true 表示响应已写给客户端，调用方必须停止轮转；err 非 nil 表示这次尝试失败、
 // 可以换下一个号（错误只用于最终 503 的说明文案）。
 func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth.Auth, body []byte, peek chatRequest, sessKey string, tr *reqTrace) (bool, error) {
-	refreshed, err := h.cfg.Upstream.RefreshTokenIfNeeded(acct, h.cfg.RefreshSkew)
+	refreshed, err := h.renewTokenIfNeeded(acct)
 	if err != nil {
 		var ue *upstream.Error
 		if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {

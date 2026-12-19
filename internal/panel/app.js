@@ -755,6 +755,10 @@ function renderAccounts(list) {
     const more = [
       '<button class="xs ghost" data-a="grants" data-u="' + esc(uid) + '">领新手礼包</button>',
       '<button class="xs ghost" data-a="refresh" data-u="' + esc(uid) + '">刷 token</button>',
+      (a.has_password
+        ? '<button class="xs ghost" data-a="renew-password" data-u="' + esc(uid) + '" title="用已保存的密码密码登录，换一张新的 30 天 IAM token">密码续期</button>'
+        : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>') +
+      '<button class="xs ghost" data-a="password" data-u="' + esc(uid) + '" title="该账号之前已设过密码：填写原密码（会先用密码登录校验有效性，成功后保存并续期）">填写密码</button>',
       '<button class="xs ghost" data-a="cred" data-u="' + esc(uid) + '">查看凭证</button>',
     ];
     if (a.cooling) more.push('<button class="xs ghost" data-a="clear-cooldown" data-u="' + esc(uid) + '">解除冷却</button>');
@@ -3823,6 +3827,17 @@ function grantsMsg(gs) {
   $('btnBalStop').onclick = () => {
     if (confirm('中止刷新全部积分？\n已刷新的账号保留结果，剩下的不再请求。')) stopBalanceAll();
   };
+  $('btnRenewAll').onclick = async () => {
+    if (!confirm('全池密码续期：已保存密码的号直接密码登录续期；未设密码且 token 仍有效的号自动设随机密码并立即续期；已设过密码/已过期的号会列出等手动填密码。继续？')) return;
+    toast('全池密码续期开始（逐号串行，约几十秒）…', 'ok');
+    try {
+      const r = await api('accounts/renew-all', { method: 'POST', body: '{}' });
+      toast('完成：续期 ' + (r.renewed || 0) + '，新设密码 ' + (r.password_set || 0) +
+        '，需人工填密码 ' + ((r.manual || []).length) + '，失败 ' + ((r.failed || []).length), 'ok');
+      if ((r.manual || []).length) console.log('需人工填密码的账号：', r.manual);
+    } catch (e) { toast(e.message, 'err'); }
+    loadOverview(true);
+  };
   $('btnKeepalive').onclick = async () => {
     try {
       await api('keepalive', { method: 'POST', body: '{}' });
@@ -4119,6 +4134,18 @@ function grantsMsg(gs) {
       finally { b.disabled = false; }
       return;
     }
+    // 「填写密码」：该账号之前已设过密码时，手动输入原密码（服务端先用密码登录校验有效性）。
+    if (a === 'password') {
+      const pw = prompt('请输入该账号的登录密码（会先用密码登录校验有效性，成功即保存并续期）');
+      if (!pw) return;
+      b.disabled = true;
+      try {
+        const r = await api('accounts/' + encodeURIComponent(u) + '/password', { method: 'POST', body: JSON.stringify({ password: pw }) });
+        toast('密码校验通过，已保存并续期' + (r.expires_at ? '，到期 ' + new Date(r.expires_at).toLocaleString() : ''), 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+      finally { b.disabled = false; loadOverview(true); }
+      return;
+    }
     // 凭证预览是只读 GET（服务端只回 token 前缀与长度），不走下面那条 POST 通用路径。
     if (a === 'cred') {
       try {
@@ -4150,6 +4177,8 @@ function grantsMsg(gs) {
       } else if (a === 'clear-cooldown') toast('已解除冷却', 'ok');
       else if (a === 'refresh') toast('这个号的 token 已换新' + (r.expires_at
         ? '，到期 ' + new Date(r.expires_at * 1000).toLocaleString() : ''), 'ok');
+      else if (a === 'set-password' || a === 'renew-password') toast((a === 'set-password' ? '已设密码并续期' : '密码续期成功') + (r.expires_at
+        ? '，到期 ' + new Date(r.expires_at).toLocaleString() : ''), 'ok');
       else if (a === 'disable') toast('已禁用', 'ok');
       else if (a === 'enable') toast('已启用', 'ok');
       else toast('已移除', 'ok');

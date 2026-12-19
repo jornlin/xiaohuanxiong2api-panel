@@ -75,6 +75,12 @@ type Data struct {
 	// 空 = 尚未分配（首次使用时生成并回写）。
 	DeviceID string `json:"device_id,omitempty"`
 
+	// Password 是该账号的 IAM 登录密码（2026-12-19 起）。上游登录态已换成 IAM JWT
+	// （30 天固定有效期、无 refresh）；旧 /refresh 对 IAM token 是空操作。上游支持
+	// 「手机号 + 密码」登录直接换新票（无需短信码/滑块），所以把密码随凭证一起落盘，
+	// 到期前自动密码登录续期。空 = 未保存（只能人工重登）。
+	Password string `json:"password,omitempty"`
+
 	// 额度与签到是最近一次查询的快照（面板展示用），随账号文件一起持久化。
 	Credit    int64  `json:"credit"`
 	CreditAt  string `json:"credit_at,omitempty"`
@@ -144,6 +150,20 @@ func (a *Auth) DeviceIDValue() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.DeviceID
+}
+
+// PasswordValue 返回保存的 IAM 登录密码（空 = 未保存）。
+func (a *Auth) PasswordValue() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.Password
+}
+
+// SetPasswordValue 记录 IAM 登录密码（调用方随后 SaveAtomic）。
+func (a *Auth) SetPasswordValue(pw string) {
+	a.mu.Lock()
+	a.Password = strings.TrimSpace(pw)
+	a.mu.Unlock()
 }
 
 // EnsureDeviceID 返回该账号的设备标识；没有就生成一个 UUID4 并落盘。
@@ -395,6 +415,7 @@ func (a *Auth) snapshotLocked() Data {
 		NationCode:     a.NationCode,
 		InvitedBy:      a.InvitedBy,
 		DeviceID:       a.DeviceID,
+		Password:       a.Password,
 		Credit:         a.Credit,
 		CreditAt:       a.CreditAt,
 		CheckedIn:      a.CheckedIn,
@@ -440,6 +461,7 @@ func Parse(raw []byte) (*Auth, error) {
 		NationCode     string `json:"nation_code"`
 		InvitedBy      string `json:"invited_by"`
 		DeviceID       string `json:"device_id"`
+		Password       string `json:"password"`
 		Credit         int64  `json:"credit"`
 		CreditAt       string `json:"credit_at"`
 		CheckedIn      string `json:"checked_in"`
@@ -477,6 +499,7 @@ func Parse(raw []byte) (*Auth, error) {
 		NationCode:     in.NationCode,
 		InvitedBy:      in.InvitedBy,
 		DeviceID:       in.DeviceID,
+		Password:       in.Password,
 		Credit:         in.Credit,
 		CreditAt:       in.CreditAt,
 		CheckedIn:      in.CheckedIn,

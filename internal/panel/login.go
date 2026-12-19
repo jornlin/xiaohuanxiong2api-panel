@@ -586,6 +586,11 @@ func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) 
 		return "", "", err
 	}
 	p.cfg.Pool.Add(creds)
+	// 重新登录后若该 uid 之前被禁用（token 过期导致 session dead），自动解禁：
+	// 新票在手，旧的失效状态不再适用。
+	if st, ok := p.cfg.Pool.Status(creds.UID); ok && st.Disabled {
+		p.cfg.Pool.Enable(creds.UID)
+	}
 	log.Printf("panel: 账号已入池 uid=%s realm=%s", creds.UID, creds.Realm())
 	// 入池后立刻异步领一次性礼包（桌面端/移动端各 3000）：不等下一轮定时签到，
 	// 否则「刚加号 → 点签到」这段窗口里会显示没有新增积分。

@@ -160,6 +160,11 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.withAuth(p.accountRemove))
 	// 运维单号动作与批量导入（见 ops.go）。导入端点收「回调链接」或「凭证 JSON」裸文本。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/refresh", p.withAuth(p.accountRefreshToken))
+	// IAM 密码续期（2026-12-19）：设密码 / 填写已有密码 / 单号续期 / 全池续期（见 password.go）
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/set-password", p.withAuth(p.accountSetPassword))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/password", p.withAuth(p.accountPassword))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/renew-password", p.withAuth(p.accountRenewPassword))
+	p.mux.HandleFunc("POST /panel/api/accounts/renew-all", p.withAuth(p.renewAllPasswords))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/json", p.withAuth(p.accountCredential))
 	// 账号专属设备标识（一账号一设备，生成后固定；上游按设备绑定活跃会话）。
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
@@ -312,6 +317,8 @@ type accountRow struct {
 	// TokenExpiresAt access token 到期时刻（Unix 秒）。与 Status.Expire（积分包到期）不是
 	// 一回事：那个是「积分什么时候作废」，这个是「这张票还能用多久」。
 	TokenExpiresAt int64 `json:"token_expires_at,omitempty"`
+	// HasPassword 是否已保存 IAM 登录密码（用于密码登录续期）。
+	HasPassword bool `json:"has_password,omitempty"`
 }
 
 func (p *Panel) overview(w http.ResponseWriter, r *http.Request) { p.writeOverview(w, nil) }
@@ -338,6 +345,7 @@ func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 		rows[i] = accountRow{Status: st}
 		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil {
 			rows[i].DeviceID = a.DeviceIDValue()
+			rows[i].HasPassword = a.PasswordValue() != ""
 			rows[i].DailyPoints = a.DailyPoints
 			rows[i].PermanentPoints = a.PermanentPoints
 			rows[i].ClaimedToday = a.ClaimedToday
