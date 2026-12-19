@@ -162,6 +162,7 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/refresh", p.withAuth(p.accountRefreshToken))
 	// IAM 密码续期（2026-12-19）：设密码 / 填写已有密码 / 单号续期 / 全池续期（见 password.go）
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/set-password", p.withAuth(p.accountSetPassword))
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/password", p.withAuth(p.accountPasswordValue))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/password", p.withAuth(p.accountPassword))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/renew-password", p.withAuth(p.accountRenewPassword))
 	p.mux.HandleFunc("POST /panel/api/accounts/renew-all", p.withAuth(p.renewAllPasswords))

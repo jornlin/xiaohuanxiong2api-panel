@@ -711,10 +711,22 @@ function credCell2(a) {
   return out;
 }
 
+// pwCell 账号行「密码」列：已保存密码显示掩码 + 小眼睛（点开按需拉取明文）；
+// 未保存密码显示「未设置」+ 铅笔（点开填写该账号已有密码，会先校验有效性）。
+function pwCell(a) {
+  const uid = String(a.uid);
+  if (a.has_password) {
+    return '<span class="pw-text" data-pwtext="' + esc(uid) + '">••••••</span>' +
+      '<button class="xs ghost" data-a="show-password" data-u="' + esc(uid) + '" title="查看 / 隐藏密码">👁</button>';
+  }
+  return '<span class="tag mute">未设置</span>' +
+    '<button class="xs ghost" data-a="password" data-u="' + esc(uid) + '" title="填写该账号已有密码（先用密码登录校验有效性，成功即保存并续期）">✎</button>';
+}
+
 function renderAccounts(list) {
   const tb = $('accBody');
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="13"><div class="empty"><div class="big">账号池是空的</div>' +
+    tb.innerHTML = '<tr><td colspan="14"><div class="empty"><div class="big">账号池是空的</div>' +
       '点击右上角「添加账号」：用<strong>微信扫码</strong>最省事（不用装客户端、也不用复制任何东西），' +
       '也可以切到 refreshToken 页粘贴一条凭证</div></td></tr>';
     return;
@@ -724,7 +736,7 @@ function renderAccounts(list) {
   const cnt = $('accCount');
   if (cnt) cnt.textContent = filtered.length === list.length ? list.length + ' 个账号' : filtered.length + ' / ' + list.length + ' 个账号';
   if (!filtered.length) {
-    tb.innerHTML = '<tr><td colspan="13"><div class="empty">当前搜索 / 筛选条件没有匹配的账号</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="14"><div class="empty">当前搜索 / 筛选条件没有匹配的账号</div></td></tr>';
     return;
   }
   const rows = sortApply('acc', filtered, ACC_SORT, 'credits', -1);
@@ -775,6 +787,7 @@ function renderAccounts(list) {
       '<td class="cred2" title="' + esc(credTitle(a)) + '">' + credCell2(a) + '</td>' +
       '<td>' + expCellRich(a) + '</td>' +
       '<td class="num" style="color:var(--ink-3)">' + (a.token_expires_at ? esc(expCellText(a.token_expires_at)) : '—') + '</td>' +
+      '<td class="pwcell" style="white-space:nowrap">' + pwCell(a) + '</td>' +
       usageCell(a.usage) +
       '<td class="num">' + (a.in_flight || 0) + '</td>' +
       '<td class="num" title="累计成功 / 失败（自记录起）">' + (a.success_count || 0) +
@@ -3827,9 +3840,9 @@ function grantsMsg(gs) {
   $('btnBalStop').onclick = () => {
     if (confirm('中止刷新全部积分？\n已刷新的账号保留结果，剩下的不再请求。')) stopBalanceAll();
   };
-  $('btnRenewAll').onclick = async () => {
-    if (!confirm('全池密码续期：已保存密码的号直接密码登录续期；未设密码且 token 仍有效的号自动设随机密码并立即续期；已设过密码/已过期的号会列出等手动填密码。继续？')) return;
-    toast('全池密码续期开始（逐号串行，约几十秒）…', 'ok');
+  const runRenewAll = async () => {
+    if (!confirm('批量设密码 / 续期：已保存密码的号直接密码登录续期；未设密码且 token 仍有效的号自动设随机密码并立即续期；已设过密码/已过期的号会列出等手动填密码。继续？')) return;
+    toast('批量设密码 / 续期开始（逐号串行，约几十秒）…', 'ok');
     try {
       const r = await api('accounts/renew-all', { method: 'POST', body: '{}' });
       toast('完成：续期 ' + (r.renewed || 0) + '，新设密码 ' + (r.password_set || 0) +
@@ -3838,6 +3851,8 @@ function grantsMsg(gs) {
     } catch (e) { toast(e.message, 'err'); }
     loadOverview(true);
   };
+  $('btnRenewAll').onclick = runRenewAll;
+  if ($('btnSetPasswords')) $('btnSetPasswords').onclick = runRenewAll;
   $('btnKeepalive').onclick = async () => {
     try {
       await api('keepalive', { method: 'POST', body: '{}' });
@@ -4130,6 +4145,22 @@ function grantsMsg(gs) {
         if (r.ok) { toast('领取成功 +' + r.granted + ' 分（7 天有效）', 'ok'); await loadOverview(true); }
         else if (r.already) { toast('今天已经领过了', 'ok'); await loadOverview(true); }
         else toast(r.message || '领取未成功', 'err');
+      } catch (e) { toast(e.message, 'err'); }
+      finally { b.disabled = false; }
+      return;
+    }
+    // 小眼睛：按需拉取并切换显示明文密码（不随 overview 轮询下发）。
+    if (a === 'show-password') {
+      const cell = b.parentElement && b.parentElement.querySelector('.pw-text');
+      if (!cell) return;
+      if (cell.dataset.shown === '1') { cell.textContent = '••••••'; cell.dataset.shown = ''; b.title = '查看密码'; return; }
+      b.disabled = true;
+      try {
+        const d = await api('accounts/' + encodeURIComponent(u) + '/password');
+        cell.textContent = d.password || '（未保存）';
+        cell.dataset.shown = '1';
+        cell.title = d.password || '';
+        b.title = '隐藏密码';
       } catch (e) { toast(e.message, 'err'); }
       finally { b.disabled = false; }
       return;

@@ -63,6 +63,23 @@ func genPassword() (string, error) {
 	return "Xhx-" + hex.EncodeToString(b[:]) + "-Aa9", nil
 }
 
+// accountPasswordValue 返回该账号已保存的 IAM 登录密码（面板「小眼睛」查看用）。
+//
+// GET /panel/api/accounts/{uid}/password
+func (p *Panel) accountPasswordValue(w http.ResponseWriter, r *http.Request) {
+	uid, ok := p.uidFrom(w, r)
+	if !ok {
+		return
+	}
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	pw := a.PasswordValue()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid, "password": pw, "has_password": pw != ""})
+}
+
 // accountSetPassword 给还没有密码的账号设随机密码并立刻密码登录续期。
 //
 // POST /panel/api/accounts/{uid}/set-password

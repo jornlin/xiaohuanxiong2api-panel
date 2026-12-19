@@ -1226,6 +1226,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <button class="primary xs" id="btnCheckinAll">全部签到</button>
           <button class="primary xs" id="btnDailyClaimAll" title="对全账号领取今日每日积分（2026-12-09 起需手动领取）。无感验证自动通过；风控命中时会依次弹出滑块，人工拖一下即可。领取后 7 天有效。">领取每日积分</button>
           <button class="xs" id="btnBalanceAll" title="逐号串行刷新（号间 1~2 秒随机间隔，防频率风控）。全池约几分钟，进度显示在账号表上方">刷新积分</button>
+          <button class="xs" id="btnSetPasswords" title="批量设置密码：对未设密码且 token 仍有效的账号自动设随机密码并立即密码登录续期；已保存密码的号顺便续期；已设过密码（未知密码）/已过期的号会列出来">批量设密码</button>
           <details class="menu" id="accMore">
             <summary class="xs">更多操作</summary>
             <div class="menu-pop">
@@ -1280,6 +1281,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             <th data-sort="nick">账号</th><th data-sort="status">状态</th><th data-sort="credits">积分</th>
             <th data-sort="expire" title="最早会作废的那批积分的到期时刻（积分流水里的每日发放批次）；上游余额接口不返回到期，空的=流水里查不到未过期批次">积分到期</th>
             <th data-sort="token" title="access token 到期时刻：过期后这个号需要重新登录/换票">Token 到期</th>
+            <th title="IAM 登录密码（用于密码登录续期）：👁 查看 / ✎ 填写">密码</th>
             <th class="num" data-sort="usage">用量</th>
             <th class="num" data-sort="inflight" title="当前正在处理的请求数">在途</th>
             <th class="num" data-sort="ok" title="累计成功 / 失败（自记录起）">成功 / 失败</th>
