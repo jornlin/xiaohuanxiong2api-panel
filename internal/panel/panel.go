@@ -699,6 +699,7 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 		Model:     q.Get("model"),
 		ClientIP:  q.Get("client_ip"),
 		UserAgent: q.Get("user_agent"),
+		Retried:   q.Get("retried"),
 		From:      parseTimeParam(q.Get("from")),
 		To:        parseTimeParam(q.Get("to")),
 	}

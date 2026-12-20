@@ -1655,8 +1655,15 @@ function renderRequestMetrics(m, entries) {
 function reqMatch(e, f) {
   f = f || reqFilter;
   if (f.outcome && String(e && e.outcome || '') !== f.outcome) return false;
+  const att = Number(e && e.attempts || 0);
+  if (f.retried === 'yes' && att < 2) return false;
+  if (f.retried === 'no' && att >= 2) return false;
   if (f.q) {
-    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.account, e && e.request_id]
+    let trailText = '';
+    if (Array.isArray(e && e.trail)) {
+      trailText = e.trail.map(a => [a.account, a.kind, a.msg].filter(Boolean).join(' ')).join(' ');
+    }
+    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.account, e && e.request_id, trailText]
       .filter(Boolean).join(' ').toLowerCase();
     for (const kw of f.q.toLowerCase().split(/\s+/).filter(Boolean)) {
       if (!text.includes(kw)) return false;
@@ -1709,6 +1716,7 @@ function reqToolCell(e) {
 const REQ_SORT = {
   time: e => e.time || '',
   status: e => Number(e.status || 0),
+  attempts: e => Number(e.attempts || 0),
   duration: e => Number(e.duration_ms || 0),
   tokens: e => Number(e.total_tokens || (Number(e.prompt_tokens || 0) + Number(e.completion_tokens || 0))),
   credit: e => Number(e.credit || 0),
@@ -1718,7 +1726,7 @@ function renderRequestTable() {
   const list = reqEntries.filter(e => reqMatch(e));
   const tb = $('reqBody');
   if (!tb) return;
-  pgSig('req', [(reqFilter.q || ''), (reqFilter.outcome || '')].join('|'));
+  pgSig('req', [(reqFilter.q || ''), (reqFilter.outcome || ''), (reqFilter.retried || '')].join('|'));
   const sorted = sortApply('req', list, REQ_SORT, 'time', -1);
   const page = pgApply('reqBody', 'req', sorted);
   sortMark('reqBody', 'req');
@@ -1730,6 +1738,9 @@ function renderRequestTable() {
     return '<tr title="' + esc(requestLogText(e)) + '">' +
       '<td class="num">' + esc(when) + '</td>' +
       '<td>' + reqOutcomeTag(e) + '</td>' +
+      '<td class="num">' + (Number(e && e.attempts || 0) > 1
+        ? '<span class="tag warn" title="换号重试 ' + (e.attempts - 1) + ' 次">' + esc(String(e.attempts) + ' 次') + '</span>'
+        : (e && e.attempts ? esc(String(e.attempts)) : '<span class="muted">—</span>')) + '</td>' +
       '<td><span class="clip" title="' + esc(e && e.model || '') + '">' + esc(e && e.model || '—') + '</span></td>' +
       '<td>' + esc(e && e.account || '—') + '</td>' +
       '<td class="num">' + reqToolCell(e) + '</td>' +
@@ -1740,7 +1751,7 @@ function renderRequestTable() {
       '<td class="num">' + reqCreditCell(e) + '</td>' +
       '<td>' + (rid ? '<span class="clip rid" title="' + esc(rid) + '">' + esc(rid) + '</span>' : '<span class="muted">—</span>') + '</td>' +
       '</tr>';
-  }).join('') || '<tr><td colspan="11" class="empty">' +
+  }).join('') || '<tr><td colspan="12" class="empty">' +
       (reqEntries.length ? '没有符合当前筛选条件的请求记录' : '暂无请求记录') + '</td></tr>';
 
   const filtered = list.length !== reqEntries.length;
@@ -1767,6 +1778,7 @@ function requestLogText(e) {
   return [
     when,
     String(e && e.status || '—') + ' ' + (outcomeLabel[e && e.outcome] || (e && e.outcome) || '—'),
+    (e && e.attempts > 1 ? '尝试 ' + e.attempts + ' 次' : ''),
     e && e.model || '—',
     e && e.account || '—',
     e && e.client_ip || '—',
@@ -1776,12 +1788,17 @@ function requestLogText(e) {
     credit,
     cacheRateText(e && e.cache_hit_tokens, e && e.cache_miss_tokens) === '—' ? '' : '命中 ' + cacheRateText(e && e.cache_hit_tokens, e && e.cache_miss_tokens),
     e && e.request_id || '—',
-  ].filter(Boolean).join(' | ');
+  ].filter(Boolean).join(' | ') +
+    (Array.isArray(e && e.trail) && e.trail.length
+      ? ' || ' + e.trail.map((a, i) =>
+          '#' + (i + 1) + ' ' + [a.account, a.status ? 'HTTP ' + a.status : '', a.kind, a.ms ? a.ms + 'ms' : '', a.msg]
+            .filter(Boolean).join(' ')).join(' → ')
+      : '');
 }
 
 /* 请求记录筛选控件（与 WB 同款：搜索防抖 150ms——最多 1000 行重渲染，不必每键一次）。 */
 let reqQTimer = null;
-let reqFilter = { q: '', outcome: '' };
+let reqFilter = { q: '', outcome: '', retried: '' };
 let reqEntries = [];
 function bindRequestLogControls() {
   if ($('reqQ')) $('reqQ').oninput = () => {
@@ -1790,6 +1807,10 @@ function bindRequestLogControls() {
   };
   if ($('reqOutcome')) $('reqOutcome').onchange = () => {
     reqFilter.outcome = $('reqOutcome').value;
+    renderRequestTable();
+  };
+  if ($('reqRetried')) $('reqRetried').onchange = () => {
+    reqFilter.retried = $('reqRetried').value;
     renderRequestTable();
   };
   if ($('reqLimit')) $('reqLimit').onchange = loadLogs;

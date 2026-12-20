@@ -106,15 +106,20 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 	if tr := traceFrom(r); tr != nil {
 		tr.Model = model
 	}
-	for i := 0; i < h.cfg.MaxRotate; i++ {
+	for attempt := 0; ; attempt++ {
 		if r.Context().Err() != nil {
 			return
+		}
+		if attempt >= h.retryBudget(lastErr) {
+			break
 		}
 		acct, release := h.acquireAccount(r.Context(), tried, "", "")
 		if acct == nil {
 			break
 		}
 		tried[acct.UID] = true
+		tr := traceFrom(r)
+		tr.noteAttempt(acct)
 		started := time.Now()
 
 		// 与 chat 一致：闸门 + 最小出站间隔。生图虽慢但同样会触发上游频率限制，
@@ -143,6 +148,7 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 			}
 		}()
 		if err != nil {
+			tr.finishAttempt(err)
 			var ue *upstream.Error
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
 				// 刷新 token 失败（ErrSessionDead）才记账号失效；出站 401 也走这里。
@@ -154,24 +160,19 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 				h.noteFailure(acct.UID, upstream.ErrServer, 0)
 			}
 			h.noteImageUsage(acct.UID, model, started, false, nil)
-			if tr := traceFrom(r); tr != nil && tr.Account == "" {
-				tr.Account = accountLabel(acct.UID, acct.Nickname)
-			}
 			lastErr = err
-			if errors.As(err, &ue) {
-				// 参数/size/提示词被拒：换号也没用，如实回给调用方。
-				if ue.Kind == upstream.ErrClient || ue.Kind == upstream.ErrNone {
-					writeOpenAIError(w, ue.Status, "upstream_rejected", ue.Msg)
-					return
-				}
+			if !retryable(err) || attempt+1 >= h.retryBudget(err) {
+				break
 			}
-			// 鉴权失效 / 上游繁忙 / 超时：换号有意义，继续轮转。
+			if !h.retryBackoff(r.Context(), attempt) {
+				return
+			}
 			continue
 		}
+		tr.finishAttempt(nil)
 		h.cfg.Pool.NoteSuccess(acct.UID)
 		h.noteImageUsage(acct.UID, model, started, true, out)
-		if tr := traceFrom(r); tr != nil {
-			tr.Account = accountLabel(acct.UID, acct.Nickname)
+		if tr != nil {
 			if tr.TTFBMs == 0 {
 				tr.TTFBMs = time.Since(tr.Start).Milliseconds()
 			}
@@ -184,11 +185,7 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 		_, _ = w.Write(out)
 		return
 	}
-	msg := "all accounts unavailable (cooling/disabled)"
-	if lastErr != nil {
-		msg += ": " + lastErr.Error()
-	}
-	writeOpenAIError(w, http.StatusServiceUnavailable, "no_healthy_account", msg)
+	writeFinalUpstreamError(w, lastErr)
 }
 
 // imageUpstreamPayload 把入站体归一成上游认识的形状。

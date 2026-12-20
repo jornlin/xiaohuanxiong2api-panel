@@ -207,6 +207,8 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | `upstream.points_base` / `origin` | 内置常量 | 积分 / 主站（手机端首登奖励） |
 | `upstream.timeout_seconds` / `header_timeout_seconds` / `idle_timeout_seconds` | `120/120/300` | 短请求总超时 / 首字节超时 / 流内空闲 |
 | `cooldown.plan_credit` / `soft_rate` / `soft_rate_max` | `12h/10s/60s` | 额度、限流冷却与退避封顶（429 由全局闸门限速，账号冷却只做短隔离） |
+| `retry.max_rotate` / `busy_rotate` | `3` / `6` | 换号重试预算：普通错误（400/422/业务）最多尝试账号数；上游繁忙/5xx/额度/凭证失效额外换号次数 |
+| `retry.delay_ms` / `max_delay_ms` | `250` / `2000` | 换号前短退避基数与单次上限（指数增长 + ±50% 抖动） |
 | `pool.*` | 见示例 | 在途上限、熔断/降权阈值、闲置补偿、每日额度优先 |
 | `logging.*` | 见示例 | 调用来源记录；请求归档保留天数与体积上限（改动归档段需重启） |
 | `schedule.keepalive_hours` | `[3]` | token 保活时点（本地小时，0–23） |
@@ -402,8 +404,11 @@ curl -X POST http://127.0.0.1:7867/v1/images/generations \
   `gpt-3.5-turbo` / `gpt-5` 与所有 `claude-*` 都映射到 `DefaultConfigName`（当前 `raccoon-090dd3`）。
   别名目标必须是目录里存在的模型——`TestModelAliasTargetsExist` 兜着这条，
   因为旧目标 `raccoon-chat-ml-5-5` 已从上游目录消失，曾让所有 gpt-4o 请求注定 unknown_model。
-- **错误口径**：401 先续期同号再重试一次，429 软冷却，5xx 熔断换号；请求本身被上游拒（其余 4xx）
-  不换号，照实回上游状态码与原话。流里 `{"error":…}` 不算成功（会触发换号）。
+- **错误口径**：除客户端主动取消/断开（499）外，所有上游错误都换号重试（不再对 4xx 立即 fail-fast）：
+  400/422/业务错误用基础预算（`retry.max_rotate`，默认 3 次尝试），429/5xx/额度/凭证失效用宽预算
+  （`max_rotate + busy_rotate`，默认 3+6 次）；每次换号前短退避；预算耗尽后保留最后一次上游状态码与原文。
+  401 先续期同号再重试一次；429 软冷却 + 全局闸门限速；流里 `{"error":…}` 不算成功（会触发换号）。
+  请求记录/运行日志里可看到 `attempts` 与逐次尝试轨迹 `trail`，并可按 `retried=yes|no` 筛选。
 - **非流式**：上游对 `stream:false` 回普通 JSON，网关把它摊成同形状的一帧再走同一套管道。
 - **不注入提示词**、不改消息序列。
 - 上游不认 `reasoning_effort` 档位；它自己回的 `reasoning_content` 会作为 thinking/推理内容下发。

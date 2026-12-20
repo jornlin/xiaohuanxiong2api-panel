@@ -31,6 +31,12 @@ type reqTrace struct {
 	UA       string
 	Model    string
 	Account  string
+	// Attempts 本请求实际尝试过的账号次数（含同账号排队重试与换号轮转）。
+	Attempts int
+	// Trail 逐次尝试轨迹（账号 / 上游状态 / 错误分类 / 耗时），面板据此展示
+	// 「换号重试记录」并支持按是否重试筛选。
+	Trail     []reqlog.Attempt
+	attemptAt time.Time
 	// TTFBMs 客户端感知的首字延迟：从入站请求开始到上游第一帧可用（含排队/重试/换号）。
 	// 只记第一次成功出站的首帧；reqlog 归档与面板据此定位「首字慢」是网关还是上游。
 	TTFBMs int64
@@ -217,9 +223,14 @@ func logChatRow(tr *reqTrace, status int, outcome string, dur time.Duration, wit
 	if tr.UpTTFBMs > 0 {
 		uttfb = strconv.FormatInt(tr.UpTTFBMs, 10) + "ms"
 	}
-	log.Printf("| #%03d | %s | %s | %s | %d | tok=%s | credit=%s | ttfb=%s | uttfb=%s | dur=%s | rid=%s | out=%s%s",
+	// 发生过换号重试时追加 att=N，运行日志里一眼能看出重试次数（正常请求保持原格式）。
+	att := ""
+	if tr.Attempts > 1 {
+		att = fmt.Sprintf(" | att=%d", tr.Attempts)
+	}
+	log.Printf("| #%03d | %s | %s | %s | %d | tok=%s | credit=%s | ttfb=%s | uttfb=%s | dur=%s | rid=%s%s | out=%s%s",
 		chatSeq.Add(1), tr.Start.Format("15:04:05"), tr.Model, tr.Account, status,
-		tok, credit, ttfb, uttfb, dur.Round(time.Millisecond), tr.ID, outcome, src)
+		tok, credit, ttfb, uttfb, dur.Round(time.Millisecond), tr.ID, att, outcome, src)
 }
 
 // modelBareName 去掉面板载荷里的域前缀（cn:raccoon-090dd3 → raccoon-090dd3），
@@ -284,6 +295,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Status:           status,
 		OK:               ok,
 		Outcome:          outcome,
+		Attempts:         tr.Attempts,
+		Trail:            append([]reqlog.Attempt(nil), tr.Trail...),
 		DurationMs:       time.Since(tr.Start).Milliseconds(),
 		TTFBMs:           tr.TTFBMs,
 		UpTTFBMs:         tr.UpTTFBMs,

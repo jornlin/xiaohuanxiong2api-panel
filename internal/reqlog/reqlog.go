@@ -56,6 +56,18 @@ type Config struct {
 	QueueSize     int
 }
 
+// Attempt 是一次账号尝试的轨迹（换号重试记录）：哪把号、上游回了什么、耗时多久。
+// 只记元数据与截断后的错误原因，不写请求/响应正文或凭证。
+type Attempt struct {
+	Account string `json:"account,omitempty"`
+	// Status 上游 HTTP 状态码；0 = 传输/本地错误，499 = 调用方取消。
+	Status int `json:"status,omitempty"`
+	// Kind 错误分类（soft_rate / client / server / busy / session_dead / error / canceled…）。
+	Kind string `json:"kind,omitempty"`
+	Msg  string `json:"msg,omitempty"`
+	Ms   int64  `json:"ms,omitempty"`
+}
+
 // Event 是一条脱敏请求记录。Account 只保存“昵称(uid8)”标签，不保存完整 UID。
 //
 // ClientIP / UserAgent 是**调用来源**：面板「运行日志」用它回答"这条请求是谁打进来的"。
@@ -74,13 +86,15 @@ type Event struct {
 	DurationMs int64     `json:"duration_ms"`
 	TTFBMs     int64     `json:"ttfb_ms,omitempty"`
 	// UpTTFBMs 只算上游首字节（不含网关排队/重试）；与 TTFBMs 的差值即网关开销。
-	UpTTFBMs         int64   `json:"upstream_ttfb_ms,omitempty"`
-	Attempts         int     `json:"attempts,omitempty"`
-	PromptTokens     int64   `json:"prompt_tokens,omitempty"`
-	CompletionTokens int64   `json:"completion_tokens,omitempty"`
-	TotalTokens      int64   `json:"total_tokens,omitempty"`
-	Credit           float64 `json:"credit,omitempty"`
-	HasCredit        bool    `json:"credit_known"`
+	UpTTFBMs int64 `json:"upstream_ttfb_ms,omitempty"`
+	Attempts int   `json:"attempts,omitempty"`
+	// Trail 逐次尝试轨迹：Attempts>1 时能看出换了几次号、每次失败原因。
+	Trail            []Attempt `json:"trail,omitempty"`
+	PromptTokens     int64     `json:"prompt_tokens,omitempty"`
+	CompletionTokens int64     `json:"completion_tokens,omitempty"`
+	TotalTokens      int64     `json:"total_tokens,omitempty"`
+	Credit           float64   `json:"credit,omitempty"`
+	HasCredit        bool      `json:"credit_known"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92 同步）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
 	CacheHitTokens  int64 `json:"cache_hit_tokens,omitempty"`
@@ -102,8 +116,12 @@ type Filter struct {
 	Model     string
 	ClientIP  string
 	UserAgent string
-	From      time.Time
-	To        time.Time
+	// Retried 是否发生过换号重试："" = 全部，"yes" = Attempts>=2，"no" = Attempts<=1。
+	Retried string
+	From    time.Time
+	To      time.Time
+	// Raw 关键词：命中任意文本字段（request_id / path / model / account / outcome / ip / ua / 尝试轨迹）。
+	Raw string
 }
 
 // ArchiveStats 归档存储状态。
@@ -642,11 +660,33 @@ func (f Filter) match(e Event) bool {
 	if !containsFold(e.UserAgent, f.UserAgent) {
 		return false
 	}
+	switch f.Retried {
+	case "yes":
+		if e.Attempts < 2 {
+			return false
+		}
+	case "no":
+		if e.Attempts >= 2 {
+			return false
+		}
+	}
 	if !f.From.IsZero() && e.Time.Before(f.From) {
 		return false
 	}
 	if !f.To.IsZero() && e.Time.After(f.To) {
 		return false
+	}
+	if f.Raw != "" {
+		hay := e.RequestID + " " + e.Path + " " + e.Model + " " + e.Account + " " + e.Outcome + " " + e.ClientIP + " " + e.UserAgent
+		for _, a := range e.Trail {
+			hay += " " + a.Account + " " + a.Kind + " " + a.Msg
+			if a.Status != 0 {
+				hay += " " + strconv.Itoa(a.Status)
+			}
+		}
+		if !containsFold(hay, f.Raw) {
+			return false
+		}
 	}
 	return true
 }

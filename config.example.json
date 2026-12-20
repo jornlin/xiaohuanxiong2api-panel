@@ -35,6 +35,12 @@
     "origin": "",
     "community_base": ""
   },
+  "retry": {
+    "max_rotate": 3,
+    "busy_rotate": 6,
+    "delay_ms": 250,
+    "max_delay_ms": 2000
+  },
   "pool": {
     "max_in_flight": 3,
     "breaker_threshold": 3,

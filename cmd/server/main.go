@@ -201,6 +201,10 @@ func main() {
 		DefaultModel:      cfg.DefaultModel,
 		PromptMode:        cfg.Prompt.Mode,
 		PromptText:        cfg.PromptText,
+		MaxRotate:         cfg.Retry.MaxRotate,
+		BusyRotate:        cfg.Retry.BusyRotate,
+		RetryDelay:        time.Duration(cfg.Retry.DelayMs) * time.Millisecond,
+		RetryMaxDelay:     time.Duration(cfg.Retry.MaxDelayMs) * time.Millisecond,
 		Session:           sess,
 		Usage:             rec,
 		RequestLog:        rlog,
@@ -248,10 +252,14 @@ func main() {
 			// 只剩 listen/auth_dir/state_file、会话 GC 周期、请求归档需要重启（RestartFields）。
 			p.ApplyLimits(limitsOf(next))
 			h.ApplyRuntime(server.Runtime{
-				DefaultModel: next.DefaultModel,
-				PromptMode:   next.Prompt.Mode,
-				PromptText:   next.PromptText,
-				APIKey:       next.APIKey,
+				DefaultModel:  next.DefaultModel,
+				PromptMode:    next.Prompt.Mode,
+				PromptText:    next.PromptText,
+				APIKey:        next.APIKey,
+				MaxRotate:     next.Retry.MaxRotate,
+				BusyRotate:    next.Retry.BusyRotate,
+				RetryDelay:    time.Duration(next.Retry.DelayMs) * time.Millisecond,
+				RetryMaxDelay: time.Duration(next.Retry.MaxDelayMs) * time.Millisecond,
 			})
 			// force = 本次保存改了余额刷新的节奏或周期：让周期刷新从现在重新计时
 			// （否则把 4 小时改成 10 分钟还要等满 4 小时才生效）。

@@ -92,6 +92,17 @@ type Config struct {
 		CommunityBase string `json:"community_base"`
 	} `json:"upstream"`
 
+	// Retry 上游失败后的本地换号重试策略：
+	//   - MaxRotate 普通错误（400/422/业务错误）最多尝试账号次数（含首次）；
+	//   - BusyRotate 上游繁忙/限流/5xx/额度/凭证失效时额外允许的换号次数；
+	//   - DelayMs 换号前退避基数（毫秒，指数增长 + ±50% 抖动），MaxDelayMs 单次上限。
+	Retry struct {
+		MaxRotate  int `json:"max_rotate"`
+		BusyRotate int `json:"busy_rotate"`
+		DelayMs    int `json:"delay_ms"`
+		MaxDelayMs int `json:"max_delay_ms"`
+	} `json:"retry"`
+
 	Pool struct {
 		MaxInFlight int `json:"max_in_flight"` // 单账号在途上限；0 = 不限
 		// 熔断（罚号失败：429/5xx/传输层）：连败达阈出池 breaker_cooldown，反复触发指数退避到 max。
@@ -182,6 +193,10 @@ func Default() *Config {
 	c.Pool.DegradeThreshold = 5
 	c.Pool.DegradeCooldown = "10m"
 	c.Pool.DegradeCooldownMax = "2h"
+	c.Retry.MaxRotate = 3
+	c.Retry.BusyRotate = 6
+	c.Retry.DelayMs = 250
+	c.Retry.MaxDelayMs = 2000
 	c.Pool.IdleWeightPerHour = 0.5
 	c.Pool.IdleWeightMax = 5
 	c.Pool.ExpiringSoon = "168h"
@@ -321,6 +336,18 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("Q2A_MAX_IN_FLIGHT"); v != "" {
 		envInt("Q2A_MAX_IN_FLIGHT", v, &c.Pool.MaxInFlight)
 	}
+	if v := os.Getenv("Q2A_MAX_ROTATE"); v != "" {
+		envInt("Q2A_MAX_ROTATE", v, &c.Retry.MaxRotate)
+	}
+	if v := os.Getenv("Q2A_BUSY_ROTATE"); v != "" {
+		envInt("Q2A_BUSY_ROTATE", v, &c.Retry.BusyRotate)
+	}
+	if v := os.Getenv("Q2A_RETRY_DELAY_MS"); v != "" {
+		envInt("Q2A_RETRY_DELAY_MS", v, &c.Retry.DelayMs)
+	}
+	if v := os.Getenv("Q2A_RETRY_MAX_DELAY_MS"); v != "" {
+		envInt("Q2A_RETRY_MAX_DELAY_MS", v, &c.Retry.MaxDelayMs)
+	}
 	if v := os.Getenv("Q2A_EXPIRING_SOON"); v != "" {
 		c.Pool.ExpiringSoon = v
 	}
@@ -450,6 +477,33 @@ func (c *Config) normalize() error {
 		// 负数不是「不限」：池以 >0 为限流判据，夹成 0 等于把非法值静默变成最宽松档。
 		log.Printf("config: pool.max_in_flight=%d 非法（负数），回退默认 3", c.Pool.MaxInFlight)
 		c.Pool.MaxInFlight = 3
+	}
+	if c.Retry.MaxRotate <= 0 {
+		c.Retry.MaxRotate = 3
+	}
+	if c.Retry.MaxRotate > 20 {
+		c.Retry.MaxRotate = 20
+	}
+	if c.Retry.BusyRotate < 0 {
+		c.Retry.BusyRotate = 0
+	}
+	if c.Retry.BusyRotate > 20 {
+		c.Retry.BusyRotate = 20
+	}
+	if c.Retry.DelayMs <= 0 {
+		c.Retry.DelayMs = 250
+	}
+	if c.Retry.DelayMs > 10000 {
+		c.Retry.DelayMs = 10000
+	}
+	if c.Retry.MaxDelayMs <= 0 {
+		c.Retry.MaxDelayMs = 2000
+	}
+	if c.Retry.MaxDelayMs < c.Retry.DelayMs {
+		c.Retry.MaxDelayMs = c.Retry.DelayMs
+	}
+	if c.Retry.MaxDelayMs > 30000 {
+		c.Retry.MaxDelayMs = 30000
 	}
 	// 显式 0/负数直接报错（面板填 0 就该得到"必须 > 0"，而不是被静默改成 120）；
 	// 键缺席时 Default() 已给 120，所以老配置不会因此启动失败。
