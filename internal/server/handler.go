@@ -876,9 +876,8 @@ func (h *Handler) noteFailure(uid string, kind upstream.ErrKind, retryAfterSecs 
 	case upstream.ErrNone:
 		// no-op
 	case upstream.ErrClient:
-		// 调用方 4xx（参数/未识别的业务码，11101 这类）与账号无关：罚号只会把好号推向
-		// 降权→熔断，而真正该做的是把上游状态码如实回给调用方（见 chatCompletions 的
-		// fail-fast 分支）。
+		// 调用方 4xx（参数/未识别的业务码，11101 这类）与账号无关：只换号重试、不罚号，
+		// 预算耗尽后把上游状态码如实回给调用方。
 		// no-op
 	case upstream.ErrPlanLimit:
 		h.cfg.Pool.CooldownPlan(uid)

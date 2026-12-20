@@ -24,7 +24,7 @@ func TestClassifyNoFalsePenalty(t *testing.T) {
 		// 判成 session dead 会让好号在连续三次 403 后被自动禁用（bills v1 的 403 就是实例）。
 		{"403 forbidden", 403, `{"message":"insufficient permissions to access this resource"}`, ErrClient},
 		// 403 也可能是上游排队/网关限流的投放方式（高并发下的批量 403）：
-		// 判成 ErrClient 会让 handler fail-fast，必须归 ErrBusy 走等待/重试。
+		// 必须归 ErrBusy 走等待/退避，别按权限错误处理。
 		{"403 queue", 403, `{"message":"model is queued","serviceAvailable":false}`, ErrBusy},
 		{"403 Queue", 403, `{"message":"request isQueued, retryAfterSeconds":15}`, ErrBusy},
 		{"403 throttle", 403, `{"message":"too many requests, rate limit exceeded"}`, ErrBusy},

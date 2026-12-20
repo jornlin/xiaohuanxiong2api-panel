@@ -85,10 +85,10 @@ const (
 	ErrSessionDead                  // 登录态失效 → 连续达阈值才禁用
 	ErrNotFound                     // 404 → 短冷却
 	ErrServer                       // 5xx → 熔断计数
-	ErrClient                       // 其余 4xx → 降权（本仓按「不罚号」处理）
-	ErrBusy                         // 上游排队 → 换号不罚号
+	ErrClient                       // 其余 4xx → 换号重试、不罚号（基础预算）
+	ErrBusy                         // 上游排队 → 同号等待重发 + 换号不罚号
 	ErrReasoningLoop                // 思考链复读（模型侧问题）→ 中断且不罚号
-	ErrGateway                      // 502/504 网关超时 → 不罚号、不换号
+	ErrGateway                      // 502/504 网关超时 → 不罚号（基础预算换号）
 )
 
 // String 供日志与面板展示。
@@ -224,9 +224,8 @@ func Classify(status int, body string) ErrKind {
 		// 403 有两种来源，必须分开：
 		//   1. 排队/网关限流/风控：上游把「模型暂不可服务」也用 403 投递；
 		//   2. 真正的权限问题（接口只对网页会话开放、模型无权限）。
-		// 早先在 switch 里直接把 403 归 ErrClient，于是 (1) 被 handler 当请求错误
-		// fail-fast 原样回给客户端——高并发时表现为「批量 403、请求大批量中断」。
-		// 先看报文里的忙信号；没有才按权限错误处理。
+		// 早期把 403 直接归 ErrClient，会被当请求错误原样回给客户端；
+		// 先看报文里的忙信号（排队/限流）归 ErrBusy 走等待/退避，否则按权限错误处理。
 		if busySignal(body) || throttleSignal(body) {
 			return ErrBusy
 		}
