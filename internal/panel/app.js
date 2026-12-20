@@ -535,13 +535,14 @@ function accFiltered(list) {
   const now = Date.now();
   return list.filter(a => {
     if (q) {
-      const hay = ((a.nickname || '') + ' ' + (a.phone || '') + ' ' + a.uid).toLowerCase();
+      const hay = ((a.nickname || '') + ' ' + (a.phone || '') + ' ' + a.uid + (a.preferred ? ' 优先' : '')).toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (st === 'ok' && (a.disabled || a.cooling)) return false;
     if (st === 'cool' && !a.cooling) return false;
     if (st === 'disabled' && !a.disabled) return false;
     if (st === 'mismatch' && !a.password_mismatch) return false;
+    if (st === 'preferred' && !a.preferred) return false;
     if (f === 'all') return true;
     const u = Number(a.expire || 0);
     if (f === 'none') return !u;
@@ -657,6 +658,7 @@ function renderAccounts(list) {
     if (a.disabled) st.push(tag('bad', '已禁用'));
     else if (a.cooling) st.push(tag('warn', '冷却中', a.reason));
     else st.push(tag('ok', '可用'));
+    if (a.preferred) st.push(tag('accent', '优先消耗', '已标记「优先消耗」：新请求优先打到这些账号，直到它们不可用或积分耗尽'));
     // 今日每日积分领取状态：来自 setting_info.daily_point_claim（余额刷新时更新，claims_at 当天有效）。
     if (!a.disabled && a.claim_known === true) {
       if (a.claimed_today === true) st.push(tag('mute', '积分已领'));
@@ -669,6 +671,9 @@ function renderAccounts(list) {
       '<button class="xs" data-a="balance" data-u="' + esc(uid) + '"' +
         ((balJob && balJob.running) ? ' disabled title="全池刷新进行中，结束后再单独刷新"' : '') +
         '>刷新</button>',
+      (a.preferred
+        ? '<button class="xs ghost" data-a="unprefer" data-u="' + esc(uid) + '" title="取消优先消耗标记">取消优先</button>'
+        : '<button class="xs ghost" data-a="prefer" data-u="' + esc(uid) + '" title="标记为优先消耗：新请求优先打到该号，尽快把积分花完">优先</button>'),
       '<button class="xs ghost" data-a="refresh" data-u="' + esc(uid) + '" title="单号刷 token（只动这一个号）">刷 token</button>',
       (a.has_password
         ? '<button class="xs ghost" data-a="renew-password" data-u="' + esc(uid) + '" title="用已保存的密码登录，换一张新的 30 天 IAM token">密码续期</button>'
@@ -1291,6 +1296,12 @@ async function loadOverview(quiet) {
       : (d.auth_scope === 'open' ? '⚠ 免密钥访问（已绑全接口）' : '本机免鉴权');
     // v1 明细接口 403 熔断中：余额改由工作台 setting_info 提供（官方网页同款口径）。
     if (d.quota_blocked) accNote += ' · v1 明细接口受限，余额取自工作台 setting_info';
+    // 优先消耗组：只让用户知道当前有优先号在吃掉全部新流量（「每日优先」此时让位）。
+    const prefList = list.filter(a => a.preferred);
+    if (prefList.length) {
+      const prefSpendable = prefList.filter(a => !a.disabled && !a.cooling).length;
+      accNote += ' · 优先消耗 ' + prefList.length + ' 个' + (prefSpendable ? '' : '（当前均不可用，已回落普通策略）');
+    }
     $('accNote').textContent = accNote;
     const up = Math.floor(d.uptime_sec || 0);
     $('subMeta').textContent = '运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') +
@@ -4289,6 +4300,16 @@ function grantsMsg(gs) {
         const d = await api('accounts/' + encodeURIComponent(u) + '/json');
         alert('盘上这份凭证（脱敏）：\n' + JSON.stringify(d, null, 2));
       } catch (e) { toast(e.message, 'err'); }
+      return;
+    }
+    // 优先消耗：标记/取消后立刻落盘到 state.json。
+    if (a === 'prefer' || a === 'unprefer') {
+      b.disabled = true;
+      try {
+        const r = await api('accounts/' + encodeURIComponent(u) + '/' + a, { method: 'POST', body: '{}' });
+        toast(a === 'prefer' ? '已设为优先消耗' : '已取消优先消耗', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+      finally { b.disabled = false; loadOverview(true); }
       return;
     }
     // 换设备ID：生成新的 UUID4 并落盘（旧设备 ID 作废，后续登录使用新设备身份）。

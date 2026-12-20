@@ -103,9 +103,13 @@ type Status struct {
 	Until         time.Time `json:"until,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
 	Disabled      bool      `json:"disabled"`
-	ErrCount      int       `json:"err_count,omitempty"`     // 熔断连败计数
-	Degraded      int       `json:"degrade_count,omitempty"` // 降权连败计数
-	InFlight      int       `json:"in_flight,omitempty"`     // 当前在途请求数
+	// Preferred 手动把该号标成「优先消耗」：始终优先于每日积分/快过期/权重策略被选中，
+	// 用于尽快把指定账号的积分花完。持久化在 state.json；优先级最高（禁/冷却/在途满仍然跳过），
+	// 且压过会话粘性（见 handler.acquireAccount）。
+	Preferred bool `json:"preferred,omitempty"`
+	ErrCount  int  `json:"err_count,omitempty"`     // 熔断连败计数
+	Degraded  int  `json:"degrade_count,omitempty"` // 降权连败计数
+	InFlight  int  `json:"in_flight,omitempty"`     // 当前在途请求数
 
 	// 额度口径：上游两份计费体系字段不同名也不可换算（见 upstream.entUsagePack）。
 	//   CreditUnit="credit"（国内，默认）：看 Credits/CreditsTotal
@@ -147,13 +151,14 @@ type entry struct {
 	expireCredits int64
 	// 额度口径（见 Status.CreditUnit）：unit 为 upstream.UnitUSD 时用美元那两个字段，
 	// credits 恒 0。三个字段同属「余额快照」，只由 SetBalance 一起写。
-	unit     string
-	usedUSD  float64
-	limitUSD float64
-	disabled bool
-	reason   string
-	until    time.Time
-	errCount int // 熔断计数（连败达阈出池）
+	unit      string
+	usedUSD   float64
+	limitUSD  float64
+	disabled  bool
+	preferred bool // 手动「优先消耗」标记（见 Status.Preferred）
+	reason    string
+	until     time.Time
+	errCount  int // 熔断计数（连败达阈出池）
 	// degradeCount 降权计数（不罚号失败）；breakerStreak 熔断已触发次数，用于指数退避。
 	degradeCount  int
 	breakerStreak int
@@ -240,6 +245,7 @@ type stateAccount struct {
 	// 重启后只恢复 expire 而没有金额，卡片就只能拿总额凑，又变成假数。
 	ExpireCredits int64     `json:"expire_credits,omitempty"`
 	Disabled      bool      `json:"disabled"`
+	Preferred     bool      `json:"preferred,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
 	Until         time.Time `json:"until,omitempty"`
 	// 连败/退避档位要持久化：重启丢掉退避档位等于每次重启都给故障号一次免费重试。
@@ -477,6 +483,44 @@ func (p *Pool) PickRealmExcluding(realm string, tried map[string]bool) *auth.Aut
 	return e.a
 }
 
+// PickPreferredExcluding 在「优先消耗」组里挑号（占用在途名额）。
+//
+// 只有优先组里存在 healthy 且未达在途上限、且不在 tried 里的账号时才返回 ok=true；
+// 否则 ok=false，调用方继续走普通策略（PickRealmExcluding）。它让「优先消耗」
+// 能压过会话粘性与所有加权策略：优先号全不可用时才自然回落到大池。
+func (p *Pool) PickPreferredExcluding(realm string, tried map[string]bool) (*auth.Auth, func(), bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	var cands []*entry
+	for uid, e := range p.byUID {
+		if !e.preferred {
+			continue
+		}
+		if tried != nil && tried[uid] {
+			continue
+		}
+		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		if !e.healthy(now) {
+			continue
+		}
+		if p.lim.MaxInFlight > 0 && e.inFlight >= p.lim.MaxInFlight {
+			continue
+		}
+		cands = append(cands, e)
+	}
+	if len(cands) == 0 {
+		return nil, nil, false
+	}
+	e := p.drawLocked(cands, now)
+	e.inFlight++
+	p.markPickedLocked(e)
+	uid := e.a.UID
+	return e.a, func() { p.Release(uid) }, true
+}
+
 func (p *Pool) PeekExcluding(tried map[string]bool) *auth.Auth {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -511,6 +555,14 @@ func (p *Pool) pickLocked(tried map[string]bool, realm string) *entry {
 		return nil
 	}
 
+	// 手动「优先消耗」组：优先级最高——高于每日积分、快过期、闲置/积分权重。
+	// 只把候选集缩到优先组里，组内仍走同样的加权随机 + 防撞号；不再把其它号混进来
+	// 「分摊」流量，否则优先号永远吃不满、积分消耗不完。组内没有可用号（冷却/禁用/
+	// 在途满/被 tried 排除）时才自然回落到下面的大池策略。
+	if pref := preferredOnly(cands); len(pref) > 0 {
+		return p.drawLocked(pref, now)
+	}
+
 	// 快过期优先：窗口内到期的积分先花掉，避免过期作废。credits 为 0 的号没有可花的
 	// 积分，不算候选（否则会把空号排到前面）。
 	if p.lim.ExpiringSoon > 0 {
@@ -525,6 +577,17 @@ func (p *Pool) pickLocked(tried map[string]bool, realm string) *entry {
 		}
 	}
 	return p.drawLocked(cands, now)
+}
+
+// preferredOnly 过滤出带「优先消耗」标记的候选；没有则返回 nil（调用方回落到原策略）。
+func preferredOnly(cands []*entry) []*entry {
+	var out []*entry
+	for _, e := range cands {
+		if e.preferred {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // minPickGap 防并发撞号窗口：同一账号在该窗口内不重复被选中（除非候选全部刚被用过）。
@@ -1015,6 +1078,35 @@ func (p *Pool) Enable(uid string) bool {
 	return true
 }
 
+// SetPreferred 设置/取消「优先消耗」标记（持久化到 state.json）。
+// 优先组内的选择仍走加权随机/防撞号，只是候选集被缩到优先组——有优先号可用时
+// 其余账号一个请求都不会被打到，直到优先组全部不可用（禁用/冷却/在途满/被 tried 排除）。
+func (p *Pool) SetPreferred(uid string, on bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	e.preferred = on
+	p.saveLocked()
+	return true
+}
+
+// PreferredUIDs 返回所有被标成「优先消耗」的 uid（按 uid 排序，稳定输出）。
+func (p *Pool) PreferredUIDs() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]string, 0, 2)
+	for uid, e := range p.byUID {
+		if e.preferred {
+			out = append(out, uid)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ClearCooldown 解除冷却。禁用账号保持原状。
 func (p *Pool) ClearCooldown(uid string) bool {
 	p.mu.Lock()
@@ -1230,6 +1322,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Until:              e.until,
 		Reason:             e.reason,
 		Disabled:           e.disabled,
+		Preferred:          e.preferred,
 		ErrCount:           e.errCount,
 		Degraded:           e.degradeCount,
 		InFlight:           e.inFlight,
@@ -1270,6 +1363,7 @@ func (p *Pool) load() {
 			expire:             s.Expire,
 			expireCredits:      s.ExpireCredits,
 			disabled:           s.Disabled,
+			preferred:          s.Preferred,
 			reason:             s.Reason,
 			until:              s.Until,
 			breakerStreak:      s.Breaker,
@@ -1314,6 +1408,7 @@ func (p *Pool) saveLocked() {
 			Expire:             e.expire,
 			ExpireCredits:      e.expireCredits,
 			Disabled:           e.disabled,
+			Preferred:          e.preferred,
 			Reason:             e.reason,
 			Until:              e.until,
 			Breaker:            e.breakerStreak,

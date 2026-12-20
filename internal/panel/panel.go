@@ -166,6 +166,11 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.withAuth(p.accountBalance))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/disable", p.withAuth(p.accountDisable))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/enable", p.withAuth(p.accountEnable))
+	// 手动「优先消耗」标记：优先组里的号始终先被选中（高于每日积分/快过期/权重），
+	// 用于尽快把指定账号的积分花光。测试用来看它是「设置/取消」两条动作。
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/prefer", p.withAuth(p.accountPrefer))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/unprefer", p.withAuth(p.accountUnprefer))
+	p.mux.HandleFunc("GET /panel/api/preferred", p.withAuth(p.preferredList))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/clear-cooldown", p.withAuth(p.accountClear))
 	// 换 ug 族设备指纹（手动解 9074 风控标记）。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.withAuth(p.accountRemove))
@@ -972,6 +977,47 @@ func (p *Panel) accountEnable(w http.ResponseWriter, r *http.Request) {
 	log.Printf("panel: enabled uid=%s", uid)
 	st, _ := p.cfg.Pool.Status(uid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": st})
+}
+
+// accountPrefer 把账号加入「优先消耗」组（持久化，重启不丢）。
+//
+// POST /panel/api/accounts/{uid}/prefer
+func (p *Panel) accountPrefer(w http.ResponseWriter, r *http.Request) {
+	uid, ok := p.uidFrom(w, r)
+	if !ok {
+		return
+	}
+	if !p.cfg.Pool.SetPreferred(uid, true) {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	log.Printf("panel: preferred uid=%s", uid)
+	st, _ := p.cfg.Pool.Status(uid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": st})
+}
+
+// accountUnprefer 取消「优先消耗」标记。
+//
+// POST /panel/api/accounts/{uid}/unprefer
+func (p *Panel) accountUnprefer(w http.ResponseWriter, r *http.Request) {
+	uid, ok := p.uidFrom(w, r)
+	if !ok {
+		return
+	}
+	if !p.cfg.Pool.SetPreferred(uid, false) {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	log.Printf("panel: unpreferred uid=%s", uid)
+	st, _ := p.cfg.Pool.Status(uid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": st})
+}
+
+// preferredList 当前「优先消耗」账号列表（按 uid 排序）。
+//
+// GET /panel/api/preferred
+func (p *Panel) preferredList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uids": p.cfg.Pool.PreferredUIDs()})
 }
 
 func (p *Panel) accountClear(w http.ResponseWriter, r *http.Request) {

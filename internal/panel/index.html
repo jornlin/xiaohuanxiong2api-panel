@@ -284,6 +284,8 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .tag.mute { background: var(--surface-2); color: var(--ink-3); border: 1px solid var(--line); }
 /* 限免：用主色而不是 ok 绿——绿已经是「推理」的能力标，两色一撞就分不出来了。 */
 .tag.free { background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent); }
+/* 优先消耗标记：与限免同色（主色），一眼可分辨但不用警告色 */
+.tag.accent { background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent); }
 .rate-limits { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; min-width: 210px; }
 .rate-limit {
   display: flex; align-items: baseline; gap: 6px; padding: 4px 7px;
@@ -1276,6 +1278,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             <option value="cool">冷却中</option>
             <option value="disabled">已禁用</option>
             <option value="mismatch">⚠ 密码不一致</option>
+            <option value="preferred">优先消耗</option>
           </select>
           <select id="accExpFilter" aria-label="按积分到期筛选">
             <option value="all">全部到期</option>

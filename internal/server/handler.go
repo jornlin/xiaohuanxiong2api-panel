@@ -639,6 +639,12 @@ func queueDelay(err error) time.Duration {
 // 返回的 release 必须在这次尝试结束（无论成败）后调用一次——在途名额泄漏会把账号
 // 慢慢挤出池（达到 max_in_flight 后不再可选）。
 func (h *Handler) acquireAccount(ctx context.Context, tried map[string]bool, sessKey, realm string) (*auth.Auth, func()) {
+	// 手动「优先消耗」组优先于一切（含会话粘性）：只有抓这些号的全部流量才能尽快
+	// 耗完它的积分；粘性此时让位——粘在普通号上的会话会重新落到优先号，绑定随之改写。
+	// 没有可用优先号时这里返回 nil，继续走下方原逻辑（粘性 / 权重）。
+	if a, release, ok := h.cfg.Pool.PickPreferredExcluding(realm, tried); ok {
+		return a, release
+	}
 	if sessKey != "" && h.cfg.Session != nil {
 		if uid, ok := h.cfg.Session.Resolve(sessKey); ok && !tried[uid] {
 			if a, ok := h.cfg.Pool.AcquireIfHealthy(uid); ok {
