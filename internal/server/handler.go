@@ -533,8 +533,6 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		tried[acct.UID] = true
-		tr := traceFrom(r)
-		tr.noteAttempt(acct)
 		// defer 而不是顺序调用：attempt 内任何 panic（上游客户端、续写器）都会跳过顺序
 		// 调用，把这一号的在途名额永久漏掉；闭包让每个号各 defer 一次。
 		var done bool
@@ -730,7 +728,8 @@ func (h *Handler) renewTokenIfNeeded(a *auth.Auth) (bool, error) {
 // done=true 表示响应已写给客户端，调用方必须停止轮转；err 非 nil 表示这次尝试失败、
 // 可以换下一个号（错误只用于最终 503 的说明文案）。
 func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth.Auth, body []byte, peek chatRequest, sessKey string, tr *reqTrace) (done bool, err error) {
-	// 每次 attempt 结束都回填本次尝试轨迹（成功/失败/取消都记）。
+	// 每次 attempt（含同账号排队重发）记一条尝试轨迹，结束时回填结果（成功/失败/取消都记）。
+	tr.noteAttempt(acct)
 	defer func() {
 		if err != nil {
 			tr.finishAttempt(err)
