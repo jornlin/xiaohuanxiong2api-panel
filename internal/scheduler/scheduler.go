@@ -705,7 +705,7 @@ func (s *Scheduler) RunAutoPasswordInit() (set, skipped, failed int) {
 			log.Printf("[auto-pass] 设密码后密码登录失败 uid=%s（密码=%s）: %v", st.UID, pw, err)
 			continue
 		}
-		if fresh.UID != "" && a.UID != "" && fresh.UID != a.UID {
+		if !a.SameAccount(fresh) {
 			failed++
 			log.Printf("[auto-pass] 密码登录返回了不同账号 uid=%s", st.UID)
 			continue
@@ -772,7 +772,7 @@ func (s *Scheduler) RunPasswordRenew() (int, int) {
 			log.Printf("[renew] 密码续期失败 uid=%s: %v", st.UID, err)
 			continue
 		}
-		if fresh.UID != "" && a.UID != "" && fresh.UID != a.UID {
+		if !a.SameAccount(fresh) {
 			failed++
 			log.Printf("[renew] 密码续期返回了不同账号 uid=%s", st.UID)
 			continue

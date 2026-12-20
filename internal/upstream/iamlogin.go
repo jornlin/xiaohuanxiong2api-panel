@@ -153,9 +153,9 @@ func (c *Client) LoginWithPassword(nation, phone, password string) (*auth.Auth, 
 		ExpiresAt:    exp,
 	}}
 	// GetUserInfo 拿的是 /user_info 的 data.id（旧数字 uid，如 8741899）；IAM 体系里
-	// 同一个人的另一个身份是平台 UUID（pu-…），在 data.uuid 里（与 IAM JWT 的 sub 相同）。
-	// 导出 JSON 导入的账号本地 uid 是 pu-…，只比 a.UID 会把同一个人误判成「不同账号」，
-	// 所以两个 id 都要带出去，由调用方按「任一相同即同一账号」比较。
+	// 同一个人的另一个身份是平台 UUID（pu-…），即新票 JWT 的 sub。导出 JSON 导入的账号
+	// 本地 uid 正是这个 pu-…，只比 a.UID 会把同一个人误判成「不同账号」，所以两套 id
+	// 都要带出去，由调用方按「任一相同即同一账号」比较（auth.Auth.SameAccount）。
 	if uid, nick, _, uerr := c.GetUserInfo(a); uerr == nil {
 		if uid != "" {
 			a.UID = uid
@@ -171,10 +171,8 @@ func (c *Client) LoginWithPassword(nation, phone, password string) (*auth.Auth, 
 		a.Nickname = a.UID
 	}
 	// 补上平台 UUID 身份：IAM JWT 的 sub 就是 pu-…（实测 18088459473：新票 sub=
-	// pu-01a28ffd-…，而 /user_info 只给 id=8741899 和 uuid=u-bbba…，uuid 是另一套
-	// 账号 UUID，与导出 JSON 里的 platform_user_id 并不是同一个值）。导入账号的本地
-	// uid 正是 JWT sub，靠它认回同一个人。
-	if sub := auth.JWTUserID(a.JWT()); strings.HasPrefix(sub, "pu-") {
+	// pu-01a28ffd-…；/user_info 的 uuid 字段是另一套 u-bbba…，不等于 pu-…，不能用）。
+	if sub := auth.JWTUserID(a.JWT()); sub != "" && sub != a.UID {
 		a.PlatformUserID = sub
 	}
 	return a, nil

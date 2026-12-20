@@ -713,7 +713,7 @@ func (h *Handler) renewTokenIfNeeded(a *auth.Auth) (bool, error) {
 	if pw := a.PasswordValue(); pw != "" {
 		if phone, nation := a.PhoneValue(); phone != "" {
 			fresh, err := h.cfg.Upstream.LoginWithPassword(nation, phone, pw)
-			if err == nil && (fresh.UID == "" || a.UID == "" || fresh.UID == a.UID) {
+			if err == nil && a.SameAccount(fresh) {
 				a.SetTokens(fresh.JWT(), fresh.JWT(), fresh.ExpiresAtValue())
 				return true, nil
 			}

@@ -249,6 +249,50 @@ func (a *Auth) ClearPasswordMismatch() {
 	a.mu.Unlock()
 }
 
+// IdentityIDs 返回该账号已知的「身份 id」集合：本地 uid + 导出档案里的平台 UUID。
+// 一个人有两套 id——旧数字 uid（/user_info 的 data.id，如 8741899）与平台 UUID
+// （pu-…，IAM JWT 的 sub；导出 JSON 导入的账号本地 uid 就是它）。比较「是不是同一个人」
+// 必须交叉比对两套 id，不能只比一个字段。
+func (a *Auth) IdentityIDs() []string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return compactIDs(a.UID, a.PlatformUserID)
+}
+
+// SameAccount 判断密码登录返回的 fresh 与本地账号 a 是不是同一个人。
+// 本地 id 集合 × fresh 的 id 集合（UID + PlatformUserID，来自 /user_info 的 id 与
+// 新票 JWT 的 sub）任一相同即同一人；上游一个 id 都没给时放行（没法判串号，与旧口径一致）；
+// 本地没有任何 id 时也放行。两套 id 都对不上 = 真串号，返回 false。
+func (a *Auth) SameAccount(fresh *Auth) bool {
+	local := a.IdentityIDs()
+	if fresh == nil {
+		return false
+	}
+	remote := fresh.IdentityIDs()
+	if len(remote) == 0 || len(local) == 0 {
+		return true
+	}
+	for _, l := range local {
+		for _, r := range remote {
+			if l == r {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// compactIDs 去空白、去空串，保持顺序。
+func compactIDs(ids ...string) []string {
+	out := make([]string, 0, len(ids))
+	for _, s := range ids {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // InheritCredentialsFrom 重新登录（同 uid 再次入池）时从旧凭证继承持久化字段：
 // 新换到的票据本身不带密码/手机号/设备 ID/邀请码等，直接覆盖写盘会把它们冲掉。
 // 只继承「新凭证里缺失」的字段（新凭证明确带来的值优先）。
