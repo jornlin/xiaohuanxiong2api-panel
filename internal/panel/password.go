@@ -27,6 +27,48 @@ import (
 //     之后即可随时自动续期。
 //   - 账号已有保存密码：直接密码登录续期（renew）。
 
+// sameAccountIDs 判断密码登录返回的账号（/user_info 的 id + uuid）与本地账号是不是同一个人。
+//
+// 小浣熊一个人有两套 id：旧数字 uid（/user_info 的 data.id，如 8741899）和平台 UUID
+// （pu-…，/user_info 的 data.uuid，也是 IAM JWT 的 sub）。导出 JSON 导入的账号本地 uid
+// 存的是 pu-…，而密码登录后 GetUserInfo 先拿到的是数字 id——只比单个字段会把同一个人
+// 误判成「不同账号」。任一组相同即同一人；本地只有一套、上游也只给一套时退回单值比较。
+func sameAccountIDs(localIDs []string, fresh *auth.Auth) bool {
+	if fresh == nil {
+		return false
+	}
+	remote := make([]string, 0, 2)
+	for _, s := range []string{fresh.UID, fresh.PlatformUserID} {
+		if s = strings.TrimSpace(s); s != "" {
+			remote = append(remote, s)
+		}
+	}
+	if len(remote) == 0 {
+		// 上游一个 id 都没给：没法判串号，按旧口径放行（与改前 fresh.UID=="" 一致）。
+		return true
+	}
+	for _, l := range localIDs {
+		if l = strings.TrimSpace(l); l == "" {
+			continue
+		}
+		for _, r := range remote {
+			if l == r {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// localAccountIDs 本地账号的两套身份：UID + 导出档案里的平台 UUID。
+func localAccountIDs(a *auth.Auth) []string {
+	if a == nil {
+		return nil
+	}
+	snap := a.Snapshot()
+	return []string{snap.UID, snap.PlatformUserID}
+}
+
 // passwordLoginAndSave 用密码登录换新票，写回账号并落盘；清 session dead 计数；
 // 若账号此前被禁用（token 过期导致）一并启用。
 func (p *Panel) passwordLoginAndSave(uid, phone, nation, password string) (*auth.Auth, error) {
@@ -38,10 +80,15 @@ func (p *Panel) passwordLoginAndSave(uid, phone, nation, password string) (*auth
 	if err != nil {
 		return nil, err
 	}
-	if fresh.UID != "" && a.UID != "" && fresh.UID != a.UID {
+	if !sameAccountIDs(localAccountIDs(a), fresh) {
 		// 同一个手机号密码登录却返回了另一个账号：旧凭证不能被覆盖，但要在面板上
 		// 留下来（密码列标红 + 可筛选），否则只在批量任务里一闪而过。
-		a.SetPasswordMismatch("密码登录返回账号 " + fresh.UID + "，与本地 uid 不一致")
+		// 注意：pu-… 本地 uid 与数字 id 是同一个人的两套 id，不算串号（见 sameAccountIDs）。
+		got := fresh.UID
+		if got == "" {
+			got = fresh.PlatformUserID
+		}
+		a.SetPasswordMismatch("密码登录返回账号 " + got + "，与本地 uid 不一致")
 		_ = a.SaveAtomic()
 		return nil, errors.New("密码登录返回了不同账号，旧凭证未被覆盖")
 	}
