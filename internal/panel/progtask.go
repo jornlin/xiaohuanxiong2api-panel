@@ -14,14 +14,14 @@ import (
 
 // ── 通用批量进度任务（2026-12-19）────────────────────────────────────────────
 //
-// 背景：面板上有 8 个「全部/批量」按钮要逐号打上游（保活、密码续期、自动设密码、
+// 背景：面板上有 8 个「全部/批量」按钮要逐号打上游（保活、密码续期、
 // 补全手机号、新手任务、新手礼包、每日领取状态……），原先都是同步 POST，点完
 // 浏览器干等到最后一号结束（几十秒到几分钟），没有任何进度、不能中止、页面还会
 // 因为 fetch 挂起看起来像卡死。这里抽一套与「刷新积分」（panel_balancetask.go）
 // 同构的后台任务框架：启动后立即返回快照，前端 1 秒轮询 /panel/api/progress，
 // 画进度条 + 当前号 + 成功/失败/跳过 + 用时，可随时中止。
 //
-// 每个批量动作对应一种 kind（run/renew/autopw/profiles/tasks/grants ...），
+// 每个批量动作对应一种 kind（run/renew/profiles/tasks/grants ...），
 // 同一时刻同一 kind 只跑一条（重复点击返回当前快照，不排队也不翻倍打上游）。
 // 不同 kind 互不阻塞：比如保活在跑时仍可补全手机号（它们打的不是同一个端点）。
 //
@@ -279,7 +279,6 @@ const (
 	batchKindKeepalive = "keepalive" // 全部保活
 	batchKindGrants    = "grants"    // 领新手礼包
 	batchKindRenew     = "renew"     // 全池密码续期（renew-all）
-	batchKindAutoPw    = "autopw"    // 自动设密码（auto-password-all）
 	batchKindProfiles  = "profiles"  // 补全手机号
 	batchKindTasks     = "tasks"     // 新手任务查询
 )

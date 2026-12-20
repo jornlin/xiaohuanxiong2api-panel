@@ -228,11 +228,6 @@ func (p *Panel) accountRenewPassword(w http.ResponseWriter, r *http.Request) {
 //
 // POST /panel/api/accounts/renew-all
 func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
-	// 与「自动设密码」互斥：两者都会给同一批号设密码/密码登录，并发会互相顶掉新票。
-	if p.batchKindRunning(batchKindAutoPw) {
-		writeErr(w, http.StatusConflict, "自动设密码正在跑，等它结束再操作")
-		return
-	}
 	uids := make([]string, 0, 16)
 	for _, st := range p.cfg.Pool.List() {
 		if p.cfg.Pool.AuthByUID(st.UID) != nil {
@@ -428,60 +423,4 @@ func (p *Panel) accountAutoPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	st, _ := p.cfg.Pool.Status(uid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "password_set", "password": pw, "account": st, "expires_at": a.ExpiresAtValue()})
-}
-
-// autoPasswordAll 启动「自动设密码（补跑）」后台任务：给所有已入池但未保存密码的账号
-// 逐个补设密码（随机密码 → 设密码 → 立即密码登录 → 保存）。已保存密码的跳过；已设过
-// 密码/过期的列 manual 等人工填。串行 + 号间 150ms，进度走通用进度任务(kind=autopw)。
-//
-// POST /panel/api/accounts/auto-password-all
-func (p *Panel) autoPasswordAll(w http.ResponseWriter, r *http.Request) {
-	// 与「全池密码续期」互斥（同 renewAllPasswords 的说明）。
-	if p.batchKindRunning(batchKindRenew) {
-		writeErr(w, http.StatusConflict, "全池密码续期正在跑，等它结束再操作")
-		return
-	}
-	uids := make([]string, 0, 16)
-	for _, st := range p.cfg.Pool.List() {
-		if p.cfg.Pool.AuthByUID(st.UID) != nil {
-			uids = append(uids, st.UID)
-		}
-	}
-	job := p.batchTaskStart(batchKindAutoPw, "自动设密码", len(uids), 150*time.Millisecond, 150*time.Millisecond,
-		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
-			for i, uid := range uids {
-				if i > 0 {
-					if !batchSleep(stop, 150*time.Millisecond) {
-						return nil
-					}
-				}
-				if stop() {
-					return nil
-				}
-				a := p.cfg.Pool.AuthByUID(uid)
-				if a == nil {
-					continue
-				}
-				label := p.batchLabel(uid)
-				if a.PasswordValue() != "" {
-					report(uid, label, 0, 0, 1, "已保存密码，跳过")
-					continue
-				}
-				_, err := p.autoInitAccountPassword(uid)
-				switch {
-				case err == nil:
-					p.prog.mu.Lock()
-					j.PasswordSet++
-					p.prog.mu.Unlock()
-					report(uid, label, 1, 0, 0, "已设密码并续期")
-				case errors.Is(err, upstream.ErrPasswordAlreadySet):
-					p.addJobManualDetail(j, uid, "上游已设过密码，需人工「填写密码」")
-					report(uid, label, 0, 0, 1, "上游已设过密码，需人工「填写密码」")
-				default:
-					report(uid, label, 0, 1, 0, publicErr(err))
-				}
-			}
-			return nil
-		})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }

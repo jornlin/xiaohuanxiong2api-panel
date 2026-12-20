@@ -215,7 +215,7 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
   密码登录返回了不同账号 → `⚠ 密码不一致` 红标 + ✎ 重新填写（`POST /panel/api/accounts/{uid}/password` 校验并保存）
 - 「设密码续期」`POST .../set-password`；「密码续期」`POST .../renew-password`（用已保存密码续期）
 - 「全池密码续期」`POST /panel/api/accounts/renew-all`（后台进度任务 kind=renew：有密码的续期；无密码且 token 有效的设密码续期；其余列 manual）
-- 「自动设密码」`POST .../auto-password`（单号幂等）与 `POST /panel/api/accounts/auto-password-all`（kind=autopw：只给未保存密码的有效号补设；与 renew 互斥）
+- 「自动设密码」`POST .../auto-password`（单号幂等）
 - 调度器 `runPasswordRenewLoop`：启动即扫 + 每小时扫——已保存密码且 token 剩余 <7 天的号自动密码登录续期；没保存密码且 token 仍有效的号自动设密码（`RunAutoPasswordInit` 兜底）
 - 请求前预刷新（`handler.renewTokenIfNeeded`）也走密码登录，身份比对同样走 `SameAccount`
 - 密码续期的「需人工」名单在进度条下方可展开（逐号 uid + 原因）；密码登录返回不同账号时旧凭证不覆盖，并在账号文件记 `password_mismatch`，列表红标、可筛选，重新填写成功后自动清除
@@ -233,7 +233,6 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | 刷新积分 | `POST /panel/api/balance`（独立进度条 `/balance/status`） | — | 按配置 `schedule.balance_refresh` |
 | 全部保活 | `POST /panel/api/keepalive` | `keepalive` | 0.2s |
 | 全池密码续期 | `POST /panel/api/accounts/renew-all` | `renew` | 150ms |
-| 自动设密码 | `POST /panel/api/accounts/auto-password-all` | `autopw` | 150ms |
 | 补全手机号 | `POST /panel/api/profiles/sync` | `profiles` | 1.5s |
 | 新手任务 | `GET /panel/api/tasks` | `tasks` | 0.25~0.45s |
 | 领新手礼包 | `POST /panel/api/grants` | `grants` | 3~6s |

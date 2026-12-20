@@ -776,7 +776,6 @@ let batchEndedShown = {};    // kind → 已提示过结束的那一轮 started_
 const BATCH_ZONES = {
   keepalive:  { label: '全部保活', hint: '逐号刷新 token，不花积分' },
   renew:      { label: '全池密码续期', hint: '已保存密码的号密码登录续期；未保存的设随机密码并续期' },
-  autopw:     { label: '自动设密码', hint: '只给未保存密码且 token 有效的号补设密码' },
   profiles:   { label: '补全手机号', hint: '缺手机号/邀请归因的号逐个查 user_info' },
   tasks:      { label: '新手任务查询', hint: '逐号只读查新手任务进度（零额度消耗）' },
   grants:     { label: '领新手礼包', hint: '逐号领一次性新手礼包（桌面端 + 移动端各 3000）' },
@@ -822,7 +821,7 @@ function batchRenderAll() {
   }
   box.hidden = false;
   // 重建容器（按固定顺序），再逐条填状态。重建只为结构正确，状态填充见下。
-  const order = ['keepalive','renew','autopw','profiles','tasks','grants'];
+  const order = ['keepalive','renew','profiles','tasks','grants'];
   const sorted = show.slice().sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
@@ -4073,12 +4072,6 @@ function grantsMsg(gs) {
     '批量设密码 / 续期：已保存密码的号直接密码登录续期；未设密码且 token 仍有效的号自动设随机密码并立即续期；已设过密码/已过期的号会列出等手动填密码。继续？');
   $('btnRenewAll').onclick = runRenewAll;
   if ($('btnSetPasswords')) $('btnSetPasswords').onclick = runRenewAll;
-  // 入池自动设密码的手动补跑：只给「未保存密码」的号补设（已保存的跳过，不续期）。
-  const runAutoPasswords = () => startBatch('autopw', 'accounts/auto-password-all', '{}',
-    j => '自动设密码开始（逐号串行，进度见账号表上方）',
-    '自动设密码（补跑）：给所有已入池但未保存密码、token 仍有效的账号设随机密码并立即密码登录续期；已保存密码的号跳过；已设过密码/已过期的号列出来等手动填。继续？');
-  if ($('btnAutoPasswords')) $('btnAutoPasswords').onclick = runAutoPasswords;
-  if ($('btnAutoPasswordsMore')) $('btnAutoPasswordsMore').onclick = runAutoPasswords;
   $('btnKeepalive').onclick = () => startBatch('keepalive', 'keepalive', '{}',
     j => '全部保活开始（逐号刷新 token，不花积分；进度见账号表上方）',
     '全部保活：对全池未禁用账号逐个刷新 token（不花积分，号间随机 0.15~0.35 秒）。继续？');

@@ -182,9 +182,8 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/password", p.withAuth(p.accountPassword))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/renew-password", p.withAuth(p.accountRenewPassword))
 	p.mux.HandleFunc("POST /panel/api/accounts/renew-all", p.withAuth(p.renewAllPasswords))
-	// 入池自动设密码的手动入口：单号补设 / 全池补设（见 password.go autoInitAccountPassword）
+	// 入池自动设密码的手动入口：单号补设（见 password.go autoInitAccountPassword）
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/auto-password", p.withAuth(p.accountAutoPassword))
-	p.mux.HandleFunc("POST /panel/api/accounts/auto-password-all", p.withAuth(p.autoPasswordAll))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/json", p.withAuth(p.accountCredential))
 	// 账号专属设备标识（一账号一设备，生成后固定；上游按设备绑定活跃会话）。
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
