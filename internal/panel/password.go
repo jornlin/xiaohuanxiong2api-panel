@@ -317,16 +317,9 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
-// addJobManual 把 uid 记进快照的 manual 列表（跨坑：写时持 prog 锁）。
-// manualDetails 是逐号原因（与 manual 同序），面板展开「需人工 N 个」时可直接看到
-// 每个号为什么没成，不必翻服务端日志。
-func (p *Panel) addJobManual(j *batchJob, uid string) {
-	p.prog.mu.Lock()
-	j.Manual = append(j.Manual, uid)
-	p.prog.mu.Unlock()
-}
-
-// addJobManualDetail 同 addJobManual，但带上原因（同一 uid 重复记录时保留首个）。
+// addJobManualDetail 把 uid 记进快照的 manual 列表并带上原因（跨坑：写时持 prog 锁；
+// 同一 uid 重复记录时保留首个）。manualDetails 与 manual 同序，面板展开「需人工 N 个」
+// 时可直接看到每个号为什么没成，不必翻服务端日志。
 func (p *Panel) addJobManualDetail(j *batchJob, uid, reason string) {
 	p.prog.mu.Lock()
 	j.Manual = append(j.Manual, uid)
