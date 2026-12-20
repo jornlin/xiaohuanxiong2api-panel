@@ -82,6 +82,12 @@ type Data struct {
 	// 到期前自动密码登录续期。空 = 未保存（只能人工重登）。
 	Password string `json:"password,omitempty"`
 
+	// PasswordMismatch 非空 = 最近一次用保存的密码登录，上游返回的是另一个账号
+	// （同一个手机号换了号/凭证串号），旧凭证未被覆盖。记录原因与时间，面板密码列
+	// 据此标红提示，并引导用户重新填写密码。成功密码登录后清空。
+	PasswordMismatch   string `json:"password_mismatch,omitempty"`
+	PasswordMismatchAt string `json:"password_mismatch_at,omitempty"`
+
 	// 额度是最近一次查询的快照（面板展示用），随账号文件一起持久化。
 	Credit    int64  `json:"credit"`
 	CreditAt  string `json:"credit_at,omitempty"`
@@ -220,6 +226,35 @@ func (a *Auth) SetPasswordValue(pw string) {
 	a.mu.Unlock()
 }
 
+// PasswordMismatchInfo 返回密码登录返回不同账号的记录（原因、Unix 毫秒时间）；空 = 无异常。
+func (a *Auth) PasswordMismatchInfo() (string, int64) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	var at int64
+	if a.PasswordMismatchAt != "" {
+		if t, err := time.Parse(time.RFC3339Nano, a.PasswordMismatchAt); err == nil {
+			at = t.UnixMilli()
+		}
+	}
+	return a.PasswordMismatch, at
+}
+
+// SetPasswordMismatch 记录「密码登录返回了不同账号」（调用方随后 SaveAtomic）。
+func (a *Auth) SetPasswordMismatch(reason string) {
+	a.mu.Lock()
+	a.PasswordMismatch = strings.TrimSpace(reason)
+	a.PasswordMismatchAt = time.Now().UTC().Format(time.RFC3339)
+	a.mu.Unlock()
+}
+
+// ClearPasswordMismatch 清空异常记录（调用方随后 SaveAtomic）。
+func (a *Auth) ClearPasswordMismatch() {
+	a.mu.Lock()
+	a.PasswordMismatch = ""
+	a.PasswordMismatchAt = ""
+	a.mu.Unlock()
+}
+
 // InheritCredentialsFrom 重新登录（同 uid 再次入池）时从旧凭证继承持久化字段：
 // 新换到的票据本身不带密码/手机号/设备 ID/邀请码等，直接覆盖写盘会把它们冲掉。
 // 只继承「新凭证里缺失」的字段（新凭证明确带来的值优先）。
@@ -236,6 +271,9 @@ func (a *Auth) InheritCredentialsFrom(old *Auth) {
 	defer a.mu.Unlock()
 	if a.Password == "" && oldPw != "" {
 		a.Password = oldPw
+	}
+	if a.PasswordMismatch == "" && oldSnap.PasswordMismatch != "" {
+		a.PasswordMismatch, a.PasswordMismatchAt = oldSnap.PasswordMismatch, oldSnap.PasswordMismatchAt
 	}
 	if a.Phone == "" && oldPhone != "" {
 		a.Phone, a.NationCode = oldPhone, oldNation
@@ -614,32 +652,34 @@ func (a *Auth) SaveAtomic() error {
 // snapshotLocked 返回可序列化副本（调用方持锁）。
 func (a *Auth) snapshotLocked() Data {
 	return Data{
-		AccessToken:     a.AccessToken,
-		RefreshToken:    a.RefreshToken,
-		ExpiresAt:       a.ExpiresAt,
-		UID:             a.UID,
-		Nickname:        a.Nickname,
-		Email:           a.Email,
-		Phone:           a.Phone,
-		NationCode:      a.NationCode,
-		InvitedBy:       a.InvitedBy,
-		DeviceID:        a.DeviceID,
-		Password:        a.Password,
-		Credit:          a.Credit,
-		CreditAt:        a.CreditAt,
-		CheckedIn:       a.CheckedIn,
-		DesktopGrantAt:  a.DesktopGrantAt,
-		MobileGrantAt:   a.MobileGrantAt,
-		DesktopGranted:  a.DesktopGranted,
-		MobileGranted:   a.MobileGranted,
-		DailyPoints:     a.DailyPoints,
-		PermanentPoints: a.PermanentPoints,
-		DailyExpireAt:   a.DailyExpireAt,
-		ClaimedToday:    a.ClaimedToday,
-		Claimable:       a.Claimable,
-		ClaimKnown:      a.ClaimKnown,
-		PointsAt:        a.PointsAt,
-		ClaimsAt:        a.ClaimsAt,
+		AccessToken:        a.AccessToken,
+		RefreshToken:       a.RefreshToken,
+		ExpiresAt:          a.ExpiresAt,
+		UID:                a.UID,
+		Nickname:           a.Nickname,
+		Email:              a.Email,
+		Phone:              a.Phone,
+		NationCode:         a.NationCode,
+		InvitedBy:          a.InvitedBy,
+		DeviceID:           a.DeviceID,
+		Password:           a.Password,
+		PasswordMismatch:   a.PasswordMismatch,
+		PasswordMismatchAt: a.PasswordMismatchAt,
+		Credit:             a.Credit,
+		CreditAt:           a.CreditAt,
+		CheckedIn:          a.CheckedIn,
+		DesktopGrantAt:     a.DesktopGrantAt,
+		MobileGrantAt:      a.MobileGrantAt,
+		DesktopGranted:     a.DesktopGranted,
+		MobileGranted:      a.MobileGranted,
+		DailyPoints:        a.DailyPoints,
+		PermanentPoints:    a.PermanentPoints,
+		DailyExpireAt:      a.DailyExpireAt,
+		ClaimedToday:       a.ClaimedToday,
+		Claimable:          a.Claimable,
+		ClaimKnown:         a.ClaimKnown,
+		PointsAt:           a.PointsAt,
+		ClaimsAt:           a.ClaimsAt,
 
 		RegisterTime:          a.RegisterTime,
 		LoginAt:               a.LoginAt,

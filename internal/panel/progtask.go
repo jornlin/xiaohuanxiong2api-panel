@@ -47,8 +47,10 @@ type batchJob struct {
 	// 可选的补充细节（不同 kind 各自填，前端按 kind 展示）。
 	PasswordSet int      `json:"password_set,omitempty"`
 	Manual      []string `json:"manual,omitempty"` // 需人工处理的账号
-	Updated     int      `json:"updated,omitempty"`
-	Results     []any    `json:"results,omitempty"` // 原始逐号结果（部分 kind 需要）
+	// ManualDetails uid → 原因；前端展开「需人工」列表时直接展示。
+	ManualDetails map[string]string `json:"manual_details,omitempty"`
+	Updated       int               `json:"updated,omitempty"`
+	Results       []any             `json:"results,omitempty"` // 原始逐号结果（部分 kind 需要）
 	// GapMinSec/GapMaxSec 本轮号间随机间隔（仅信息展示）。
 	GapMinSec float64 `json:"gap_min_sec,omitempty"`
 	GapMaxSec float64 `json:"gap_max_sec,omitempty"`
@@ -71,6 +73,18 @@ type batchTask struct {
 type progressHub struct {
 	mu    sync.Mutex
 	tasks map[string]*batchTask
+}
+
+// cloneManualDetails 深拷贝 manual_details（避免前端快照与活任务共享 map）。
+func cloneManualDetails(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func newProgressHub() *progressHub {
@@ -180,6 +194,7 @@ func (p *Panel) batchTaskStatus(kind string) batchJob {
 	if t, ok := p.prog.tasks[kind]; ok {
 		s := t.job
 		s.Manual = append([]string(nil), t.job.Manual...)
+		s.ManualDetails = cloneManualDetails(t.job.ManualDetails)
 		return s
 	}
 	return batchJob{Running: false}
@@ -209,6 +224,7 @@ func (p *Panel) batchTaskStop(kind string) batchJob {
 	}
 	s := t.job
 	s.Manual = append([]string(nil), t.job.Manual...)
+	s.ManualDetails = cloneManualDetails(t.job.ManualDetails)
 	return s
 }
 
@@ -230,6 +246,7 @@ func (p *Panel) batchTaskSnapshots(withResults bool) map[string]batchJob {
 	for k, t := range p.prog.tasks {
 		s := t.job
 		s.Manual = append([]string(nil), t.job.Manual...)
+		s.ManualDetails = cloneManualDetails(t.job.ManualDetails)
 		if !withResults {
 			s.Results = nil
 		}

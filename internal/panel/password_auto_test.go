@@ -30,6 +30,8 @@ type fakeIAM struct {
 	phone    string
 	sets     int
 	logins   int
+	// loginUID 非空 = 密码登录成功但返回的是这个账号（模拟「密码登录返回了不同账号」）。
+	loginUID string
 }
 
 func (f *fakeIAM) handler(w http.ResponseWriter, r *http.Request) {
@@ -77,11 +79,19 @@ func (f *fakeIAM) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		f.logins++
 		exp := time.Now().Add(30 * 24 * time.Hour).UnixMilli()
-		_, _ = io.WriteString(w, `{"code":0,"data":{"access_token":"new-iam-token-`+f.uid+`","expires_at":`+intToStr(exp)+`}}`)
+		loginUID := f.uid
+		if f.loginUID != "" {
+			loginUID = f.loginUID
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{"access_token":"new-iam-token-`+loginUID+`","expires_at":`+intToStr(exp)+`}}`)
 		return
 	}
 	if path == "/user_info" {
-		_, _ = io.WriteString(w, `{"code":0,"data":{"id":"`+f.uid+`","name":"自动设密码号"}}`)
+		uid := f.uid
+		if f.loginUID != "" {
+			uid = f.loginUID
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{"id":"`+uid+`","name":"自动设密码号"}}`)
 		return
 	}
 	http.NotFound(w, r)

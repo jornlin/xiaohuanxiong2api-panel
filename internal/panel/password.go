@@ -39,10 +39,15 @@ func (p *Panel) passwordLoginAndSave(uid, phone, nation, password string) (*auth
 		return nil, err
 	}
 	if fresh.UID != "" && a.UID != "" && fresh.UID != a.UID {
+		// 同一个手机号密码登录却返回了另一个账号：旧凭证不能被覆盖，但要在面板上
+		// 留下来（密码列标红 + 可筛选），否则只在批量任务里一闪而过。
+		a.SetPasswordMismatch("密码登录返回账号 " + fresh.UID + "，与本地 uid 不一致")
+		_ = a.SaveAtomic()
 		return nil, errors.New("密码登录返回了不同账号，旧凭证未被覆盖")
 	}
 	a.SetTokens(fresh.JWT(), fresh.JWT(), fresh.ExpiresAtValue())
 	a.SetPasswordValue(password)
+	a.ClearPasswordMismatch()
 	if err := a.SaveAtomic(); err != nil {
 		return nil, errors.New("换到新票但落盘失败: " + err.Error())
 	}
@@ -52,6 +57,11 @@ func (p *Panel) passwordLoginAndSave(uid, phone, nation, password string) (*auth
 	}
 	log.Printf("panel: 密码登录续期 uid=%s 到期=%s", uid, time.Unix(a.ExpiresAtValue()/1000, 0).Format("2006-01-02 15:04"))
 	return a, nil
+}
+
+// isPasswordMismatchErr 判断密码登录失败是不是「返回了不同账号」。
+func isPasswordMismatchErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "不同账号")
 }
 
 // genPassword 生成满足上游密码策略的随机密码（8-32 位、含大小写/数字/符号）。
@@ -240,13 +250,21 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 				}
 				phone, nation := a.PhoneValue()
 				if strings.TrimSpace(phone) == "" {
-					p.addJobManual(j, uid)
+					p.addJobManualDetail(j, uid, "缺手机号，无法密码登录")
 					report(uid, label, 0, 0, 1, "缺手机号，需人工")
 					continue
 				}
 				if pw := a.PasswordValue(); pw != "" {
 					if _, err := p.passwordLoginAndSave(uid, phone, nation, pw); err != nil {
-						report(uid, label, 0, 1, 0, publicErr(err))
+						if isPasswordMismatchErr(err) {
+							p.addJobManualDetail(j, uid, "密码登录返回了不同账号，旧凭证未覆盖")
+							report(uid, label, 0, 0, 1, "密码登录返回了不同账号，需人工")
+						} else if errors.Is(err, upstream.ErrPasswordInvalid) {
+							p.addJobManualDetail(j, uid, "保存的密码已失效，请重新填写密码")
+							report(uid, label, 0, 0, 1, "保存的密码已失效，需人工")
+						} else {
+							report(uid, label, 0, 1, 0, publicErr(err))
+						}
 					} else {
 						report(uid, label, 1, 0, 0, "续期成功")
 					}
@@ -254,7 +272,7 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 				}
 				exp := a.ExpiresAtValue()
 				if exp > 0 && exp < now {
-					p.addJobManual(j, uid)
+					p.addJobManualDetail(j, uid, "token 已过期，需重新登录")
 					report(uid, label, 0, 0, 1, "token 已过期，需人工")
 					continue
 				}
@@ -265,7 +283,7 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 				}
 				if err := p.cfg.Upstream.SetPassword(a, pw); err != nil {
 					if errors.Is(err, upstream.ErrPasswordAlreadySet) {
-						p.addJobManual(j, uid)
+						p.addJobManualDetail(j, uid, "上游已设过密码，需人工「填写密码」")
 						report(uid, label, 0, 0, 1, "上游已设过密码，需人工「填写密码」")
 					} else {
 						report(uid, label, 0, 1, 0, publicErr(err))
@@ -273,7 +291,12 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if _, err := p.passwordLoginAndSave(uid, phone, nation, pw); err != nil {
-					report(uid, label, 0, 1, 0, "设密码后登录失败: "+publicErr(err))
+					if isPasswordMismatchErr(err) {
+						p.addJobManualDetail(j, uid, "设密码后密码登录返回了不同账号")
+						report(uid, label, 0, 0, 1, "设密码后密码登录返回了不同账号，需人工")
+					} else {
+						report(uid, label, 0, 1, 0, "设密码后登录失败: "+publicErr(err))
+					}
 					continue
 				}
 				p.prog.mu.Lock()
@@ -287,9 +310,24 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 }
 
 // addJobManual 把 uid 记进快照的 manual 列表（跨坑：写时持 prog 锁）。
+// manualDetails 是逐号原因（与 manual 同序），面板展开「需人工 N 个」时可直接看到
+// 每个号为什么没成，不必翻服务端日志。
 func (p *Panel) addJobManual(j *batchJob, uid string) {
 	p.prog.mu.Lock()
 	j.Manual = append(j.Manual, uid)
+	p.prog.mu.Unlock()
+}
+
+// addJobManualDetail 同 addJobManual，但带上原因（同一 uid 重复记录时保留首个）。
+func (p *Panel) addJobManualDetail(j *batchJob, uid, reason string) {
+	p.prog.mu.Lock()
+	j.Manual = append(j.Manual, uid)
+	if j.ManualDetails == nil {
+		j.ManualDetails = map[string]string{}
+	}
+	if _, ok := j.ManualDetails[uid]; !ok {
+		j.ManualDetails[uid] = reason
+	}
 	p.prog.mu.Unlock()
 }
 
@@ -436,7 +474,7 @@ func (p *Panel) autoPasswordAll(w http.ResponseWriter, r *http.Request) {
 					p.prog.mu.Unlock()
 					report(uid, label, 1, 0, 0, "已设密码并续期")
 				case errors.Is(err, upstream.ErrPasswordAlreadySet):
-					p.addJobManual(j, uid)
+					p.addJobManualDetail(j, uid, "上游已设过密码，需人工「填写密码」")
 					report(uid, label, 0, 0, 1, "上游已设过密码，需人工「填写密码」")
 				default:
 					report(uid, label, 0, 1, 0, publicErr(err))

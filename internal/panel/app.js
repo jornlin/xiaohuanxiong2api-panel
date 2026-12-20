@@ -523,7 +523,7 @@ const ACC_SORT = {
   inflight: a => Number(a.in_flight || 0),
   usage: a => Number((a.usage && a.usage.total_tokens) || 0),
   last: a => a.last_success || '',
-  pw: a => (a.has_password ? 1 : 0),
+  pw: a => (a.password_mismatch ? 2 : (a.has_password ? 1 : 0)),
 };
 
 // 账号筛选：搜索（昵称/手机号/UID）+ 状态 + 到期，三种条件叠加。
@@ -541,6 +541,7 @@ function accFiltered(list) {
     if (st === 'ok' && (a.disabled || a.cooling)) return false;
     if (st === 'cool' && !a.cooling) return false;
     if (st === 'disabled' && !a.disabled) return false;
+    if (st === 'mismatch' && !a.password_mismatch) return false;
     if (f === 'all') return true;
     const u = Number(a.expire || 0);
     if (f === 'none') return !u;
@@ -608,6 +609,18 @@ const PW_SHOWN = {};
 const PW_CACHE = {};
 function pwCell(a) {
   const uid = String(a.uid);
+  // 密码续期时上游返回了不同账号：密码大概率已被改/号被换绑，必须在列表里一眼看出。
+  // 保留眼睛（能看旧密码）和「重新填写」，打红标 + 整行原因 tooltip。
+  const mismatch = a.password_mismatch || '';
+  const mismatchAt = a.password_mismatch_at
+    ? '（' + new Date(a.password_mismatch_at).toLocaleString('zh-CN', { hour12: false }) + '）' : '';
+  if (mismatch) {
+    const shown = !!PW_SHOWN[uid];
+    return '<span class="pw-bad" title="密码不一致' + esc(mismatchAt) + '：' + esc(mismatch) + '。请重新填写该账号当前密码，或重新登录替换凭证。">⚠ 密码不一致</span>' +
+      '<button class="iconbtn" data-a="show-password" data-u="' + esc(uid) + '" title="' + (shown ? '隐藏旧密码' : '查看旧密码') + '">' + (shown ? ICON_EYE_OFF : ICON_EYE) + '</button>' +
+      '<button class="iconbtn" data-a="password" data-u="' + esc(uid) + '" title="重新填写该账号当前密码（先用密码登录校验有效性）">' + ICON_PENCIL + '</button>' +
+      (shown ? '<span class="pw-text" data-pwtext="' + esc(uid) + '">' + esc(PW_CACHE[uid] || '••••••') + '</span>' : '');
+  }
   if (a.has_password) {
     const shown = !!PW_SHOWN[uid];
     return '<span class="pw-text" data-pwtext="' + esc(uid) + '">' + (shown ? esc(PW_CACHE[uid] || '••••••') : '••••••') + '</span>' +
@@ -776,7 +789,9 @@ function batchRowHtml(kind, job) {
     '<span class="grow"></span>' +
     '<span class="bal-num" id="bbnum-' + esc(kind) + '"></span>' +
     '<button class="xs ghost" data-batch-stop="' + esc(kind) + '" title="中止：当前这个号跑完就停，不再取下一个">中止</button>' +
-    '</div>';
+    '</div>' +
+    '<details class="bb-manual" id="bbman-' + esc(kind) + '" hidden><summary class="xs"></summary>' +
+    '<ul class="bb-manual-list" id="bbmanlist-' + esc(kind) + '"></ul></details>';
 }
 
 function batchRenderAll() {
@@ -843,16 +858,50 @@ function batchRenderOne(kind, job) {
     txt = esc(z.label) + '完成 · 用时 ' + esc(secs);
     if (job.updated) txt += ' · 补全 ' + job.updated + ' 个';
     if (job.password_set) txt += ' · 新设密码 ' + job.password_set + ' 个';
-    if (job.manual && job.manual.length) txt += ' · <span style="color:var(--warn)">需人工 ' + job.manual.length + ' 个</span>';
+    if (job.manual && job.manual.length) txt += ' · <span style="color:var(--warn)">需人工 ' + job.manual.length + ' 个（点下方展开名单）</span>';
     if (job.last) txt += ' · ' + esc(job.last);
   }
   const t = $('bbtxt-' + kind);
   if (t) t.innerHTML = txt;
+  // 需人工名单：manualDetails 带上原因直接展示；以前只有 console.log，面板上看不到。
+  const man = $('bbman-' + kind), manList = $('bbmanlist-' + kind);
+  if (man && manList) {
+    const uids = Array.isArray(job.manual) ? job.manual : [];
+    man.hidden = !(!job.running && uids.length);
+    if (!man.hidden) {
+      const det = job.manual_details || {};
+      const labelOf = u => {
+        const acc = ((overviewData && overviewData.accounts) || []).find(x => String(x.uid) === String(u));
+        return (acc && acc.nickname && acc.nickname !== u) ? acc.nickname + ' · ' + u : String(u);
+      };
+      man.querySelector('summary').textContent = '需人工处理 ' + uids.length + ' 个（展开查看）';
+      manList.innerHTML = uids.map(u =>
+        '<li data-uid="' + esc(u) + '" title="在账号列表中查看该号">' + esc(labelOf(u)) +
+        ' <em>' + esc(det[u] || '') + '</em>' +
+        '<button class="xs ghost" type="button" data-a="acc-focus" data-u="' + esc(u) + '">定位</button></li>'
+      ).join('');
+    } else {
+      manList.innerHTML = '';
+    }
+  }
   const n = $('bbnum-' + kind);
   if (n) n.innerHTML = done + ' / ' + total +
     (ok ? ' <span class="s">成功 ' + ok + '</span>' : '') +
     (skipped ? ' <span class="s">跳过 ' + skipped + '</span>' : '') +
     (failed ? ' <span class="f">失败 ' + failed + '</span>' : '');
+}
+
+// accFocusUID 点「需人工」名单的定位：把筛选切回全部状态并把搜索框设为该 uid（便于在表里找到）。
+function accFocusUID(uid) {
+  if (!uid) return;
+  const q = $('accQ'), st = $('accStatus');
+  if (st) st.value = 'all';
+  if (q) q.value = uid;
+  renderAccounts((overviewData && overviewData.accounts) || []);
+  const row = document.querySelector('#accBody tr[data-uid="' + CSS.escape(uid) + '"]');
+  if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('focus-flash');
+    setTimeout(() => row.classList.remove('focus-flash'), 1600); }
+  else toast('当前列表里没找到 ' + uid + '（可能不在本页或已移除）', 'err');
 }
 
 // batchApply：收到一批 job 快照（来自 /progress 或 overview.batch_jobs）。
@@ -920,9 +969,10 @@ function batchTaskFinished(kind, j) {
     return;
   }
   // 需人工的号列出来（密码续期/自动设密码：上游已设过密码、缺手机号、过期等）。
+  // 名单与原因已画在进度条下方的可展开列表里（bbman-<kind>），不再只说「控制台已列出」。
   if (j.manual && j.manual.length) {
-    console.log(label + ' 需人工处理的账号：', j.manual);
-    toast(label + '：有 ' + j.manual.length + ' 个账号需人工处理（控制台已列出），其余见进度条统计',
+    console.log(label + ' 需人工处理的账号：', j.manual, j.manual_details || {});
+    toast(label + '：有 ' + j.manual.length + ' 个账号需人工处理（见进度条下方「需人工」名单）',
       j.failed ? 'err' : 'ok');
   } else {
     toast(label + '结束：成功 ' + (j.ok || 0) + ' · 失败 ' + (j.failed || 0) +
@@ -3973,6 +4023,8 @@ function grantsMsg(gs) {
   if ($('btnOpenClaimSite')) $('btnOpenClaimSite').onclick = () => window.open('https://xiaohuanxiong.com/account/usage?lang=zh', '_blank', 'noopener');
   // 通用批量进度条的「中止」按钮（#batchBars 内，动态生成 → 事件委托）。
   $('batchBars').addEventListener('click', ev => {
+    const fb = ev.target.closest('button[data-a="acc-focus"]');
+    if (fb) { ev.stopPropagation(); accFocusUID(fb.dataset.u); return; }
     const b = ev.target.closest('button[data-batch-stop]');
     if (!b) return;
     const kind = b.dataset.batchStop;
@@ -4206,6 +4258,13 @@ function grantsMsg(gs) {
         PW_CACHE[u] = d.password || '（未保存）';
         PW_SHOWN[u] = true;
         if (cell) { cell.textContent = PW_CACHE[u]; cell.title = PW_CACHE[u]; }
+        else if (b.parentElement) {
+          // mismatch 行没有初始 .pw-text：动态插一个展示明文。
+          const sp = document.createElement('span');
+          sp.className = 'pw-text'; sp.dataset.pwtext = u;
+          sp.textContent = PW_CACHE[u]; sp.title = PW_CACHE[u];
+          b.parentElement.appendChild(sp);
+        }
         b.title = '隐藏密码';
         b.innerHTML = ICON_EYE_OFF;
       } catch (e) { toast(e.message, 'err'); }

@@ -337,6 +337,9 @@ type accountRow struct {
 	TokenExpiresAt int64 `json:"token_expires_at,omitempty"`
 	// HasPassword 是否已保存 IAM 登录密码（用于密码登录续期）。
 	HasPassword bool `json:"has_password,omitempty"`
+	// PasswordMismatch 密码登录返回了不同账号（旧凭证未覆盖），面板密码列标红提示。
+	PasswordMismatch   string `json:"password_mismatch,omitempty"`
+	PasswordMismatchAt int64  `json:"password_mismatch_at,omitempty"` // Unix 毫秒
 }
 
 func (p *Panel) overview(w http.ResponseWriter, r *http.Request) { p.writeOverview(w, nil) }
@@ -364,6 +367,7 @@ func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil {
 			rows[i].DeviceID = a.DeviceIDValue()
 			rows[i].HasPassword = a.PasswordValue() != ""
+			rows[i].PasswordMismatch, rows[i].PasswordMismatchAt = a.PasswordMismatchInfo()
 			rows[i].DailyPoints = a.DailyPoints
 			rows[i].PermanentPoints = a.PermanentPoints
 			// 领取状态只在「今天观测过」时展示：跨天后的旧快照不能冒充今日状态。
