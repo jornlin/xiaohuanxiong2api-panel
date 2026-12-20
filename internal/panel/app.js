@@ -2244,8 +2244,10 @@ function switchAddTab(tab) {
   $('addTabSms').hidden = tab !== 'sms';
   $('addTabBrowser').hidden = tab !== 'browser';
   $('addTabToken').hidden = tab !== 'token';
+  $('addTabJson').hidden = tab !== 'json';
   $('btnRefreshLogin').hidden = tab !== 'token';
   $('btnSmsLogin').hidden = tab !== 'sms';
+  $('btnJsonImport').hidden = tab !== 'json';
   if (tab === 'qr' && !qrStarted) startQrLogin();
   if (tab === 'sms') {
     if (!smsNationsLoaded) loadSmsNations();
@@ -3700,6 +3702,54 @@ async function refreshLogin() {
   } finally { btn.disabled = false; }
 }
 
+// jsonImport 导入客户端导出的账号 JSON：多选文件会拼成数组，连同文本框里粘贴的一起提交。
+// 服务端 /panel/api/accounts/json-import 原样落盘全部字段（密码/设备/注册资料/邀请归因/积分快照/原始导出）并直接入池。
+async function jsonImport() {
+  const fileEl = $('jsonImportFiles');
+  const textEl = $('jsonImportText');
+  const resEl = $('jsonImportResult');
+  const btn = $('btnJsonImport');
+  const parts = [];
+  const files = (fileEl && fileEl.files) ? Array.from(fileEl.files) : [];
+  for (const f of files) {
+    const txt = await f.text();
+    if (!txt || !txt.trim()) continue;
+    // 去掉 BOM：导出文件有时带 UTF-8 BOM，JSON.parse 会失败。
+    parts.push(txt.replace(/^\uFEFF/, '').trim());
+  }
+  const pasted = (textEl && textEl.value || '').trim();
+  if (pasted) parts.push(pasted);
+  if (!parts.length) { toast('先选择 JSON 文件或粘贴账号 JSON', 'err'); return; }
+  // 单份/数组/包对象/换行多份都由服务端解析；这里把多份包成数组。
+  let payload;
+  if (parts.length === 1) {
+    payload = parts[0];
+  } else {
+    payload = '[' + parts.join(',') + ']';
+  }
+  btn.disabled = true;
+  if (resEl) { resEl.hidden = true; resEl.className = 'state'; resEl.textContent = ''; }
+  try {
+    const d = await api('accounts/json-import', { method: 'POST', body: payload });
+    const imp = d.imported || 0, fail = d.failed || 0, skip = d.skipped || 0;
+    const msg = '已导入 ' + imp + (skip ? ' · 跳过 ' + skip : '') + (fail ? ' · 失败 ' + fail : '') +
+      ((d.errors && d.errors.length) ? '（' + d.errors.join('；') + '）' : '');
+    if (resEl) {
+      resEl.hidden = false;
+      resEl.className = 'state ' + (fail ? 'err' : 'ok');
+      resEl.textContent = msg;
+    }
+    toast(msg, fail ? 'err' : 'ok');
+    if (imp > 0) {
+      $('addVeil').classList.remove('on');
+      loadOverview(true);
+    }
+  } catch (e) {
+    if (resEl) { resEl.hidden = false; resEl.className = 'state err'; resEl.textContent = e.message; }
+    toast(e.message, 'err');
+  } finally { btn.disabled = false; }
+}
+
 // submitCallback 提交人工粘贴的授权链接（跨机部署的唯一入口，与环回回调等价）。
 async function submitCallback() {
   const raw = $('addCallbackUrl').value.trim();
@@ -3855,6 +3905,8 @@ function boot() {
     window.open(url, '_blank', 'noopener');
   };
   $('btnRefreshLogin').onclick = refreshLogin;
+  $('btnJsonImport').onclick = jsonImport;
+  $('addRefreshToken').addEventListener('keydown', e => { if (e.key === 'Enter') refreshLogin(); });
   $('btnSmsSend').onclick = sendSmsCode;
   $('btnSmsLogin').onclick = loginBySms;
   // 官方登录页：发码要过它的人机校验，这是唯一能拿到验证码的地方。

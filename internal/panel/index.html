@@ -1750,6 +1750,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
         <button class="tab" data-tab="sms">手机验证码</button>
         <button class="tab" data-tab="browser">授权页登录</button>
         <button class="tab" data-tab="token">refreshToken</button>
+        <button class="tab" data-tab="json">JSON 导入</button>
       </div>
     </header>
     <div class="body">
@@ -1855,12 +1856,30 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <span class="hint">直接把 refreshToken（或 pt- 开头的 PAT）换成凭证落盘。</span>
         </label>
       </div>
+      <!-- JSON 导入：客户端导出的账号 JSON（单份 / JSON 数组 / {"accounts":[…]} / 换行分隔多份）。
+           全部字段原样落盘：密码、设备、注册资料、邀请归因、积分快照，原文件也留存一份。 -->
+      <div id="addTabJson" class="tab-panel" hidden>
+        <label class="fld"><span class="lb">导出 JSON 文件（可多选）</span>
+          <input id="jsonImportFiles" type="file" accept=".json,application/json" multiple
+                 style="display:block;margin-top:4px">
+          <span class="hint">支持客户端导出的账号 JSON 文件，一次可选多份；会自动拼成一个数组导入。</span>
+        </label>
+        <label class="fld"><span class="lb">或直接粘贴 JSON</span>
+          <textarea id="jsonImportText" rows="8" spellcheck="false" autocomplete="off"
+                    style="width:100%;font-family:var(--mono);font-size:12px"
+                    placeholder='单份账号 JSON，或 [ {…}, {…} ]，或 {"accounts":[…]}，或换行分隔的多份'></textarea>
+          <span class="hint">把导出的账号 JSON 整份粘进来（含密码、设备 ID、注册资料、邀请归因、积分快照等全部字段），
+            保存时原样落盘并直接入池，不用再逐个补资料。</span>
+        </label>
+        <div class="state" id="jsonImportResult" hidden></div>
+      </div>
       <div id="addErr" class="state err" hidden></div>
     </div>
     <footer>
       <span class="grow"></span>
       <button id="btnAddClose">关闭</button>
       <button id="btnRefreshLogin" class="primary" hidden>用 refreshToken 加入</button>
+      <button id="btnJsonImport" class="primary" hidden>导入 JSON 账号</button>
       <button id="btnSmsLogin" class="primary" hidden>验证码登录</button>
     </footer>
   </div>

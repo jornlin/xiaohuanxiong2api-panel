@@ -92,6 +92,21 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 
 ## 加账号
 
+「添加账号」弹窗有五个入口：**微信扫码** / **手机验证码** / **授权页登录** / **refreshToken** / **JSON 导入**；工具栏的「导入凭证」按钮也仍可用。
+
+**JSON 导入（2026-12-20 起）**：把客户端导出的账号 JSON 整份原样落盘并入池，不用再逐个补资料。
+
+- 入口：「添加账号 → JSON 导入」可多选 `.json` 文件或直接粘贴；接口 `POST /panel/api/accounts/json-import`，
+  接受单对象 / JSON 数组 / `{"accounts":[…]}` / 换行分隔多份。
+- 采信导出里已有的 uid / 昵称 / 手机号 / 邀请归因 / 积分快照（零上游请求）；缺 uid 时才请求 `user_info`。
+- 落盘内容：常规 token / 密码 / 设备 ID 之外，还保存导出档案字段——注册与登录时间、`session_id`、
+  office 身份、邀请码、邀请人手机号、被邀请人记录、积分快照（available/reward/topup/…）、`owner_id`、
+  礼包到期与终态（desktop/mobile granted）、`model_health`、`expected_points`、`export_source`，
+  以及 **`export_raw` 整份原始导出**（无损兜底）。
+- 同批导出的 `phone → invite_code` 映射会把 `invited_by`（手机号）翻成邀请码；盘中已有更晚到期凭证时跳过不覆盖；
+  导入的账号不走入池自动设密码 / 自动领礼包（保留导出里的密码与礼包终态），积分快照直接写入池状态。
+- 导出 uid 是平台 id（`pu-…`）而非数字 office uid：余额归属校验按导出档案里的 `owner_id` 判同源。
+
 **导入凭证**（面板「导入凭证」）接受三种粘贴：
 
 1. 账号 JSON：`{"access_token":"eyJ…","refresh_token":"eyJ…","nickname":"小浣熊-1"}`
@@ -101,8 +116,7 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 第 3 种来自浏览器：登录 `xiaohuanxiong.com` → 打开 `{origin}/code/authorize?login_source=desktop` →
 浏览器跳到 `office-raccoon://auth/callback?...`（提示打不开是正常的）→ 复制整条链接。
 
-小浣熊**没有**设备码授权，所以面板「添加账号」的设备流入口会如实报错并指向「导入凭证」；
-这是上游协议差异，不是缺功能。账号文件落在 `auths/<uid>.json`（0600，原子写），含 `password` 字段（IAM 登录密码，用于自动续期）。
+账号文件落在 `auths/<uid>.json`（0600，原子写），含 `password` 字段（IAM 登录密码，用于自动续期）。
 入池（saveAccount）后异步调用 `ClaimNewcomerNow` 领一次性新手礼包：桌面端 + 移动端各 3000 分，
 加注册礼包 3000 分合计 **9000**（注册礼包由上游注册时服务端发）。
 
@@ -146,19 +160,16 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 
 `GET /panel/api/invites`、`POST /panel/api/login/sms` 的 `invite_code` 参数就是为此加的。
 
-**添加账号 → 手机验证码**：走官方网页端同一条通道（auth 域的 `/send_sms` 与 `/login_with_sms`），
-手机号按官方前端那套对称加密（AES-128-CFB，密钥写在网页里）上行——明文会被上游拒。
-
-两条端点的验证码要求**不一样**（实测）：
+上游通道是官方网页端同一条（auth 域的 `/send_sms` 与 `/login_with_sms`），手机号按官方前端那套
+对称加密（AES-128-CFB，密钥写在网页里）上行——明文会被上游拒。两条端点的验证码要求**不一样**（实测）：
 
 - `send_sms` 要阿里云滑块回执（`captcha_verify_error`）。回执只有官方页面里的滑块能拿到，
-  面板是内网地址、不在那个 SceneId 的域白名单里，所以这一步面板做不到——
-  按官方 `send_sms` 的字段把它发出去只会拿到上游那句拒绝，面板会如实报出来。
+  面板是内网地址、不在那个 SceneId 的域白名单里，所以面板直接发码多数会被拒（面板会如实报出上游原话）；
+  面板 tab 里的「发送验证码」按钮就是这条直发路径。
 - `login_with_sms` **不需要图形验证码**。
 
-于是标准流程是：官方页面（`xiaohuanxiong.com/account`，或官方客户端）点「验证码登录」
-过滑块取码 → 面板填 `手机号 + 验证码` 登录。面板 tab 里就有「去官方页面取码」按钮，
-这条路径在任何部署形态下都能用。
+于是标准流程是：用上面的注册链接在**自己的浏览器**里发码（这一步人工过验证）→ 回面板填
+`手机号 + 验证码` 登录。这条路径在任何部署形态下都能用。
 
 
 ## 配置

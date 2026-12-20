@@ -10,9 +10,6 @@ config.json
 .env
 *.tmp
 __pycache__/
-login
-signin
-credit
-signin_bin
-q2api
+xhx2api
+xhx2api.exe
 server

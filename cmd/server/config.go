@@ -68,7 +68,7 @@ type Config struct {
 	} `json:"schedule"`
 
 	Upstream struct {
-		// TimeoutSeconds 短 RPC（refresh/签到/积分/取模型）总时长上限。
+		// TimeoutSeconds 短 RPC（续期/积分/取模型）总时长上限。
 		TimeoutSeconds int `json:"timeout_seconds"`
 		// HeaderTimeoutSeconds 聊天首字节前上限（长推理预留，不限制整流时长）；<=0 回落 TimeoutSeconds。
 		HeaderTimeoutSeconds int `json:"header_timeout_seconds"`
@@ -76,10 +76,10 @@ type Config struct {
 		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
 		// UserAgent 出站 UA 覆盖；空 = 内置 xhx2api-panel。
 		UserAgent string `json:"user_agent"`
-		// ClientVersion 覆盖出站 x-client-version 指纹头（空 = 内置 1.3.1）。
+		// ClientVersion 覆盖出站 x-client-version 指纹头（空 = 内置 DefaultClientVersion，当前 v1.1.0）。
 		ClientVersion string `json:"client_version"`
-		// ClientPlatform 覆盖出站 x-client-platform 指纹头（空 = 按运行主机推导
-		// desktop-macos/windows/linux）。服务器与真实客户端同平台时留空即可。
+		// ClientPlatform 配置项保留（兼容），但回滚期出站头固定 desktop-windows-x64，
+		// 不参与 x-client-platform（v1.3.1 的 desktop-* 命名会触发风控）。
 		ClientPlatform string `json:"client_platform"`
 		// LLMBase / AuthBase 是小浣熊的推理网关与鉴权基址（热生效），留空回落内置常量。
 		LLMBase  string `json:"llm_base"`
@@ -166,7 +166,7 @@ func Default() *Config {
 	c.Cooldown.SoftRate = "10s"
 	c.Cooldown.SoftRateMax = "60s"
 	c.Schedule.KeepaliveHours = []int{3}
-	// 保活/余额刷新缺省 true（每日积分自 2026-12-09 起改为手动领取，签到任务已下线）。
+	// 保活/余额刷新缺省 true（每日积分自 2026-12-09 起改为手动领取）。
 	c.Schedule.KeepaliveEnabled = true
 	c.Schedule.BalanceRefreshEnabled = true
 	c.Schedule.BalanceRefreshMinutes = 5
@@ -589,7 +589,7 @@ func ParseBody(base *Config, raw []byte) (*Config, error) {
 
 // RestartFields 列出改了也不会热生效的字段。
 //
-// 排程（checkin/keepalive 的时点与开关、余额刷新周期）**不在**这里：它们走
+// 排程（keepalive 的时点与开关、余额刷新周期）**不在**这里：它们走
 // Scheduler.ApplySchedule 热生效。剩下的都是进程级对象：监听地址、目录、状态文件、
 // 会话 GC 周期（session 启动时建的 ticker）、请求归档（reqlog.New 之后不再重配）。
 func RestartFields(bound, next *Config) []string {

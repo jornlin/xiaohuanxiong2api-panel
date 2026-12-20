@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,6 +107,56 @@ type Data struct {
 	MobileGrantAt  string `json:"mobile_grant_at,omitempty"`
 	DesktopGranted bool   `json:"desktop_granted,omitempty"`
 	MobileGranted  bool   `json:"mobile_granted,omitempty"`
+
+	// ── 导出档案（2026-12-20 起）：账号 JSON 导出里的资料字段。
+	// 这些字段不影响请求与续期，只是「把导出的有用信息原样留住」：注册资料、
+	// 会话 ID、导出时点的积分快照、邀请归因、以及一份原样备份。
+	// 全部 omitempty：老账号文件没有这些键，解析/落盘后形状不变。
+	RegisterTime   string `json:"register_time,omitempty"`   // 上游注册时间（RFC3339）
+	LoginAt        string `json:"login_at,omitempty"`        // 最近一次登录时间（RFC3339）
+	SessionID      string `json:"session_id,omitempty"`      // 导出时的会话 ID（ses-…）
+	OfficeIdentity string `json:"office_identity,omitempty"` // 导出档案里的账号身份（personal / enterprise）
+	OfficeOrgName  string `json:"office_org_name,omitempty"`
+	OfficeOrgRole  string `json:"office_org_role,omitempty"`
+	// InvitedByPhone 邀请归因里的邀请人手机号（导出 extra.invite.invited_by）。
+	// 与 InvitedBy（邀请码）不是一回事：邀请码是「谁邀请了我」，邀请人手机号是更可读的线索。
+	InvitedByPhone string `json:"invited_by_phone,omitempty"`
+	// 导出时点的积分快照（导出文件 points.*）。
+	AvailablePoints       int64  `json:"available_points,omitempty"`
+	RewardPoints          int64  `json:"reward_points,omitempty"`
+	TopupPoints           int64  `json:"topup_points,omitempty"`
+	MonthlyPoints         int64  `json:"monthly_points,omitempty"`
+	EnterpriseTopupPoints int64  `json:"enterprise_topup_points,omitempty"`
+	TopupFrozenExport     bool   `json:"topup_frozen_export,omitempty"`
+	EnterpriseReserved    bool   `json:"enterprise_reserved,omitempty"`
+	OwnerType             string `json:"owner_type,omitempty"`
+	OwnerID               string `json:"owner_id,omitempty"`
+	// 导出里账号的平台用户 ID（user_info.platform_user_id / userId，pu-…）与资格标记。
+	PlatformUserID     string `json:"platform_user_id,omitempty"`
+	PasswordStatus     string `json:"password_status,omitempty"`
+	UserStatus         string `json:"user_status,omitempty"`
+	UserCreatedAt      string `json:"user_created_at,omitempty"`
+	UserLastLoginAt    string `json:"user_last_login_at,omitempty"`
+	EmailVerified      bool   `json:"email_verified,omitempty"`
+	WechatBound        bool   `json:"wechat_bound,omitempty"`
+	ExportSource       string `json:"export_source,omitempty"`
+	ExpectedPoints     int64  `json:"expected_points,omitempty"`
+	DesktopGrantExpire string `json:"desktop_grant_expire,omitempty"`
+	MobileGrantExpire  string `json:"mobile_grant_expire,omitempty"`
+	ModelHealthHealthy *bool  `json:"model_health_healthy,omitempty"`
+	// InviteCode 该账号自己的邀请码（导出 extra.invite.invite_code；与 /tasks 拉到的同义）。
+	InviteCode string `json:"invite_code,omitempty"`
+	// ExportInvites 导出时已有的被邀请人记录（extra.invites，原样保存）。
+	ExportInvites []ExportInvite `json:"export_invites,omitempty"`
+	// ExportRaw 整份导出 JSON 的原样副本（无损兜底：字段再变也不丢信息）。
+	ExportRaw json.RawMessage `json:"export_raw,omitempty"`
+}
+
+// ExportInvite 导出档案里的一条被邀请人记录。
+type ExportInvite struct {
+	Phone  string `json:"phone,omitempty"`
+	At     string `json:"at,omitempty"`
+	Points int64  `json:"points,omitempty"`
 }
 
 // Lock / Unlock / RLock / RUnlock 供其他包在改写字段期间加锁。
@@ -180,6 +231,7 @@ func (a *Auth) InheritCredentialsFrom(old *Auth) {
 	oldPhone, oldNation := old.PhoneValue()
 	oldDevice := old.DeviceIDValue()
 	oldInvited := old.InvitedByValue()
+	oldSnap := old.Snapshot()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.Password == "" && oldPw != "" {
@@ -193,6 +245,101 @@ func (a *Auth) InheritCredentialsFrom(old *Auth) {
 	}
 	if a.InvitedBy == "" && oldInvited != "" {
 		a.InvitedBy = oldInvited
+	}
+	// 导出档案字段（注册资料 / 积分快照 / 原始导出）同样从旧凭证继承，避免重登后丢失。
+	if a.RegisterTime == "" {
+		a.RegisterTime = oldSnap.RegisterTime
+	}
+	if a.LoginAt == "" {
+		a.LoginAt = oldSnap.LoginAt
+	}
+	if a.SessionID == "" {
+		a.SessionID = oldSnap.SessionID
+	}
+	if a.OfficeIdentity == "" {
+		a.OfficeIdentity = oldSnap.OfficeIdentity
+	}
+	if a.OfficeOrgName == "" {
+		a.OfficeOrgName = oldSnap.OfficeOrgName
+	}
+	if a.OfficeOrgRole == "" {
+		a.OfficeOrgRole = oldSnap.OfficeOrgRole
+	}
+	if a.InvitedByPhone == "" {
+		a.InvitedByPhone = oldSnap.InvitedByPhone
+	}
+	if a.AvailablePoints == 0 {
+		a.AvailablePoints = oldSnap.AvailablePoints
+	}
+	if a.RewardPoints == 0 {
+		a.RewardPoints = oldSnap.RewardPoints
+	}
+	if a.TopupPoints == 0 {
+		a.TopupPoints = oldSnap.TopupPoints
+	}
+	if a.MonthlyPoints == 0 {
+		a.MonthlyPoints = oldSnap.MonthlyPoints
+	}
+	if a.EnterpriseTopupPoints == 0 {
+		a.EnterpriseTopupPoints = oldSnap.EnterpriseTopupPoints
+	}
+	if !a.TopupFrozenExport {
+		a.TopupFrozenExport = oldSnap.TopupFrozenExport
+	}
+	if !a.EnterpriseReserved {
+		a.EnterpriseReserved = oldSnap.EnterpriseReserved
+	}
+	if a.OwnerType == "" {
+		a.OwnerType = oldSnap.OwnerType
+	}
+	if a.OwnerID == "" {
+		a.OwnerID = oldSnap.OwnerID
+	}
+	if a.PlatformUserID == "" {
+		a.PlatformUserID = oldSnap.PlatformUserID
+	}
+	if a.PasswordStatus == "" {
+		a.PasswordStatus = oldSnap.PasswordStatus
+	}
+	if a.UserStatus == "" {
+		a.UserStatus = oldSnap.UserStatus
+	}
+	if a.UserCreatedAt == "" {
+		a.UserCreatedAt = oldSnap.UserCreatedAt
+	}
+	if a.UserLastLoginAt == "" {
+		a.UserLastLoginAt = oldSnap.UserLastLoginAt
+	}
+	if !a.EmailVerified {
+		a.EmailVerified = oldSnap.EmailVerified
+	}
+	if !a.WechatBound {
+		a.WechatBound = oldSnap.WechatBound
+	}
+	if a.ExportSource == "" {
+		a.ExportSource = oldSnap.ExportSource
+	}
+	if a.ExpectedPoints == 0 {
+		a.ExpectedPoints = oldSnap.ExpectedPoints
+	}
+	if a.DesktopGrantExpire == "" {
+		a.DesktopGrantExpire = oldSnap.DesktopGrantExpire
+	}
+	if a.MobileGrantExpire == "" {
+		a.MobileGrantExpire = oldSnap.MobileGrantExpire
+	}
+	if a.ModelHealthHealthy == nil && oldSnap.ModelHealthHealthy != nil {
+		v := *oldSnap.ModelHealthHealthy
+		a.ModelHealthHealthy = &v
+	}
+	if a.InviteCode == "" {
+		a.InviteCode = oldSnap.InviteCode
+	}
+	if len(a.ExportInvites) == 0 && len(oldSnap.ExportInvites) > 0 {
+		a.ExportInvites = append([]ExportInvite(nil), oldSnap.ExportInvites...)
+	}
+	if len(a.ExportRaw) == 0 && len(oldSnap.ExportRaw) > 0 {
+		a.ExportRaw = append(json.RawMessage(nil), oldSnap.ExportRaw...)
 	}
 }
 
@@ -331,6 +478,20 @@ func (a *Auth) InvitedByValue() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.InvitedBy
+}
+
+// OwnerIDValue 返回导出档案里记录的余额归属 owner_id（空 = 未知）。
+func (a *Auth) OwnerIDValue() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.OwnerID
+}
+
+// InvitedByPhoneValue 返回导出档案里记录的邀请人手机号（空 = 未知）。
+func (a *Auth) InvitedByPhoneValue() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.InvitedByPhone
 }
 
 // SetInvitedBy 写入注册归因的邀请码（调用方负责 SaveAtomic 落盘）。
@@ -479,6 +640,139 @@ func (a *Auth) snapshotLocked() Data {
 		ClaimKnown:      a.ClaimKnown,
 		PointsAt:        a.PointsAt,
 		ClaimsAt:        a.ClaimsAt,
+
+		RegisterTime:          a.RegisterTime,
+		LoginAt:               a.LoginAt,
+		SessionID:             a.SessionID,
+		OfficeIdentity:        a.OfficeIdentity,
+		OfficeOrgName:         a.OfficeOrgName,
+		OfficeOrgRole:         a.OfficeOrgRole,
+		InvitedByPhone:        a.InvitedByPhone,
+		AvailablePoints:       a.AvailablePoints,
+		RewardPoints:          a.RewardPoints,
+		TopupPoints:           a.TopupPoints,
+		MonthlyPoints:         a.MonthlyPoints,
+		EnterpriseTopupPoints: a.EnterpriseTopupPoints,
+		TopupFrozenExport:     a.TopupFrozenExport,
+		EnterpriseReserved:    a.EnterpriseReserved,
+		OwnerType:             a.OwnerType,
+		OwnerID:               a.OwnerID,
+		PlatformUserID:        a.PlatformUserID,
+		PasswordStatus:        a.PasswordStatus,
+		UserStatus:            a.UserStatus,
+		UserCreatedAt:         a.UserCreatedAt,
+		UserLastLoginAt:       a.UserLastLoginAt,
+		EmailVerified:         a.EmailVerified,
+		WechatBound:           a.WechatBound,
+		ExportSource:          a.ExportSource,
+		ExpectedPoints:        a.ExpectedPoints,
+		DesktopGrantExpire:    a.DesktopGrantExpire,
+		MobileGrantExpire:     a.MobileGrantExpire,
+		ModelHealthHealthy:    a.ModelHealthHealthy,
+		InviteCode:            a.InviteCode,
+		ExportInvites:         a.ExportInvites,
+		ExportRaw:             a.ExportRaw,
+	}
+}
+
+// SetExportArchive 一次性写入导出档案字段（导入导出 JSON 时调用；调用方随后 SaveAtomic）。
+// 指针字段（ModelHealthHealthy）原样拷贝，避免共享底层变量。
+func (a *Auth) SetExportArchive(in Data) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if in.RegisterTime != "" {
+		a.RegisterTime = in.RegisterTime
+	}
+	if in.LoginAt != "" {
+		a.LoginAt = in.LoginAt
+	}
+	if in.SessionID != "" {
+		a.SessionID = in.SessionID
+	}
+	if in.OfficeIdentity != "" {
+		a.OfficeIdentity = in.OfficeIdentity
+	}
+	if in.OfficeOrgName != "" {
+		a.OfficeOrgName = in.OfficeOrgName
+	}
+	if in.OfficeOrgRole != "" {
+		a.OfficeOrgRole = in.OfficeOrgRole
+	}
+	if in.InvitedByPhone != "" {
+		a.InvitedByPhone = in.InvitedByPhone
+	}
+	if in.AvailablePoints != 0 {
+		a.AvailablePoints = in.AvailablePoints
+	}
+	if in.RewardPoints != 0 {
+		a.RewardPoints = in.RewardPoints
+	}
+	if in.TopupPoints != 0 {
+		a.TopupPoints = in.TopupPoints
+	}
+	if in.MonthlyPoints != 0 {
+		a.MonthlyPoints = in.MonthlyPoints
+	}
+	if in.EnterpriseTopupPoints != 0 {
+		a.EnterpriseTopupPoints = in.EnterpriseTopupPoints
+	}
+	if in.TopupFrozenExport {
+		a.TopupFrozenExport = true
+	}
+	if in.EnterpriseReserved {
+		a.EnterpriseReserved = true
+	}
+	if in.OwnerType != "" {
+		a.OwnerType = in.OwnerType
+	}
+	if in.OwnerID != "" {
+		a.OwnerID = in.OwnerID
+	}
+	if in.PlatformUserID != "" {
+		a.PlatformUserID = in.PlatformUserID
+	}
+	if in.PasswordStatus != "" {
+		a.PasswordStatus = in.PasswordStatus
+	}
+	if in.UserStatus != "" {
+		a.UserStatus = in.UserStatus
+	}
+	if in.UserCreatedAt != "" {
+		a.UserCreatedAt = in.UserCreatedAt
+	}
+	if in.UserLastLoginAt != "" {
+		a.UserLastLoginAt = in.UserLastLoginAt
+	}
+	if in.EmailVerified {
+		a.EmailVerified = true
+	}
+	if in.WechatBound {
+		a.WechatBound = true
+	}
+	if in.ExportSource != "" {
+		a.ExportSource = in.ExportSource
+	}
+	if in.ExpectedPoints != 0 {
+		a.ExpectedPoints = in.ExpectedPoints
+	}
+	if in.DesktopGrantExpire != "" {
+		a.DesktopGrantExpire = in.DesktopGrantExpire
+	}
+	if in.MobileGrantExpire != "" {
+		a.MobileGrantExpire = in.MobileGrantExpire
+	}
+	if in.ModelHealthHealthy != nil {
+		v := *in.ModelHealthHealthy
+		a.ModelHealthHealthy = &v
+	}
+	if in.InviteCode != "" {
+		a.InviteCode = in.InviteCode
+	}
+	if len(in.ExportInvites) > 0 {
+		a.ExportInvites = append([]ExportInvite(nil), in.ExportInvites...)
+	}
+	if len(in.ExportRaw) > 0 {
+		a.ExportRaw = append(json.RawMessage(nil), in.ExportRaw...)
 	}
 }
 
@@ -527,6 +821,39 @@ func Parse(raw []byte) (*Auth, error) {
 		ClaimKnown      bool   `json:"claim_known"`
 		PointsAt        string `json:"points_at"`
 		ClaimsAt        string `json:"claims_at"`
+
+		// 导出档案字段（见 Data 同名注释）。
+		RegisterTime          string          `json:"register_time"`
+		LoginAt               string          `json:"login_at"`
+		SessionID             string          `json:"session_id"`
+		OfficeIdentity        string          `json:"office_identity"`
+		OfficeOrgName         string          `json:"office_org_name"`
+		OfficeOrgRole         string          `json:"office_org_role"`
+		InvitedByPhone        string          `json:"invited_by_phone"`
+		AvailablePoints       int64           `json:"available_points"`
+		RewardPoints          int64           `json:"reward_points"`
+		TopupPoints           int64           `json:"topup_points"`
+		MonthlyPoints         int64           `json:"monthly_points"`
+		EnterpriseTopupPoints int64           `json:"enterprise_topup_points"`
+		TopupFrozenExport     bool            `json:"topup_frozen_export"`
+		EnterpriseReserved    bool            `json:"enterprise_reserved"`
+		OwnerType             string          `json:"owner_type"`
+		OwnerID               string          `json:"owner_id"`
+		PlatformUserID        string          `json:"platform_user_id"`
+		PasswordStatus        string          `json:"password_status"`
+		UserStatus            string          `json:"user_status"`
+		UserCreatedAt         string          `json:"user_created_at"`
+		UserLastLoginAt       string          `json:"user_last_login_at"`
+		EmailVerified         bool            `json:"email_verified"`
+		WechatBound           bool            `json:"wechat_bound"`
+		ExportSource          string          `json:"export_source"`
+		ExpectedPoints        int64           `json:"expected_points"`
+		DesktopGrantExpire    string          `json:"desktop_grant_expire"`
+		MobileGrantExpire     string          `json:"mobile_grant_expire"`
+		ModelHealthHealthy    *bool           `json:"model_health_healthy"`
+		InviteCode            string          `json:"invite_code"`
+		ExportInvites         []ExportInvite  `json:"export_invites"`
+		ExportRaw             json.RawMessage `json:"export_raw"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, fmt.Errorf("解析账号 JSON: %w", err)
@@ -565,6 +892,38 @@ func Parse(raw []byte) (*Auth, error) {
 		ClaimKnown:      in.ClaimKnown,
 		PointsAt:        in.PointsAt,
 		ClaimsAt:        in.ClaimsAt,
+
+		RegisterTime:          in.RegisterTime,
+		LoginAt:               in.LoginAt,
+		SessionID:             in.SessionID,
+		OfficeIdentity:        in.OfficeIdentity,
+		OfficeOrgName:         in.OfficeOrgName,
+		OfficeOrgRole:         in.OfficeOrgRole,
+		InvitedByPhone:        in.InvitedByPhone,
+		AvailablePoints:       in.AvailablePoints,
+		RewardPoints:          in.RewardPoints,
+		TopupPoints:           in.TopupPoints,
+		MonthlyPoints:         in.MonthlyPoints,
+		EnterpriseTopupPoints: in.EnterpriseTopupPoints,
+		TopupFrozenExport:     in.TopupFrozenExport,
+		EnterpriseReserved:    in.EnterpriseReserved,
+		OwnerType:             in.OwnerType,
+		OwnerID:               in.OwnerID,
+		PlatformUserID:        in.PlatformUserID,
+		PasswordStatus:        in.PasswordStatus,
+		UserStatus:            in.UserStatus,
+		UserCreatedAt:         in.UserCreatedAt,
+		UserLastLoginAt:       in.UserLastLoginAt,
+		EmailVerified:         in.EmailVerified,
+		WechatBound:           in.WechatBound,
+		ExportSource:          in.ExportSource,
+		ExpectedPoints:        in.ExpectedPoints,
+		DesktopGrantExpire:    in.DesktopGrantExpire,
+		MobileGrantExpire:     in.MobileGrantExpire,
+		ModelHealthHealthy:    in.ModelHealthHealthy,
+		InviteCode:            in.InviteCode,
+		ExportInvites:         in.ExportInvites,
+		ExportRaw:             in.ExportRaw,
 	}}
 	if a.ExpiresAt == 0 {
 		a.ExpiresAt = JWTExpiry(access)
@@ -578,7 +937,166 @@ func Parse(raw []byte) (*Auth, error) {
 	if a.Nickname == "" {
 		a.Nickname = a.UID
 	}
+	a.backfillArchiveFromRaw()
 	return a, nil
+}
+
+// backfillArchiveFromRaw 用 export_raw（导入时原样留存的整份导出 JSON）回填当前缺失的
+// 档案字段与礼包终态。跑在每次 Parse：即便某个老文件是「只有部分档案字段」的版本落下
+// （例如首次导入在旧二进制上跑过），下次加载也能从 raw 里补齐，不丢信息。
+func (a *Auth) backfillArchiveFromRaw() {
+	if len(a.ExportRaw) == 0 {
+		return
+	}
+	var raw struct {
+		Points *struct {
+			AvailablePoints       int64  `json:"available_points"`
+			MonthlyPoints         int64  `json:"monthly_points"`
+			RewardPoints          int64  `json:"reward_points"`
+			TopupPoints           int64  `json:"topup_points"`
+			EnterpriseTopupPoints int64  `json:"enterprise_topup_points"`
+			EnterpriseReserved    bool   `json:"enterprise_reserved"`
+			TopupFrozen           bool   `json:"topup_frozen"`
+			OwnerType             string `json:"owner_type"`
+			OwnerID               any    `json:"owner_id"`
+		} `json:"points"`
+		Extra *struct {
+			DesktopOnboarding *struct {
+				Desktop *struct {
+					Granted bool   `json:"granted"`
+					Expire  string `json:"expire_at"`
+				} `json:"desktop"`
+				Mobile *struct {
+					Granted bool   `json:"granted"`
+					Expire  string `json:"expire_at"`
+				} `json:"mobile"`
+			} `json:"desktop_onboarding"`
+			ModelHealth *struct {
+				Checked bool `json:"checked"`
+				Healthy bool `json:"healthy"`
+			} `json:"model_health"`
+			Invite *struct {
+				InviteCode string `json:"invite_code"`
+				InvitedBy  string `json:"invited_by"`
+				UsedCode   string `json:"used_code"`
+			} `json:"invite"`
+			Invites        []ExportInvite `json:"invites"`
+			ExpectedPoints int64          `json:"expected_points"`
+		} `json:"extra"`
+		RegisterTime   string `json:"register_time"`
+		LoginAt        string `json:"login_at"`
+		SessionID      string `json:"session_id"`
+		OfficeIdentity string `json:"office_identity"`
+		Source         string `json:"source"`
+	}
+	if json.Unmarshal(a.ExportRaw, &raw) != nil {
+		return
+	}
+	if raw.Points != nil {
+		p := raw.Points
+		if a.AvailablePoints == 0 {
+			a.AvailablePoints = p.AvailablePoints
+		}
+		if a.RewardPoints == 0 {
+			a.RewardPoints = p.RewardPoints
+		}
+		if a.TopupPoints == 0 {
+			a.TopupPoints = p.TopupPoints
+		}
+		if a.MonthlyPoints == 0 {
+			a.MonthlyPoints = p.MonthlyPoints
+		}
+		if a.EnterpriseTopupPoints == 0 {
+			a.EnterpriseTopupPoints = p.EnterpriseTopupPoints
+		}
+		if p.EnterpriseReserved {
+			a.EnterpriseReserved = true
+		}
+		if p.TopupFrozen {
+			a.TopupFrozenExport = true
+		}
+		if a.OwnerType == "" {
+			a.OwnerType = p.OwnerType
+		}
+		if a.OwnerID == "" {
+			a.OwnerID = scalarString(p.OwnerID)
+		}
+	}
+	if raw.Extra != nil {
+		ex := raw.Extra
+		if ex.Invite != nil {
+			if a.InviteCode == "" {
+				a.InviteCode = ex.Invite.InviteCode
+			}
+			if a.InvitedByPhone == "" {
+				a.InvitedByPhone = ex.Invite.InvitedBy
+			}
+		}
+		if len(a.ExportInvites) == 0 && len(ex.Invites) > 0 {
+			a.ExportInvites = append([]ExportInvite(nil), ex.Invites...)
+		}
+		if a.ExpectedPoints == 0 {
+			a.ExpectedPoints = ex.ExpectedPoints
+		}
+		if ex.DesktopOnboarding != nil {
+			if ex.DesktopOnboarding.Desktop != nil && ex.DesktopOnboarding.Desktop.Granted {
+				if a.DesktopGrantExpire == "" {
+					a.DesktopGrantExpire = ex.DesktopOnboarding.Desktop.Expire
+				}
+				// 导出确认已领 → 终态（旧版本导入被入池钩子冲掉过，这里恢复）。
+				a.DesktopGranted = true
+				if a.DesktopGrantAt == "" {
+					a.DesktopGrantAt = grantToday()
+				}
+			}
+			if ex.DesktopOnboarding.Mobile != nil && ex.DesktopOnboarding.Mobile.Granted {
+				if a.MobileGrantExpire == "" {
+					a.MobileGrantExpire = ex.DesktopOnboarding.Mobile.Expire
+				}
+				a.MobileGranted = true
+				if a.MobileGrantAt == "" {
+					a.MobileGrantAt = grantToday()
+				}
+			}
+		}
+		if ex.ModelHealth != nil && ex.ModelHealth.Checked && a.ModelHealthHealthy == nil {
+			h := ex.ModelHealth.Healthy
+			a.ModelHealthHealthy = &h
+		}
+	}
+	if a.RegisterTime == "" {
+		a.RegisterTime = raw.RegisterTime
+	}
+	if a.LoginAt == "" {
+		a.LoginAt = raw.LoginAt
+	}
+	if a.SessionID == "" {
+		a.SessionID = raw.SessionID
+	}
+	if a.OfficeIdentity == "" {
+		a.OfficeIdentity = raw.OfficeIdentity
+	}
+	if a.ExportSource == "" {
+		a.ExportSource = raw.Source
+	}
+}
+
+// scalarString 把 JSON 数字/字符串/布尔归一成字符串（owner_id 可能是 123 或 "123"）。
+func scalarString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case float64:
+		if t == float64(int64(t)) {
+			return strconv.FormatInt(int64(t), 10)
+		}
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case json.Number:
+		return t.String()
+	case bool:
+		return strconv.FormatBool(t)
+	}
+	return ""
 }
 
 // LoadDir 读目录下所有 *.json 账号（单个坏文件只跳过，不阻塞启动）。

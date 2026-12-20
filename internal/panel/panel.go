@@ -185,6 +185,9 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/device", p.withAuth(p.accountDeviceSet))
 	p.mux.HandleFunc("POST /panel/api/accounts/import", p.withAuth(p.accountImport))
+	// 导出 JSON 批量导入（2026-12-20）：客户端导出的账号 JSON / 数组 / {"accounts":[…]}，
+	// 原样落盘全部有用字段（密码/设备/注册资料/邀请归因/积分快照/原始导出）并直接入池。
+	p.mux.HandleFunc("POST /panel/api/accounts/json-import", p.withAuth(p.jsonImport))
 	// 一次性新手礼包（桌面端/移动端各 3000）与任务状态：前者是领取动作，后者只读。
 	// 礼包独立成一步（不挂每日领取路径，见 scheduler.claimNewcomerGrants）。
 	p.mux.HandleFunc("POST /panel/api/grants", p.withAuth(p.grantsAll))

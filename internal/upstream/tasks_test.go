@@ -9,7 +9,7 @@ import (
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 )
 
-// TestTasksParsesRealPayload 用上游真实响应（2026-11-12 抓包，uid 1000001）验解析：
+// TestTasksParsesRealPayload 用上游真实响应（2026-11-12 抓包，uid 已脱敏为 1000001）验解析：
 // 只有 GET，响应里的 new_user_task_states 是 [{key,status}]，分值得靠本地表补。
 func TestTasksParsesRealPayload(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,8 +166,7 @@ func TestTasksNormalizes(t *testing.T) {
 	}
 }
 
-// TestClaimDesktopGrantReportsGranted 桌面端礼包：granted 原样回报，且**不**碰本地签到台账
-// （它只是那条端点的一次性礼包语义，签到台账由 CheckinClaim 负责）。
+// TestClaimDesktopGrantReportsGranted 桌面端礼包：granted 原样回报。
 func TestClaimDesktopGrantReportsGranted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/web/desktop/v1/login/points/grant" {

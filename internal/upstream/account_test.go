@@ -10,7 +10,7 @@ import (
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 )
 
-// balancePayload 是 2026-11-19 线上抓到的真实余额响应（uid 1000001）。
+// balancePayload 是 2026-11-19 线上抓到的余额响应样例（uid 已脱敏为模拟值 1000001）。
 const balancePayload = `{"code":0,"message":"success","data":{
 	"available_points":47524,
 	"daily_points":0,
@@ -161,5 +161,25 @@ func TestEnsureWebSessionRefreshesToWeb(t *testing.T) {
 	}
 	if a.JWT() != "web-token" || a.RefreshTokenValue() != "r2" {
 		t.Errorf("新票未写回账号：access=%q refresh=%q", a.JWT(), a.RefreshTokenValue())
+	}
+}
+
+// TestBalanceExportArchiveOwnerSameAccount 导出 JSON 导入的账号：本地 uid 是平台 id
+// （pu-…），owner_id 是数字 office uid；导出档案里记着这个 owner_id 时不算串号。
+func TestBalanceExportArchiveOwnerSameAccount(t *testing.T) {
+	up := newBalanceServer(t, balancePayload)
+	a := &auth.Auth{Data: auth.Data{UID: "pu-00000000-0000-0000-0000-000000000001", OwnerID: "1000001"}}
+	got, err := up.UserEntUsageDetail(a)
+	if err != nil {
+		t.Fatalf("UserEntUsageDetail: %v", err)
+	}
+	if got.OwnerMismatch {
+		t.Fatal("导出档案记录的 owner_id 与余额一致，不应判串号")
+	}
+	// 档案 owner_id 对不上（真的串号）仍要报。
+	b := &auth.Auth{Data: auth.Data{UID: "pu-x", OwnerID: "999"}}
+	got2, _ := up.UserEntUsageDetail(b)
+	if !got2.OwnerMismatch {
+		t.Fatal("owner_id 与档案不一致仍应判串号")
 	}
 }

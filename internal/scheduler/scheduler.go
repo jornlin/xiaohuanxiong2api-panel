@@ -86,14 +86,14 @@ type Scheduler struct {
 	cfg Config
 	mu  sync.RWMutex
 	// wake 排程变更广播：ApplySchedule 关掉旧 chan 并换一个新的，所有等待者同时醒来。
-	// 不用「带缓冲的 chan + 非阻塞发」：主循环、余额循环、补签循环三处都在等它，
-	// 单 token 会被其中一个抢走、另两个白等一轮（实测第二次保存没有重排）。
+	// 不用「带缓冲的 chan + 非阻塞发」：主循环与余额循环都在等它，
+	// 单 token 会被其中一个抢走、另一个白等一轮（实测第二次保存没有重排）。
 	wakeMu sync.Mutex
 	wakeCh chan struct{}
-	// checkinLock / refreshLock 单飞锁：整点时点、每小时补签 ticker、面板按钮、启动补跑
-	// 都可能同时进来。同一账号被两路送进 claim = 秒级二次 claim，而上游原注释说
-	// 「秒级内的第二次 claim 会延长限流窗口」——所以同一任务同时只允许一轮。
-	checkinLock sync.Mutex
+	// grantLock / refreshLock 单飞锁：面板「领新手礼包」、入池即时领取（ClaimNewcomerNow）、
+	// 全池领取（RunNewcomerNow）都可能同时进来。同一账号被两路送进 claim = 秒级二次 claim，
+	// 而上游原注释说「秒级内的第二次 claim 会延长限流窗口」——所以同一任务同时只允许一轮。
+	grantLock   sync.Mutex
 	refreshLock sync.Mutex
 	// balanceEpoch 每次「余额刷新设置被改」时 +1：余额循环看到它变了就把本轮计时器归零
 	// （4 小时间隔改完还等满 4 小时才生效，是这条任务最容易踩的坑）。
@@ -510,10 +510,9 @@ type NewcomerGrant struct {
 
 // claimNewcomerGrants 领两笔一次性新手礼包：桌面端 + 移动端，各 3000 分。
 //
-// 礼包必须独立成一步、不能挂在每日领取的成功路径上——旧签到流程常年在
-// 「already」短路，礼包挂在成功路径上等于一辈子领不到（uid 1000001 实测：
-// 只有注册礼包 + 桌面端到账，移动端那 3000 从没被试过）。用账号上的「已问过」标记
-// 压住重复请求。
+// 礼包必须独立成一步、不能挂在每日领取的成功路径上——旧流程常年在「already」短路，
+// 礼包挂在成功路径上等于一辈子领不到（实测某号只有注册礼包 + 桌面端到账，移动端那
+// 3000 从没被试过）。用账号上的「已问过」标记压住重复请求。
 //
 // skipDesktop 表示本轮已经打过桌面端那条端点（login/points/grant）：同一轮里再打一次就是秒级重复请求，
 // 与「9074 风控时不要连着打」的口径冲突，所以跳过；下一轮标记若还没落就自然重试。
@@ -562,10 +561,10 @@ func (s *Scheduler) claimNewcomerGrants(a *auth.Auth, force, skipDesktop bool) [
 // ClaimNewcomerNow 领单个账号的一次性新手礼包（面板按钮，强制问上游）。
 // 与全池领取共用单飞锁：上一轮领取还在跑时就别挤进去，返回 ErrRoundBusy 让面板提示稍等。
 func (s *Scheduler) ClaimNewcomerNow(uid string) ([]NewcomerGrant, error) {
-	if !s.checkinLock.TryLock() {
+	if !s.grantLock.TryLock() {
 		return nil, ErrRoundBusy
 	}
-	defer s.checkinLock.Unlock()
+	defer s.grantLock.Unlock()
 	st, ok := s.cfg.Pool.Status(uid)
 	if !ok {
 		return nil, ErrNotFound
@@ -589,10 +588,10 @@ func (s *Scheduler) ClaimNewcomerNow(uid string) ([]NewcomerGrant, error) {
 // 与单号领取共用单飞锁 + 号间 3~6s 随机间隔：全池一次点下去就是 2×N 个请求
 // 连打同一批上游端点，那正是 9074 的成因。
 func (s *Scheduler) RunNewcomerNow() ([]NewcomerGrant, error) {
-	if !s.checkinLock.TryLock() {
+	if !s.grantLock.TryLock() {
 		return nil, ErrRoundBusy
 	}
-	defer s.checkinLock.Unlock()
+	defer s.grantLock.Unlock()
 	out := []NewcomerGrant{}
 	first := true
 	for _, st := range s.cfg.Pool.List() {

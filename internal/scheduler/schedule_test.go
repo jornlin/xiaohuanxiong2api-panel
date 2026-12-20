@@ -8,8 +8,8 @@ import (
 
 // TestWakeBroadcast 广播语义：一次 ApplySchedule 必须叫醒所有等待者。
 //
-// 这条是被实测 bug 逼出来的：早先用「容量 1 的 chan + 非阻塞发」，主循环/余额循环/
-// 补签循环三处都在等同一个 token，谁先抢到就吞掉——面板连续两次保存，第二次就没有
+// 这条是被实测 bug 逼出来的：早先用「容量 1 的 chan + 非阻塞发」，主循环/余额循环
+// 都在等同一个 token，谁先抢到就吞掉——面板连续两次保存，第二次就没有
 // 任何循环重排（日志里只有一行「排程已热更新」）。改成 close+换代后每个等待者都能收到。
 func TestWakeBroadcast(t *testing.T) {
 	s := New(Config{})
@@ -44,7 +44,7 @@ func TestWakeBroadcast(t *testing.T) {
 //
 // 覆盖三件事：
 //  1. 两个任务都关着时 Run 停在 wake 上（既不退出也不空转）；
-//  2. ApplySchedule 立刻反映到 Status（面板「下次签到」马上跟着变）；
+//  2. ApplySchedule 立刻反映到 Status（面板「下次保活」马上跟着变）；
 //  3. wake 容量 1 + 非阻塞发：连续改排程不会把面板请求卡住。
 func TestApplyScheduleHot(t *testing.T) {
 	// runBalanceLoop 用到的周期给 0：这个用例不测余额刷新，别起真 ticker。

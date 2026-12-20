@@ -60,7 +60,7 @@ func TestClaimNewcomerNowForcesUpstream(t *testing.T) {
 	}
 }
 
-// TestRunNewcomerNowSkipsDisabled 禁用账号不参与全池领取（与签到同口径）。
+// TestRunNewcomerNowSkipsDisabled 禁用账号不参与全池领取（与保活同口径）。
 func TestRunNewcomerNowSkipsDisabled(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +103,7 @@ func TestRunNewcomerNowSingleFlight(t *testing.T) {
 	s := New(Config{Pool: p, Upstream: up, KeepaliveEnabled: true})
 
 	// 模拟"这一轮领取正在跑"：手动占住那把锁
-	if !s.checkinLock.TryLock() {
+	if !s.grantLock.TryLock() {
 		t.Fatal("测试自己拿不到锁")
 	}
 	if _, err := s.RunNewcomerNow(); !errors.Is(err, ErrRoundBusy) {
@@ -112,7 +112,7 @@ func TestRunNewcomerNowSingleFlight(t *testing.T) {
 	if _, err := s.ClaimNewcomerNow("u-lock"); !errors.Is(err, ErrRoundBusy) {
 		t.Errorf("领取在跑时单号领取应回 ErrRoundBusy，得到 %v", err)
 	}
-	s.checkinLock.Unlock()
+	s.grantLock.Unlock()
 
 	// 放开之后要能正常工作
 	if _, err := s.RunNewcomerNow(); err != nil {

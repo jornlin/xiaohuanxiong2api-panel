@@ -34,7 +34,7 @@ func newTestPanel(t *testing.T) (*Panel, *upstream.Client, *pool.Pool) {
 		case "/bills", "/v2/bills":
 			_, _ = io.WriteString(w, `{"code":0,"data":{"items":[]}}`)
 		case "/api/web/office/v3/setting_info":
-			// 每日积分状态以 setting_info.daily_point_claim 为准（签到状态接口用它）。
+			// 每日积分领取状态以 setting_info.daily_point_claim 为准。
 			_, _ = io.WriteString(w, `{"biz_code":"OK","code":0,"data":{"available_points":120,
 				"daily_point_claim":{"enabled":true,"status":"claimable","points":300,
 				"business_date_timestamp":1797609600000}}}`)

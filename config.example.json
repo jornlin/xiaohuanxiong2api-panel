@@ -28,6 +28,7 @@
     "idle_timeout_seconds": 300,
     "user_agent": "",
     "client_version": "",
+    "client_platform": "",
     "llm_base": "",
     "auth_base": "",
     "points_base": "",
@@ -60,6 +61,7 @@
   "logging": {
     "request_client_info": true,
     "request_archive_enabled": true,
+    "request_archive_dir": "",
     "request_archive_retention_days": 7,
     "request_archive_max_mb": 64
   }

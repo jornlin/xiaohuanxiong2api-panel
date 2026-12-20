@@ -177,7 +177,7 @@ func (p *Panel) accountImport(w http.ResponseWriter, r *http.Request) {
 }
 
 // grantsAll 启动「领新手礼包」后台任务：逐号领一次性新手礼包（桌面端 + 移动端，
-// 各 3000 分）。强制问上游。与单号领礼包共用调度器 checkinLock：遇到 ErrRoundBusy
+// 各 3000 分）。强制问上游。与单号领礼包共用调度器 grantLock：遇到 ErrRoundBusy
 // （单号领取在跑）时该号记为失败并继续，不阻塞整轮。进度走通用进度任务(kind=grants)。
 func (p *Panel) grantsAll(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Scheduler == nil {

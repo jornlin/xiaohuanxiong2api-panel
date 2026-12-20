@@ -365,7 +365,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 // loginPoll 查一次授权结果：未完成 → {done:false}（前端每 3s 再问）；
 // 会话不存在/过期 → 410（前端停止轮询）；完成 → 落盘入池并回 {done:true}。
 //
-// 做成「一次一查」而不是服务端长等：设备流没有回调，verifier 又只能在服务端，
+// 做成「一次一查」而不是服务端长等：授权回调发生在浏览器里，verifier 又只能在服务端，
 // 所以必须有人轮询——让浏览器按固定节拍问，用户什么时候授权完都在下一次问到时收号，
 // 不需要再点一次「我已授权」。
 func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
@@ -568,6 +568,17 @@ func (p *Panel) autoFinishLogin(state string) {
 
 // saveAccount 把一个已确认的凭证落盘并入池（同一 uid 直接覆盖旧文件）。
 func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) {
+	return p.saveAccountOpts(creds, saveAccountOpts{})
+}
+
+// saveAccountOpts 可选开关（JSON 导出的凭证不走入池钩子：密码/礼包终态/积分快照
+// 都来自导出本身，再异步打上游只会多花请求并可能把导出里的终态冲掉）。
+type saveAccountOpts struct {
+	skipAutoPassword  bool
+	skipNewcomerGrant bool
+}
+
+func (p *Panel) saveAccountOpts(creds *auth.Auth, opts saveAccountOpts) (uid, nickname string, err error) {
 	if creds.UID == "" {
 		return "", "", errors.New("上游没有返回用户标识，无法保存账号")
 	}
@@ -610,10 +621,12 @@ func (p *Panel) saveAccount(creds *auth.Auth) (uid, nickname string, err error) 
 	// auths/{uid}.json 的 password 字段），后续续期与面板查看都靠它。异步执行不阻塞入池；
 	// 已有保存密码的号直接跳过（重登不会覆盖旧密码）。上游拒绝重设（已设过密码）时只记日志，
 	// 由面板「填写密码」人工补。
-	p.scheduleAutoPassword(creds.UID)
+	if !opts.skipAutoPassword {
+		p.scheduleAutoPassword(creds.UID)
+	}
 	// 入池后立刻异步领一次性礼包（桌面端/移动端各 3000）：不等下一轮定时任务。
-	// 与单号领礼包共用 checkinLock；遇到 ErrRoundBusy 会退避重试（见下）。
-	if p.cfg.Scheduler != nil {
+	// 与单号领礼包共用调度器 grantLock；遇到 ErrRoundBusy 会退避重试（见下）。
+	if p.cfg.Scheduler != nil && !opts.skipNewcomerGrant {
 		uid := creds.UID
 		go func() {
 			// 入池即领一次性新手礼包：桌面端 + 移动端各 3000 分（另 3000 新人注册礼包由上游

@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,7 +44,7 @@ const (
 	MobileGrantPath = "/login/points/grant"
 	PointsBillsPath = "/bills"
 	// limit 必须给足：流水按时间倒序，重度使用一天几十条 -N 消费记录会把
-	// 今日 +300 的 daily_grant 挤出前 10 条，签到状态就会误判 false。
+	// 今日 +300 的 daily_grant 挤出前 10 条，每日积分领取状态就会误判 false。
 	PointsBillsQuery = "paging.limit=100&type=all&paging.offset=0"
 
 	// 流水查询的现行端点是 **v2**：v1 /points/v1/bills 对 Bearer 令牌一律 403
@@ -74,10 +73,6 @@ const (
 	DefaultClientVersion = "v1.1.0"
 
 	DefaultClientName = "@raccoon/office-desktop"
-
-	// DefaultClientChannel 旧版发的 x-client-channel: official 在 v1.3.1 已不再发送，
-	// 默认不发（保留常量只为兼容/排查）。
-	DefaultClientChannel = "official"
 )
 
 // ErrKind 错误分类，pool 据此决定冷却时长。
@@ -154,17 +149,11 @@ func (e *BusinessError) Error() string { return e.Message }
 // ErrEmptyStream 上游一个字都没吐（可换号重试，但不罚号）。
 var ErrEmptyStream = errors.New("上游返回空流")
 
-// ErrCheckinAlready 今日已领取（上游幂等，不是失败）。
-var ErrCheckinAlready = errors.New("今日已领取")
-
 // ErrCodeExpired 授权码已失效：提示重新发起，不要重试。
 var ErrCodeExpired = errors.New("授权码已失效，请重新发起登录")
 
 // CodeExpired 是上游「授权码失效」的业务码。
 const CodeExpired = 200035
-
-// IsCheckinRateLimited 小浣熊签到没有专用限流码。
-func IsCheckinRateLimited(error) bool { return false }
 
 // 失败分类的判据表（HTTP 与流内共用，别各写一份）。
 //
@@ -272,7 +261,7 @@ func Classify(status int, body string) ErrKind {
 
 // Client 访问小浣熊上游。四个基址都可由配置/测试覆盖。
 type Client struct {
-	// HTTP 用于短 JSON 请求（续期/模型/签到/额度），有总超时兜底。
+	// HTTP 用于短 JSON 请求（续期/模型/额度），有总超时兜底。
 	HTTP *http.Client
 	// StreamHTTP 用于 SSE 流式对话：不设总超时，只用 ResponseHeaderTimeout
 	// 兜底「上游一直不返首字节」的悬挂。
@@ -290,9 +279,11 @@ type Client struct {
 	// config.upstream.community_base / SetCommunityBase 可覆盖。
 	community string
 
-	uaMu           sync.RWMutex
-	userAgent      string
-	clientVersion  string
+	uaMu          sync.RWMutex
+	userAgent     string
+	clientVersion string
+	// clientPlatform 仅保存配置（SetIdentity）；回滚期出站头固定 desktop-windows-x64，
+	// 不参与客户端识别头（见 clientIDHeaders）。
 	clientPlatform string
 
 	catMu   sync.RWMutex
@@ -303,12 +294,12 @@ type Client struct {
 	flights  map[string]*refreshFlight
 
 	// 余额接口熔断：v1 /points/v1/balance 从 2026-11-19 下午起对 Bearer 令牌返回 403。
-	// 每轮签到/刷新都对 30+ 个号重打一次只会持续刺激上游风控，所以 403 后静默 30 分钟，
+	// 每轮刷新都对 30+ 个号重打一次只会持续刺激上游风控，所以 403 后静默 30 分钟，
 	// 期间用最后一次成功快照（没有快照就如实报错）。
 	quotaMu           sync.Mutex
 	quotaBlockedUntil time.Time
 	// billsBlockedUntil v1 /bills 403 后的静默窗口（30 分钟）：v1 余额收紧通常与
-	// v1 流水同批（2026-11-19 实测）。签到与到期推算已全走 v2；继续每号重打 v1
+	// v1 流水同批（2026-11-19 实测）。到期推算已走 v2；继续每号重打 v1
 	// 只是白送请求，还会把网关风控窗口越撑越长。
 	billsBlockedUntil time.Time
 	// v2BillsBlockedUntil v2 /points/v2/bills 403 后的静默窗口（30 分钟）：2026-12-19 实测，
@@ -379,10 +370,9 @@ func (c *Client) SetTimeouts(short, header, idle time.Duration) {
 	c.idleTimeout = idle
 }
 
-// SetIdentity 覆盖出站 User-Agent、客户端版本头与平台头（空 = 用内置默认）。
-//
-// v1.3.1 起版本头不再补 "v" 前缀：客户端直接发 app.getVersion() 的裸版本号（1.3.1）。
-// 平台头为空时按运行主机推导（desktop-macos/windows/linux），见 currentPlatform。
+// SetIdentity 覆盖出站 User-Agent 与客户端版本头（空 = 用内置默认）。
+// clientPlatform 仅保存配置：2026-12-12 回滚后 x-client-platform 固定
+// desktop-windows-x64（见 clientIDHeaders），当前不参与出站头。
 func (c *Client) SetIdentity(userAgent, clientVersion, clientPlatform string) {
 	c.uaMu.Lock()
 	c.userAgent = strings.TrimSpace(userAgent)
@@ -391,7 +381,7 @@ func (c *Client) SetIdentity(userAgent, clientVersion, clientPlatform string) {
 	c.uaMu.Unlock()
 }
 
-// currentVersion 返回 x-client-version 头取值：配置覆盖优先，否则内置默认（1.3.1）。
+// currentVersion 返回 x-client-version 头取值：配置覆盖优先，否则内置 DefaultClientVersion（当前 v1.1.0）。
 func (c *Client) currentVersion() string {
 	c.uaMu.RLock()
 	defer c.uaMu.RUnlock()
@@ -399,32 +389,6 @@ func (c *Client) currentVersion() string {
 		return c.clientVersion
 	}
 	return DefaultClientVersion
-}
-
-// currentPlatform 返回 x-client-platform 头取值：配置覆盖优先，否则按运行主机推导。
-// 取值与 v1.3.1 客户端 resolveDesktopClientPlatform 一致（desktop-macos/windows/linux）。
-func (c *Client) currentPlatform() string {
-	c.uaMu.RLock()
-	p := c.clientPlatform
-	c.uaMu.RUnlock()
-	if p != "" {
-		return p
-	}
-	return PlatformForGOOS(runtime.GOOS)
-}
-
-// PlatformForGOOS 把 Go 的 GOOS 映射成客户端平台标识（与 resolveDesktopClientPlatform 对齐）。
-func PlatformForGOOS(goos string) string {
-	switch goos {
-	case "darwin":
-		return "desktop-macos"
-	case "windows":
-		return "desktop-windows"
-	case "linux":
-		return "desktop-linux"
-	default:
-		return "desktop-linux"
-	}
 }
 
 // SetAgentHosts 覆盖推理网关与鉴权基址（config.upstream.llm_base / auth_base）。

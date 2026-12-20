@@ -76,7 +76,7 @@ func (f *fakeRaccoon) handler() http.Handler {
 		_, _ = io.WriteString(w, `{"code":0,"data":{"items":[]}}`)
 	}
 	mux.HandleFunc("/bills", bills)
-	mux.HandleFunc("/v2/bills", bills) // 签到状态与最近流水已迁到 v2
+	mux.HandleFunc("/v2/bills", bills) // 最近流水已迁到 v2
 	mux.HandleFunc("/refresh", func(w http.ResponseWriter, r *http.Request) {
 		f.refreshCalls++
 		_, _ = io.WriteString(w, `{"code":0,"data":{"access_token":"fresh-access","refresh_token":"fresh-refresh","user_id":"u-1"}}`)

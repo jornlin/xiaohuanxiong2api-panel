@@ -14,8 +14,8 @@ func TestBalanceEpochRestartsOnForce(t *testing.T) {
 	if s.balanceEpoch.Load() == before {
 		t.Fatal("force=true 时 epoch 没有前进：改了间隔不会立即重算")
 	}
-	// 只是改签到时点（force=false 且余额周期不变）：不能把余额刷新的时钟重置掉，
-	// 否则签到时点一保存，余额刷新就被无限推迟。
+	// 只是改保活时点（force=false 且余额周期不变）：不能把余额刷新的时钟重置掉，
+	// 否则保活时点一保存，余额刷新就被无限推迟。
 	mid := s.balanceEpoch.Load()
 	s.ApplySchedule(false, nil, time.Hour, Pace{}, false)
 	if s.balanceEpoch.Load() != mid {

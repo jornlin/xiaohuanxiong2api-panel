@@ -1,4 +1,4 @@
-// account.go 账号侧口径：额度/积分、每日签到、凭证准备（含授权码换票）。
+// account.go 账号侧口径：额度/积分、凭证准备（含授权码换票）、礼包领取。
 //
 // 小浣熊只有一套账号体系：GET {points_base}/balance 给积分（available_points
 // 及各来源分类），每日发放由服务端 00:00 自动入账（bills 流水可查），
@@ -297,8 +297,12 @@ func (c *Client) UserEntUsageDetail(a *auth.Auth) (EntUsage, error) {
 				usage.OwnerID = oid
 				// 企业/组织号的 owner_id 是组织标识，本来就不等于个人 uid；
 				// 只有个人归属（users/缺省）才做串号比对。
+				// 导出 JSON 导入的账号本地 uid 是平台 id（pu-…），而 owner_id 是数字 office uid
+				// （user_info.id），两者以不同 id 指向同一个人；导出档案里记着 owner_id 本身时
+				// 说明两者同源，不做「与 uid 比对」。
+				sameOwner := a != nil && oid == a.OwnerIDValue()
 				if (usage.OwnerType == "" || usage.OwnerType == "users") &&
-					a != nil && a.UID != "" && oid != a.UID {
+					a != nil && a.UID != "" && oid != a.UID && !sameOwner {
 					usage.OwnerMismatch = true
 				}
 			}
@@ -450,7 +454,7 @@ func (c *Client) dailyBatchExpiry(a *auth.Auth) int64 {
 // 真正带到期语义的只有积分流水：每笔 daily_grant 都有自己的 expire_at，上游按「失效时刻
 // 先后」扣减（FEFO），所以「最近会作废的那批」= 所有未过期批次里最早的那个 expire_at。
 //
-// 实测口径（2026-10-21，账号 1000002）：早期批次是当天 23:59:59 过期，10 月下旬起改成
+// 实测口径（2026-10-21）：早期批次是当天 23:59:59 过期，10 月下旬起改成
 // 发放后 6~7 天滚动过期（10-21 发 → 10-27 23:59:59），所以这一列的天数会明显大于「今天」。
 func (c *Client) UserEntUsageDetailWithExpiry(a *auth.Auth) (EntUsage, error) {
 	usage, err := c.UserEntUsageDetail(a)
@@ -458,7 +462,7 @@ func (c *Client) UserEntUsageDetailWithExpiry(a *auth.Auth) (EntUsage, error) {
 		return usage, err
 	}
 	// 只有这里补到期：UserEntUsageDetail 保持「一次余额请求」的廉价口径，
-	// 签到前的紧迫度探询、面板刷新等调用点自己决定要不要多花一次流水请求。
+	// 面板刷新等调用点自己决定要不要多花一次流水请求。
 	expire, points := c.earliestBatchExpiry(a)
 	// v1 流水 403 时这里恒 0：**不能覆盖** UserEntUsageDetail 已经用 v2 流水
 	// （QuotaBuckets）算好的到期时刻，否则「到期」列又被抹空。
@@ -889,7 +893,7 @@ func (c *Client) exchangeCode(code string) (*auth.Auth, error) {
 		ExpiresAt:    auth.JWTExpiry(access),
 	}}
 	// 授权码换票的响应里带 user_id，但那是**平台 id**（pu-…，iam 域的），不是 office 域的
-	// 用户 id——同一个人在 token 导入路径里存的是 1000002/1000003 这种 office id，两条路
+	// 用户 id——同一个人在 token 导入路径里存的是 1000001/1000002 这种 office id，两条路
 	// 用不同 id 会让同一个号在池子里出现两行。所以这里以 user_info 的 id 为准，
 	// 换票响应里的 user_id 只当兜底。
 	account.UID = orDefault(text(data, "user_id", "uid", "userId"), auth.JWTUserID(access))
@@ -1149,16 +1153,17 @@ func (c *Client) webAuthHeader(a *auth.Auth) map[string]string {
 	return h
 }
 
-// clientIDHeaders 复刻 v1.3.1 桌面客户端的识别头：上游网关按客户端渠道做风控。
+// clientIDHeaders 复刻 v1.1.0 桌面客户端的识别头：上游网关按客户端渠道做风控。
 //
-// 对齐要点（相对 v1.1.0）：
-//   - name 改为 package.json 的 clientName "raccoon-work"（旧值 @raccoon/office-desktop 已过时）
-//   - version 改为裸版本号（1.3.1，不再带 v）
-//   - platform 改为按运行主机推导/配置覆盖（desktop-macos/windows/linux），不再写死 windows-x64
-//   - 不再发送 x-client-channel（v1.3.1 已移除该头）
-//   - 补发 X-Raccoon-Language（客户端全局带，值 zh/en）
+// 2026-12-12 实测 v1.3.1 的新头组合（raccoon-work + 裸版本号 + 无 channel）触发
+// 200109「非官方客户端」风控，多账号被临时限制，故回滚为 v1.1.0 的稳定头组合：
+//   - x-client-name @raccoon/office-desktop
+//   - x-client-platform desktop-windows-x64（写死，不按主机推导/配置）
+//   - x-client-version v1.1.0（可被 config.upstream.client_version 覆盖）
+//   - x-client-channel official
+//   - X-Raccoon-Language zh
 //
-// 三项均可被 config.upstream（client_version/client_platform）覆盖。
+// 不要随意改这些出站头：与登录时的客户端指纹不一致会立刻触发 200109。
 func (c *Client) clientIDHeaders() map[string]string {
 	h := map[string]string{
 		"x-client-name": DefaultClientName,
