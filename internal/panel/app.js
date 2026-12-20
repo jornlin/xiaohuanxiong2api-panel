@@ -4336,9 +4336,6 @@ function grantsMsg(gs) {
     }
     // 换设备ID：生成新的 UUID4 并落盘（旧设备 ID 作废，后续登录使用新设备身份）。
     if (a === 'device-rotate') {
-      const acc = ((overviewData && overviewData.accounts) || []).find(x => String(x.uid) === String(u));
-      const cur = (acc && acc.device_id) || '';
-      if (!confirm('确认更换该账号的设备 ID？\n当前：' + (cur || '未分配') + '\n将生成新的 UUID 并立即落盘，旧设备 ID 作废。')) return;
       b.disabled = true;
       try {
         const r = await api('accounts/' + encodeURIComponent(u) + '/device/rotate', { method: 'POST', body: '{}' });
