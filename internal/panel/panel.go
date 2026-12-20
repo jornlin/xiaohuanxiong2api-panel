@@ -184,6 +184,7 @@ func New(cfg Config) *Panel {
 	// 账号专属设备标识（一账号一设备，生成后固定；上游按设备绑定活跃会话）。
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/device", p.withAuth(p.accountDeviceSet))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/device/rotate", p.withAuth(p.accountDeviceRotate))
 	p.mux.HandleFunc("POST /panel/api/accounts/import", p.withAuth(p.accountImport))
 	// 导出 JSON 批量导入（2026-12-20）：客户端导出的账号 JSON / 数组 / {"accounts":[…]}，
 	// 原样落盘全部有用字段（密码/设备/注册资料/邀请归因/积分快照/原始导出）并直接入池。

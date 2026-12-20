@@ -2,6 +2,7 @@ package panel
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
@@ -87,6 +88,41 @@ func (p *Panel) accountDeviceSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device_id": req.DeviceID, "unchanged": false})
+}
+
+// accountDeviceRotate 生成一个新的设备标识并立即落盘（面板「换设备ID」按钮）。
+//
+// 与 accountDeviceSet 不同：这里明确允许更换现有设备标识，生成的是全新的 UUID4，
+// 不会与其他账号复用。调用方需确认该账号当前没有依赖旧设备身份的在线会话。
+//
+// POST /panel/api/accounts/{uid}/device/rotate
+func (p *Panel) accountDeviceRotate(w http.ResponseWriter, r *http.Request) {
+	uid, ok := p.uidFrom(w, r)
+	if !ok {
+		return
+	}
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	id := newDeviceID()
+	if id == "" {
+		writeErr(w, http.StatusInternalServerError, "生成设备标识失败")
+		return
+	}
+	old := a.DeviceIDValue()
+	if err := a.SetDeviceIDAndSave(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, "设备标识落盘失败: "+err.Error())
+		return
+	}
+	log.Printf("panel: rotate device uid=%s %s -> %s", uid, old, id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"uid":           uid,
+		"old_device_id": old,
+		"device_id":     id,
+	})
 }
 
 // isUUID 粗校验 8-4-4-4-12 十六进制。

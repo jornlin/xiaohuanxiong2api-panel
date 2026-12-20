@@ -650,22 +650,30 @@ function renderAccounts(list) {
       else if (a.claimable === true) st.push(tag('ok', '可领积分'));
     }
     if (!a.disabled && taskState[uid]) st.push(taskTags(taskState[uid]));
+    // 常用操作直接摆在操作栏；低频 / 危险动作留在 ⋯ 菜单里。
+    const acts = [
+      // 整轮串行刷新期间禁用单号刷新：两条请求叠在一起正是要避免的「并发打上游」。
+      '<button class="xs" data-a="balance" data-u="' + esc(uid) + '"' +
+        ((balJob && balJob.running) ? ' disabled title="全池刷新进行中，结束后再单独刷新"' : '') +
+        '>刷新</button>',
+      '<button class="xs ghost" data-a="refresh" data-u="' + esc(uid) + '" title="单号刷 token（只动这一个号）">刷 token</button>',
+      (a.has_password
+        ? '<button class="xs ghost" data-a="renew-password" data-u="' + esc(uid) + '" title="用已保存的密码登录，换一张新的 30 天 IAM token">密码续期</button>'
+        : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>'),
+      '<button class="xs ghost" data-a="device-rotate" data-u="' + esc(uid) + '" title="更换设备 ID：生成新的 UUID 并落盘">换设备ID</button>',
+    ];
+    if (a.cooling) acts.push('<button class="xs ghost" data-a="clear-cooldown" data-u="' + esc(uid) + '">解除冷却</button>');
+    acts.push(a.disabled
+      ? '<button class="xs ghost" data-a="enable" data-u="' + esc(uid) + '" title="重新启用该账号，让它参与选号">启用</button>'
+      : '<button class="xs ghost danger" data-a="disable" data-u="' + esc(uid) + '" title="禁用后该账号不再参与选号">禁用</button>');
     const more = [
       '<button class="xs ghost" data-a="grants" data-u="' + esc(uid) + '">领新手礼包</button>',
-      '<button class="xs ghost" data-a="refresh" data-u="' + esc(uid) + '">刷 token</button>',
-      (a.has_password
-        ? '<button class="xs ghost" data-a="renew-password" data-u="' + esc(uid) + '" title="用已保存的密码密码登录，换一张新的 30 天 IAM token">密码续期</button>'
-        : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>' +
-          '<button class="xs ghost" data-a="auto-password" data-u="' + esc(uid) + '" title="自动初始化登录密码（随机密码 → 设密码 → 立即密码登录换新票 → 保存），与入池自动设密码同一条链路">自动设密码</button>') +
+      (a.has_password ? '' : '<button class="xs ghost" data-a="auto-password" data-u="' + esc(uid) + '" title="自动初始化登录密码（随机密码 → 设密码 → 立即密码登录换新票 → 保存），与入池自动设密码同一条链路">自动设密码</button>'),
       '<button class="xs ghost" data-a="password" data-u="' + esc(uid) + '" title="该账号之前已设过密码：填写原密码（会先用密码登录校验有效性，成功后保存并续期）">填写密码</button>',
       '<button class="xs ghost" data-a="cred" data-u="' + esc(uid) + '">查看凭证</button>',
+      '<div class="menu-sep"></div>',
+      '<button class="xs ghost danger" data-a="remove" data-u="' + esc(uid) + '">移除账号</button>',
     ];
-    if (a.cooling) more.push('<button class="xs ghost" data-a="clear-cooldown" data-u="' + esc(uid) + '">解除冷却</button>');
-    more.push('<div class="menu-sep"></div>');
-    more.push(a.disabled
-      ? '<button class="xs ghost" data-a="enable" data-u="' + esc(uid) + '">启用账号</button>'
-      : '<button class="xs ghost danger" data-a="disable" data-u="' + esc(uid) + '">禁用账号</button>');
-    more.push('<button class="xs ghost danger" data-a="remove" data-u="' + esc(uid) + '">移除账号</button>');
     return '<tr class="' + cls + '" data-uid="' + esc(uid) + '">' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="wtxt"><div class="nm">' + (a.realm !== 'cn' ? '<span class="tag mute">国际</span> ' : '') + esc(a.nickname || uid) + '</div>' +
@@ -683,10 +691,7 @@ function renderAccounts(list) {
       '<td class="num" style="color:var(--ink-3)">' + ago(a.last_success) + '</td>' +
       '<td class="pwcell" style="white-space:nowrap">' + pwCell(a) + '</td>' +
       '<td class="c-acts"><div class="acts">' +
-        // 整轮串行刷新期间禁用单号刷新：两条请求叠在一起正是要避免的「并发打上游」。
-        '<button class="xs" data-a="balance" data-u="' + esc(uid) + '"' +
-          ((balJob && balJob.running) ? ' disabled title="全池刷新进行中，结束后再单独刷新"' : '') +
-          '>刷新</button>' +
+        acts.join('') +
         '<details class="menu rowmenu"><summary class="xs more">⋯</summary><div class="menu-pop">' +
           more.join('') + '</div></details>' +
       '</div></td></tr>';
@@ -4225,6 +4230,19 @@ function grantsMsg(gs) {
         const d = await api('accounts/' + encodeURIComponent(u) + '/json');
         alert('盘上这份凭证（脱敏）：\n' + JSON.stringify(d, null, 2));
       } catch (e) { toast(e.message, 'err'); }
+      return;
+    }
+    // 换设备ID：生成新的 UUID4 并落盘（旧设备 ID 作废，后续登录使用新设备身份）。
+    if (a === 'device-rotate') {
+      const acc = ((overviewData && overviewData.accounts) || []).find(x => String(x.uid) === String(u));
+      const cur = (acc && acc.device_id) || '';
+      if (!confirm('确认更换该账号的设备 ID？\n当前：' + (cur || '未分配') + '\n将生成新的 UUID 并立即落盘，旧设备 ID 作废。')) return;
+      b.disabled = true;
+      try {
+        const r = await api('accounts/' + encodeURIComponent(u) + '/device/rotate', { method: 'POST', body: '{}' });
+        toast('设备 ID 已更换为 ' + r.device_id, 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+      finally { b.disabled = false; loadOverview(true); }
       return;
     }
     b.disabled = true;

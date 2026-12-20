@@ -267,6 +267,7 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 |---|---|
 | `GET /panel/api/accounts/{uid}/device` | 取该号设备 ID，缺失则生成 UUID4 并落盘 |
 | `POST /panel/api/accounts/{uid}/device` | 回写（幂等；**拒绝覆盖已绑定的不同 ID**） |
+| `POST /panel/api/accounts/{uid}/device/rotate` | 手动更换：生成全新 UUID4 并落盘（面板「换设备ID」按钮） |
 
 在日常对话请求路径上这条不生效（网关不切换设备身份），只有「把凭证装进官方客户端」这类操作才需要遵守。
 
