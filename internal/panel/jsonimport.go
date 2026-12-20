@@ -71,7 +71,6 @@ type jsonAccountFile struct {
 
 type jsonPoints struct {
 	AvailablePoints       int64  `json:"available_points"`
-	DailyPoints           int64  `json:"daily_points"`
 	MonthlyPoints         int64  `json:"monthly_points"`
 	RewardPoints          int64  `json:"reward_points"`
 	TopupPoints           int64  `json:"topup_points"`

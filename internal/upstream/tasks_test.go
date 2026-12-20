@@ -203,7 +203,4 @@ func TestClaimDesktopGrantReportsGranted(t *testing.T) {
 	if !granted {
 		t.Error("granted=true 没如实回报")
 	}
-	if a.CheckedInToday() {
-		t.Error("一次性礼包不该顺手记「今天已签」")
-	}
 }

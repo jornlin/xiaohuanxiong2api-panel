@@ -150,7 +150,7 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 4. 密码 + 新票写回 `auths/<uid>.json`（0600，明文 `password` 字段，后续自动续期与面板「小眼睛」查看都靠它）
 
 边界：账号之前**已经设过密码**（上游 `password_status=set`）时上游拒绝重设 → 不改密码、只记日志，
-面板「密码」列显示未设置，需人工用 ✎「填写密码」补；token 已过期/缺手机号的号跳过。
+面板「密码」列显示未设置（齿轮一键设置会提示上游已设过密码），此时用 ⋯ 菜单「填写密码」输入原密码补齐；token 已过期/缺手机号的号跳过。
 重新登录同 uid 时 `saveAccount` 先继承旧凭证里的 `password/phone/device_id/invited_by`
 （不会用新票把旧密码冲掉）。调度器 `runPasswordRenewLoop` 每小时还会兜底扫一遍：
 没保存密码且 token 仍有效的号自动补设（与入池同一条链路）。
@@ -234,8 +234,7 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 | 面板怎么做 | 账号行显示「积分已领 / 可领积分」标签（来自 `setting_info.daily_point_claim`）；点工具栏「官网领积分 ↗」去官网手动领 |
 | 离线怎么做 | 把凭证注入官方客户端、用 CDP 真实鼠标轨迹点击「领取积分」（一账号一设备 ID，见下） |
 
-> 旧的签到任务（整点签到轮、`POST /panel/api/checkin`、单号签到、`checkin_status`）已于 2026-12-20 彻底删除：
-> 上游每日积分改为手动领取后签到不再触发任何发放，且 v2 积分流水 403 让签到状态查询失效。
+> 签到链路（`/panel/api/checkin` 等）已随每日积分改手动领取而删除。
 
 ### IAM token 续期（2026-12-19 起）
 
@@ -247,13 +246,14 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 
 面板：
 
-- 账号表「密码」列（可排序，默认已设在前）：已保存 → `••••••` + 眼睛（`GET /panel/api/accounts/{uid}/password` 按需取明文，5 秒轮询不重置展开态）；未保存 → ✎（`POST /panel/api/accounts/{uid}/password` 校验并保存）
+- 账号表「密码」列（可排序，默认已设在前）：已保存 → `••••••` + 眼睛（`GET /panel/api/accounts/{uid}/password` 按需取明文，5 秒轮询不重置展开态）；未保存 → 齿轮（`POST /panel/api/accounts/{uid}/auto-password` 一键设随机密码并续期）；密码登录返回了不同账号 → `⚠ 密码不一致` 红标 + ✎ 重新填写（`POST /panel/api/accounts/{uid}/password` 校验并保存）
 - 「设密码续期」`POST /panel/api/accounts/{uid}/set-password`（随机密码 → 设密码 → 立刻密码登录续期）
 - 「密码续期」`POST /panel/api/accounts/{uid}/renew-password`（用已保存密码续期）
 - 「批量设密码」`POST /panel/api/accounts/renew-all`（后台进度任务 kind=renew：有密码的续期；无密码且 token 有效的设密码续期；其余列 manual）
 - 「自动设密码」`POST /panel/api/accounts/{uid}/auto-password`（单号：未保存密码则设随机密码+立即密码登录，已保存则直接返回）与 `POST /panel/api/accounts/auto-password-all`（后台进度任务 kind=autopw：全池只给未保存密码的有效号补设；已保存的跳过；与 renew 互斥）
 - 入池自动设密码：`saveAccount` 入池后异步走同一套 `autoInitAccountPassword`（见上）
 - 调度器 `runPasswordRenewLoop`：启动即扫 + 每小时扫——已保存密码且 token 剩余 <7 天的号自动密码登录续期；**没保存密码且 token 仍有效的号自动设密码**（`RunAutoPasswordInit` 兜底）；请求前预刷新（`handler.renewTokenIfNeeded`）也走密码登录
+- 密码续期的「需人工」名单在进度条下方可展开（逐号 uid + 原因），可一键定位到账号行；密码登录返回不同账号时旧凭证不覆盖，并在账号文件记 `password_mismatch`，列表密码列红标、可筛选，重新填写成功后自动清除
 
 ### 批量任务进度条（2026-12-19 起）
 
@@ -290,7 +290,7 @@ registration_entry, registration_source}` 与 `inviter_user_id`），写死在�
 |---|---|
 | `GET /panel/api/accounts/{uid}/device` | 取该号设备 ID，缺失则生成 UUID4 并落盘 |
 | `POST /panel/api/accounts/{uid}/device` | 回写（幂等；**拒绝覆盖已绑定的不同 ID**） |
-| `POST /panel/api/accounts/{uid}/device/rotate` | 手动更换：生成全新 UUID4 并落盘（面板「换设备ID」按钮） |
+| `POST /panel/api/accounts/{uid}/device/rotate` | 手动更换：生成全新 UUID4 并落盘（面板「换设备ID」按钮，点击直接生效） |
 
 在日常对话请求路径上这条不生效（网关不切换设备身份），只有「把凭证装进官方客户端」这类操作才需要遵守。
 

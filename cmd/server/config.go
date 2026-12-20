@@ -78,9 +78,6 @@ type Config struct {
 		UserAgent string `json:"user_agent"`
 		// ClientVersion 覆盖出站 x-client-version 指纹头（空 = 内置 DefaultClientVersion，当前 v1.1.0）。
 		ClientVersion string `json:"client_version"`
-		// ClientPlatform 配置项保留（兼容），但回滚期出站头固定 desktop-windows-x64，
-		// 不参与 x-client-platform（v1.3.1 的 desktop-* 命名会触发风控）。
-		ClientPlatform string `json:"client_platform"`
 		// LLMBase / AuthBase 是小浣熊的推理网关与鉴权基址（热生效），留空回落内置常量。
 		LLMBase  string `json:"llm_base"`
 		AuthBase string `json:"auth_base"`
@@ -121,7 +118,7 @@ type Config struct {
 		// 每日赠送/限时积分优先：有每日额度时选号显著加权（避免先花永久积分）。
 		// 拆分来自 v1 balance；拿不到快照时该策略自动失效，不会误伤选号。
 		PreferDailyQuota bool  `json:"prefer_daily_quota"` // true
-		DailyTailPoints  int64 `json:"daily_tail_points"`  // 500：每日剩到该值以下不再优先
+		DailyTailPoints  int64 `json:"daily_tail_points"`  // 0：每日剩到该值以下不再优先
 	} `json:"pool"`
 
 	SessionSticky struct {

@@ -530,12 +530,6 @@ func parseRFC3339(s string) int64 {
 	return t.Unix()
 }
 
-// CreditPackages 是 BalancePackages 的老签名（credits, total, expire）。
-func (c *Client) CreditPackages(a *auth.Auth) ([]CreditPackage, int64, int64, error) {
-	packs, usage, err := c.BalancePackages(a)
-	return packs, usage.Remain, usage.Expire, err
-}
-
 // 东八区时区（上游每日批次按北京时间 00:00 切日）。
 var shanghaiTZ = func() *time.Location {
 	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {

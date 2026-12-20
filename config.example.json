@@ -28,7 +28,6 @@
     "idle_timeout_seconds": 300,
     "user_agent": "",
     "client_version": "",
-    "client_platform": "",
     "llm_base": "",
     "auth_base": "",
     "points_base": "",

@@ -6,8 +6,6 @@
 //     limit_reached / sold_out / login_required / ended）
 //   - POST /activities/{code}/shop/exchanges  兑换 {item_code, request_id}
 //     → {activity_code, item_code, reward_order_id, delivery_status}
-//   - GET  /user/latest-shipping-address       最近收货地址（实物）
-//   - PUT  /reward-orders/{id}/address         填/改奖励单收货地址
 //
 // 幂等：request_id 是幂等键（同一 item_code 重试必须复用同一个 request_id），
 // 成功兑换扣坚果不可撤销；错误码 biz_code：shop_nut_not_enough / shop_item_limit_reached /
@@ -15,7 +13,6 @@
 package upstream
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
@@ -105,20 +102,4 @@ func (c *Client) ChallengeShopExchange(a *auth.Auth, itemCode, requestID string)
 		RewardOrderID:  nonNegative(data["reward_order_id"]),
 		DeliveryStatus: nonNegative(data["delivery_status"]),
 	}, nil
-}
-
-// ChallengeLatestShippingAddress 最近收货地址（GET /user/latest-shipping-address）。
-func (c *Client) ChallengeLatestShippingAddress(a *auth.Auth) (map[string]any, error) {
-	raw, err := c.communityCall(http.MethodGet, "/user/latest-shipping-address", a, nil)
-	if err != nil {
-		return nil, err
-	}
-	return asMap(raw), nil
-}
-
-// ChallengeUpdateRewardAddress 填/改奖励单收货地址（PUT /reward-orders/{id}/address）。
-// body 结构由上游定义（收货人/电话/地区/详细地址），这里原样透传。
-func (c *Client) ChallengeUpdateRewardAddress(a *auth.Auth, orderID int64, body map[string]any) error {
-	_, err := c.communityCall(http.MethodPut, fmt.Sprintf("/reward-orders/%d/address", orderID), a, body)
-	return err
 }

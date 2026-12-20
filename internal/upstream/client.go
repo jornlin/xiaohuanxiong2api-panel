@@ -282,9 +282,6 @@ type Client struct {
 	uaMu          sync.RWMutex
 	userAgent     string
 	clientVersion string
-	// clientPlatform 仅保存配置（SetIdentity）；回滚期出站头固定 desktop-windows-x64，
-	// 不参与客户端识别头（见 clientIDHeaders）。
-	clientPlatform string
 
 	catMu   sync.RWMutex
 	catalog []ModelInfo
@@ -371,13 +368,10 @@ func (c *Client) SetTimeouts(short, header, idle time.Duration) {
 }
 
 // SetIdentity 覆盖出站 User-Agent 与客户端版本头（空 = 用内置默认）。
-// clientPlatform 仅保存配置：2026-12-12 回滚后 x-client-platform 固定
-// desktop-windows-x64（见 clientIDHeaders），当前不参与出站头。
-func (c *Client) SetIdentity(userAgent, clientVersion, clientPlatform string) {
+func (c *Client) SetIdentity(userAgent, clientVersion string) {
 	c.uaMu.Lock()
 	c.userAgent = strings.TrimSpace(userAgent)
 	c.clientVersion = strings.TrimSpace(clientVersion)
-	c.clientPlatform = strings.TrimSpace(clientPlatform)
 	c.uaMu.Unlock()
 }
 
@@ -412,13 +406,6 @@ func (c *Client) AgentHosts() (llm, authBase string) {
 	c.hostMu.RLock()
 	defer c.hostMu.RUnlock()
 	return c.llm, c.auth
-}
-
-// Origins 返回积分与主站基址（面板展示用）。
-func (c *Client) Origins() (points, origin string) {
-	c.hostMu.RLock()
-	defer c.hostMu.RUnlock()
-	return c.points, c.origin
 }
 
 func (c *Client) llmBase() string {

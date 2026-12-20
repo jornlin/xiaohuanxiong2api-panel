@@ -330,13 +330,10 @@ type accountRow struct {
 	// DeviceID 是该账号专属的小浣熊设备标识（一账号一设备，生成后固定）。
 	// 上游按设备绑定活跃会话，两个号共用同一设备 ID 会互相顶下线（实测 2026-12-13）。
 	DeviceID string `json:"device_id,omitempty"`
-	// 积分细分（刷新时从 bills 流水 + setting_info 落盘）。
-	DailyPoints     int64 `json:"daily_points,omitempty"`     // 未过期的每日积分（7 天有效）
-	PermanentPoints int64 `json:"permanent_points,omitempty"` // 永久积分
-	ClaimedToday    bool  `json:"claimed_today,omitempty"`    // 今日每日积分已领
-	Claimable       bool  `json:"claimable,omitempty"`        // 今日仍可领
-	ClaimKnown      bool  `json:"claim_known,omitempty"`      // 上面两个是否可信
-	DailyExpireAt   int64 `json:"daily_expire_at,omitempty"`  // 最早到期（Unix 毫秒）
+	// 今日每日积分领取状态（setting_info.daily_point_claim，仅当天有效）。
+	ClaimedToday bool `json:"claimed_today,omitempty"` // 今日每日积分已领
+	Claimable    bool `json:"claimable,omitempty"`     // 今日仍可领
+	ClaimKnown   bool `json:"claim_known,omitempty"`   // 上面两个是否可信
 	// TokenExpiresAt access token 到期时刻（Unix 秒）。与 Status.Expire（积分包到期）不是
 	// 一回事：那个是「积分什么时候作废」，这个是「这张票还能用多久」。
 	TokenExpiresAt int64 `json:"token_expires_at,omitempty"`
@@ -373,15 +370,12 @@ func (p *Panel) writeOverview(w http.ResponseWriter, extra map[string]any) {
 			rows[i].DeviceID = a.DeviceIDValue()
 			rows[i].HasPassword = a.PasswordValue() != ""
 			rows[i].PasswordMismatch, rows[i].PasswordMismatchAt = a.PasswordMismatchInfo()
-			rows[i].DailyPoints = a.DailyPoints
-			rows[i].PermanentPoints = a.PermanentPoints
 			// 领取状态只在「今天观测过」时展示：跨天后的旧快照不能冒充今日状态。
 			if a.ClaimKnownToday() {
 				rows[i].ClaimedToday = a.ClaimedToday
 				rows[i].Claimable = a.Claimable
 				rows[i].ClaimKnown = true
 			}
-			rows[i].DailyExpireAt = a.DailyExpireAt
 			// 字段口径是 Unix 秒，但凭证文件里的 exp 历史上存过毫秒；按量级归一，
 			// 否则前端会算出「2000 万天后到期」这种明显错的行。
 			if v := a.ExpiresAtValue(); v > 1e12 {

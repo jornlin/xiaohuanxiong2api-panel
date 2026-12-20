@@ -3,7 +3,7 @@
 // 一个账号一个 JSON（auths/<uid>.json，0600）：
 //
 //	{"access_token":"eyJ…","refresh_token":"eyJ…","expires_at":1792369369000,
-//	 "uid":"…","nickname":"小浣熊-1","credit":1234,"checked_in":"2026-10-20"}
+//	 "uid":"…","nickname":"小浣熊-1","credit":1234}
 //
 // access/refresh 都是上游直给的 JWT；上行每次续期都会轮换 refresh_token，
 // 所以新票**必须**落盘才算真到手（见 SaveAtomic）。
@@ -41,7 +41,7 @@ const MaxTokenLength = 8192
 
 // Auth 归一化后的账号凭证。
 //
-// 并发模型：mu 保护可变字段（AccessToken/RefreshToken/ExpiresAt/Credit/CheckedIn），
+// 并发模型：mu 保护可变字段（AccessToken/RefreshToken/ExpiresAt/Credit），
 // 写路径（upstream 续期）持写锁整段执行，读路径持读锁取快照。
 type Auth struct {
 	Data
@@ -89,19 +89,13 @@ type Data struct {
 	PasswordMismatchAt string `json:"password_mismatch_at,omitempty"`
 
 	// 额度是最近一次查询的快照（面板展示用），随账号文件一起持久化。
-	Credit    int64  `json:"credit"`
-	CreditAt  string `json:"credit_at,omitempty"`
-	CheckedIn string `json:"checked_in,omitempty"`
+	Credit   int64  `json:"credit"`
+	CreditAt string `json:"credit_at,omitempty"`
 
-	// 积分细分快照（来自 bills 流水 + setting_info，刷新时更新并落盘）：
-	// 每日积分（领取后 7 天有效）、永久积分、最早到期时刻、今日领取状态。
-	DailyPoints     int64  `json:"daily_points,omitempty"`
-	PermanentPoints int64  `json:"permanent_points,omitempty"`
-	DailyExpireAt   int64  `json:"daily_expire_at,omitempty"`
-	ClaimedToday    bool   `json:"claimed_today,omitempty"`
-	Claimable       bool   `json:"claimable,omitempty"`
-	ClaimKnown      bool   `json:"claim_known,omitempty"`
-	PointsAt        string `json:"points_at,omitempty"`
+	// 今日每日积分领取状态（setting_info.daily_point_claim；claims_at 当天有效）。
+	ClaimedToday bool `json:"claimed_today,omitempty"`
+	Claimable    bool `json:"claimable,omitempty"`
+	ClaimKnown   bool `json:"claim_known,omitempty"`
 	// ClaimsAt 最近一次从 setting_info.daily_point_claim 刷新每日积分领取状态的日期（YYYY-MM-DD）。
 	// 跨天后 claim_known 视为过期（面板会重新查）。
 	ClaimsAt string `json:"claims_at,omitempty"`
@@ -460,13 +454,6 @@ func (a *Auth) SetCredit(credit int64) {
 	a.mu.Unlock()
 }
 
-// MarkCheckedIn 记一次每日领取成功（保留供历史凭证读取，新流程不再写入）。
-func (a *Auth) MarkCheckedIn() {
-	a.mu.Lock()
-	a.CheckedIn = time.Now().Format("2006-01-02")
-	a.mu.Unlock()
-}
-
 // ClaimKnownToday 报告每日积分领取状态是否已知且为今天观测的。
 func (a *Auth) ClaimKnownToday() bool {
 	a.mu.RLock()
@@ -484,14 +471,7 @@ func (a *Auth) SetClaimState(claimed, claimable bool) {
 	a.mu.Unlock()
 }
 
-// CheckedInToday 报告今天是否已签到（保留供历史凭证兼容）。
-func (a *Auth) CheckedInToday() bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.CheckedIn == time.Now().Format("2006-01-02")
-}
-
-// grantToday 返回东八区今天的日期串（与 CheckedIn 同口径）。
+// grantToday 返回东八区今天的日期串（与上游每日积分发放日同口径）。
 func grantToday() string {
 	// 与上游「今天」同口径：固定东八区（进程时区可能是 UTC，不能依赖本地 TZ）。
 	return time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
@@ -667,18 +647,13 @@ func (a *Auth) snapshotLocked() Data {
 		PasswordMismatchAt: a.PasswordMismatchAt,
 		Credit:             a.Credit,
 		CreditAt:           a.CreditAt,
-		CheckedIn:          a.CheckedIn,
 		DesktopGrantAt:     a.DesktopGrantAt,
 		MobileGrantAt:      a.MobileGrantAt,
 		DesktopGranted:     a.DesktopGranted,
 		MobileGranted:      a.MobileGranted,
-		DailyPoints:        a.DailyPoints,
-		PermanentPoints:    a.PermanentPoints,
-		DailyExpireAt:      a.DailyExpireAt,
 		ClaimedToday:       a.ClaimedToday,
 		Claimable:          a.Claimable,
 		ClaimKnown:         a.ClaimKnown,
-		PointsAt:           a.PointsAt,
 		ClaimsAt:           a.ClaimsAt,
 
 		RegisterTime:          a.RegisterTime,
@@ -847,20 +822,15 @@ func Parse(raw []byte) (*Auth, error) {
 		Password       string `json:"password"`
 		Credit         int64  `json:"credit"`
 		CreditAt       string `json:"credit_at"`
-		CheckedIn      string `json:"checked_in"`
 		DesktopGrantAt string `json:"desktop_grant_at"`
 		MobileGrantAt  string `json:"mobile_grant_at"`
 		DesktopGranted bool   `json:"desktop_granted"`
 		MobileGranted  bool   `json:"mobile_granted"`
-		// 积分细分快照（bills + setting_info 计算，刷新时落盘）
-		DailyPoints     int64  `json:"daily_points"`
-		PermanentPoints int64  `json:"permanent_points"`
-		DailyExpireAt   int64  `json:"daily_expire_at"`
-		ClaimedToday    bool   `json:"claimed_today"`
-		Claimable       bool   `json:"claimable"`
-		ClaimKnown      bool   `json:"claim_known"`
-		PointsAt        string `json:"points_at"`
-		ClaimsAt        string `json:"claims_at"`
+		// 今日每日积分领取状态（setting_info.daily_point_claim，刷新时落盘）
+		ClaimedToday bool   `json:"claimed_today"`
+		Claimable    bool   `json:"claimable"`
+		ClaimKnown   bool   `json:"claim_known"`
+		ClaimsAt     string `json:"claims_at"`
 
 		// 导出档案字段（见 Data 同名注释）。
 		RegisterTime          string          `json:"register_time"`
@@ -906,32 +876,27 @@ func Parse(raw []byte) (*Auth, error) {
 		return nil, errors.New("access_token 过长")
 	}
 	a := &Auth{Data: Data{
-		AccessToken:     access,
-		RefreshToken:    stripBearer(in.RefreshToken),
-		ExpiresAt:       millisOf(in.ExpiresAt),
-		UID:             firstNonEmpty(in.UID, in.UserID),
-		Nickname:        firstNonEmpty(in.Nickname, in.Name),
-		Email:           in.Email,
-		Phone:           in.Phone,
-		NationCode:      in.NationCode,
-		InvitedBy:       in.InvitedBy,
-		DeviceID:        in.DeviceID,
-		Password:        in.Password,
-		Credit:          in.Credit,
-		CreditAt:        in.CreditAt,
-		CheckedIn:       in.CheckedIn,
-		DesktopGrantAt:  in.DesktopGrantAt,
-		MobileGrantAt:   in.MobileGrantAt,
-		DesktopGranted:  in.DesktopGranted,
-		MobileGranted:   in.MobileGranted,
-		DailyPoints:     in.DailyPoints,
-		PermanentPoints: in.PermanentPoints,
-		DailyExpireAt:   in.DailyExpireAt,
-		ClaimedToday:    in.ClaimedToday,
-		Claimable:       in.Claimable,
-		ClaimKnown:      in.ClaimKnown,
-		PointsAt:        in.PointsAt,
-		ClaimsAt:        in.ClaimsAt,
+		AccessToken:    access,
+		RefreshToken:   stripBearer(in.RefreshToken),
+		ExpiresAt:      millisOf(in.ExpiresAt),
+		UID:            firstNonEmpty(in.UID, in.UserID),
+		Nickname:       firstNonEmpty(in.Nickname, in.Name),
+		Email:          in.Email,
+		Phone:          in.Phone,
+		NationCode:     in.NationCode,
+		InvitedBy:      in.InvitedBy,
+		DeviceID:       in.DeviceID,
+		Password:       in.Password,
+		Credit:         in.Credit,
+		CreditAt:       in.CreditAt,
+		DesktopGrantAt: in.DesktopGrantAt,
+		MobileGrantAt:  in.MobileGrantAt,
+		DesktopGranted: in.DesktopGranted,
+		MobileGranted:  in.MobileGranted,
+		ClaimedToday:   in.ClaimedToday,
+		Claimable:      in.Claimable,
+		ClaimKnown:     in.ClaimKnown,
+		ClaimsAt:       in.ClaimsAt,
 
 		RegisterTime:          in.RegisterTime,
 		LoginAt:               in.LoginAt,

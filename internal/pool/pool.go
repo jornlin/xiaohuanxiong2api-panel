@@ -144,7 +144,7 @@ type entry struct {
 	ownerType          string
 	ownerID            string
 	ownerMismatch      bool
-	// creditsTotal 是上游总额（分母），只由余额查询路径写；见 SetCredits。
+	// creditsTotal 是上游总额（分母），只由 SetBalance 写。
 	creditsTotal int64
 	expire       int64
 	// expireCredits = expire 那一刻会作废的积分额（只算每日批次，见 SetExpireCredits）。
@@ -845,28 +845,6 @@ func (p *Pool) Release(uid string) {
 	}
 }
 
-// SetCredits 更新账号积分（不动总额：分母只由余额查询路径 SetCreditsExpire 写）。
-func (p *Pool) SetCredits(uid string, credits int64) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if e, ok := p.byUID[uid]; ok {
-		e.credits = credits
-	}
-	p.saveLocked()
-}
-
-// SetCreditsExpire 同时更新积分、积分总额与最早到期时间（刷新余额后调用）。
-func (p *Pool) SetCreditsExpire(uid string, credits, total, expire int64) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if e, ok := p.byUID[uid]; ok {
-		e.credits = credits
-		e.creditsTotal = total
-		e.expire = expire
-	}
-	p.saveLocked()
-}
-
 // Balance 一个账号的额度快照（两种口径二选一，单位见 Unit）。
 //
 // 为什么不合成一个数：国内是积分、国际是美元，上游两套字段不同名（credits_limit vs
@@ -901,7 +879,7 @@ type Balance struct {
 	LimitUSD float64
 }
 
-// SetBalance 写一个账号的额度快照（口径感知版，取代只有积分口径的 SetCreditsExpire）。
+// SetBalance 写一个账号的额度快照。
 //
 // unit 为空按 credit 处理：走老逻辑不会把国际号写成 usd。
 func (p *Pool) SetBalance(uid string, b Balance, expire int64) {

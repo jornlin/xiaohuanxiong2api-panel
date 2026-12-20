@@ -14,7 +14,7 @@ func TestParseKeepsProfileFields(t *testing.T) {
 	raw := []byte(`{
 		"access_token":"tok","refresh_token":"rt","uid":"u-1","nickname":"n",
 		"phone":"13800000000","nation_code":"86","invited_by":"test01",
-		"credit":123,"credit_at":"2026-11-19T10:00:00Z","checked_in":"2026-11-19",
+		"credit":123,"credit_at":"2026-11-19T10:00:00Z",
 		"desktop_grant_at":"2026-11-19","mobile_grant_at":"2026-11-19",
 		"desktop_granted":true,"mobile_granted":true
 	}`)
@@ -28,8 +28,8 @@ func TestParseKeepsProfileFields(t *testing.T) {
 	if a.DesktopGrantAt != "2026-11-19" || !a.DesktopGranted || !a.MobileGranted {
 		t.Fatalf("礼包标记丢失: %+v", a.Data)
 	}
-	if a.Credit != 123 || a.CheckedIn != "2026-11-19" {
-		t.Fatalf("额度/checked_in 兼容字段丢失: %+v", a.Data)
+	if a.Credit != 123 || a.CreditAt == "" {
+		t.Fatalf("额度快照字段丢失: %+v", a.Data)
 	}
 
 	// 往返：Snapshot → JSON → Parse 仍应保留全部字段（落盘再加载的真实路径）。
