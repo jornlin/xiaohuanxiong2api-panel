@@ -100,6 +100,7 @@ curl -s -H 'Authorization: Bearer <api_key>' -H 'Content-Type: application/json'
 
 面板：`http://127.0.0.1:7867/panel/`，输入 `api_key` 进入（与 `/v1` 同一把钥匙）。
 Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都挂出来）。
+个人服务端一键部署（本地测试 → 确认已推送 → ssh 拉取重建 → 健康检查）：`scripts/deploy_server.sh`（`--help` 看选项）。
 
 ## 加账号
 
