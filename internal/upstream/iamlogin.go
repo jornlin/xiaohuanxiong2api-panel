@@ -23,6 +23,10 @@ const (
 	IAMBase              = "https://xiaohuanxiong.com/api/iam/v1"
 	IAMPasswordLoginPath = "/auth/login/password/phone"
 	IAMPasswordSetPath   = "/account/password/set"
+	// IAMPasswordChangePath 用旧密码改新密码：PUT /api/iam/v1/account/password/old
+	// body {old_password, new_password}（都是 AES-CFB 密文）。见 2026-12-21 官网前端
+	// 账号设置「修改密码 · 旧密码」分支：changePassword("old", {old_password, new_password})。
+	IAMPasswordChangePath = "/account/password/old"
 )
 
 // ErrPasswordAlreadySet 表示该账号已有密码：password/set 被上游拒绝
@@ -32,6 +36,13 @@ var ErrPasswordAlreadySet = errors.New("该账号已设置过密码，无法直�
 
 // ErrPasswordInvalid 手机号或密码不正确（401 AUTH_ACCOUNT_OR_PASSWORD_INVALID）。
 var ErrPasswordInvalid = errors.New("手机号或密码不正确")
+
+// ErrOldPasswordInvalid 改密码时旧密码不对（上游 401 AUTH_CREDENTIAL_INVALID 等）。
+var ErrOldPasswordInvalid = errors.New("原密码不正确")
+
+// ErrPasswordChangeNeedsVerify 改密码需要短信/微信验证（上游 403/401 带 VERIFICATION 或
+// ACCOUNT_*_VERIFICATION_* 码）；面板无法自动过验证码，只能人工到官网改。
+var ErrPasswordChangeNeedsVerify = errors.New("改密码需要短信/微信验证码，无法自动完成")
 
 // IsIAMToken 判断 token 是否为 IAM JWT（iss 以 /iam 结尾）。
 func IsIAMToken(token string) bool {
@@ -96,6 +107,56 @@ func (c *Client) SetPassword(a *auth.Auth, password string) error {
 		return err
 	}
 	return nil
+}
+
+// ChangePasswordWithOld 用旧密码改新密码（PUT /api/iam/v1/account/password/old）。
+//
+// 与 SetPassword 不同：这里需要账号当前**有效**的 access token（Authorization 头），
+// 且 body 带 old_password + new_password（都是 AES-128-CFB 密文）。上游成功响应
+// 多带 access_token_revoked=true —— 改完密码当前 token 立刻失效，调用方必须马上
+// LoginWithPassword(新密码) 换新票并更新落盘的 password。
+//
+// 失败分类（实测上游错误码，参考官网前端 changePassword 的 catch）：
+//   - 旧密码错 → ErrOldPasswordInvalid（401 PASSWORD_INVALID / CREDENTIAL_INVALID）；
+//   - 需要验证码 → ErrPasswordChangeNeedsVerify（带 VERIFICATION 或 ACCOUNT_*_VERIFICATION_*）。
+func (c *Client) ChangePasswordWithOld(a *auth.Auth, oldPassword, newPassword string) error {
+	if a == nil {
+		return &Error{Kind: ErrClient, Status: 400, Msg: "缺少账号凭证"}
+	}
+	if strings.TrimSpace(oldPassword) == "" || strings.TrimSpace(newPassword) == "" {
+		return &Error{Kind: ErrClient, Status: 400, Msg: "旧密码与新密码都不能为空"}
+	}
+	encOld, err := EncryptSmsField(oldPassword)
+	if err != nil {
+		return err
+	}
+	encNew, err := EncryptSmsField(newPassword)
+	if err != nil {
+		return err
+	}
+	body := map[string]string{"old_password": encOld, "new_password": encNew}
+	resp, err := c.doJSON(http.MethodPut, c.iamBase()+IAMPasswordChangePath, body, c.iamHeaders(a))
+	if err != nil {
+		return err
+	}
+	raw := string(resp.Body)
+	if resp.Status >= 200 && resp.Status < 300 {
+		if _, err := payloadOf(resp, "修改密码"); err != nil {
+			return err
+		}
+		return nil
+	}
+	code := businessCodeText(resp.Body)
+	msg := businessMessageOf(resp.Body)
+	if strings.Contains(code, "VERIFICATION") || strings.Contains(msg, "verification") {
+		return ErrPasswordChangeNeedsVerify
+	}
+	if resp.Status == 401 && (strings.Contains(code, "PASSWORD_INVALID") || strings.Contains(code, "CREDENTIAL_INVALID") ||
+		strings.Contains(msg, "password invalid") || strings.Contains(msg, "old password")) {
+		return ErrOldPasswordInvalid
+	}
+	return &Error{Kind: Classify(resp.Status, raw), Status: resp.Status,
+		Msg: fmt.Sprintf("小浣熊修改密码失败（HTTP %d）: %s", resp.Status, truncate(errorText(resp.Body), 160))}
 }
 
 // LoginWithPassword 用手机号 + 密码登录，返回全新的 IAM 凭证（30 天）。

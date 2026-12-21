@@ -687,7 +687,9 @@ function renderAccounts(list) {
       : '<button class="xs ghost danger" data-a="disable" data-u="' + esc(uid) + '" title="禁用后该账号不再参与选号">禁用</button>');
     const more = [
       '<button class="xs ghost" data-a="grants" data-u="' + esc(uid) + '">领新手礼包</button>',
-      (a.has_password ? '' : '<button class="xs ghost" data-a="auto-password" data-u="' + esc(uid) + '" title="自动初始化登录密码（随机密码 → 设密码 → 立即密码登录换新票 → 保存），与入池自动设密码同一条链路">自动设密码</button>'),
+      (a.has_password
+        ? '<button class="xs ghost" data-a="change-password" data-u="' + esc(uid) + '" title="用已保存的旧密码改成新的随机密码并立即续期（PUT /api/iam/v1/account/password/old）">改密码</button>'
+        : '<button class="xs ghost" data-a="auto-password" data-u="' + esc(uid) + '" title="自动初始化登录密码（随机密码 → 设密码 → 立即密码登录换新票 → 保存），与入池自动设密码同一条链路">自动设密码</button>'),
       '<button class="xs ghost" data-a="password" data-u="' + esc(uid) + '" title="该账号之前已设过密码：填写原密码（会先用密码登录校验有效性，成功后保存并续期）">填写密码</button>',
       '<button class="xs ghost" data-a="cred" data-u="' + esc(uid) + '">查看凭证</button>',
       '<div class="menu-sep"></div>',
@@ -776,6 +778,7 @@ let batchEndedShown = {};    // kind → 已提示过结束的那一轮 started_
 const BATCH_ZONES = {
   keepalive:  { label: '全部保活', hint: '逐号刷新 token，不花积分' },
   renew:      { label: '全池密码续期', hint: '已保存密码的号密码登录续期；未保存的设随机密码并续期' },
+  change:     { label: '批量改密码', hint: '已保存密码的号用旧密码改成新随机密码并立即续期（未保存密码的号需先设密码）' },
   profiles:   { label: '补全手机号', hint: '缺手机号/邀请归因的号逐个查 user_info' },
   tasks:      { label: '新手任务查询', hint: '逐号只读查新手任务进度（零额度消耗）' },
   grants:     { label: '领新手礼包', hint: '逐号领一次性新手礼包（桌面端 + 移动端各 3000）' },
@@ -821,7 +824,7 @@ function batchRenderAll() {
   }
   box.hidden = false;
   // 重建容器（按固定顺序），再逐条填状态。重建只为结构正确，状态填充见下。
-  const order = ['keepalive','renew','profiles','tasks','grants'];
+  const order = ['keepalive','renew','change','profiles','tasks','grants'];
   const sorted = show.slice().sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
@@ -862,7 +865,7 @@ function batchRenderOne(kind, job) {
       ? fmtDur(Date.parse(job.ended_at) - Date.parse(job.started_at)) : '';
     txt = esc(z.label) + '完成 · 用时 ' + esc(secs);
     if (job.updated) txt += ' · 补全 ' + job.updated + ' 个';
-    if (job.password_set) txt += ' · 新设密码 ' + job.password_set + ' 个';
+    if (job.password_set) txt += ' · ' + (kind === 'change' ? '改密成功 ' : '新设密码 ') + job.password_set + ' 个';
     if (job.manual && job.manual.length) txt += ' · <span style="color:var(--warn)">需人工 ' + job.manual.length + ' 个（点下方展开名单）</span>';
     if (job.last) txt += ' · ' + esc(job.last);
   }
@@ -4072,6 +4075,9 @@ function grantsMsg(gs) {
     '批量设密码 / 续期：已保存密码的号直接密码登录续期；未设密码且 token 仍有效的号自动设随机密码并立即续期；已设过密码/已过期的号会列出等手动填密码。继续？');
   $('btnRenewAll').onclick = runRenewAll;
   if ($('btnSetPasswords')) $('btnSetPasswords').onclick = runRenewAll;
+  if ($('btnChangePasswords')) $('btnChangePasswords').onclick = () => startBatch('change', 'accounts/change-all-passwords', '{}',
+    j => '批量改密码开始（逐号串行，进度见账号表上方）',
+    '批量改密码：对已保存密码的账号用旧密码改成新的随机密码并立即密码登录续期；未保存密码/已过期/旧密码失效/需验证码的号会列出来等人工处理。继续？');
   $('btnKeepalive').onclick = () => startBatch('keepalive', 'keepalive', '{}',
     j => '全部保活开始（逐号刷新 token，不花积分；进度见账号表上方）',
     '全部保活：对全池未禁用账号逐个刷新 token（不花积分，号间随机 0.15~0.35 秒）。继续？');
@@ -4355,7 +4361,7 @@ function grantsMsg(gs) {
       } else if (a === 'clear-cooldown') toast('已解除冷却', 'ok');
       else if (a === 'refresh') toast('这个号的 token 已换新' + (r.expires_at
         ? '，到期 ' + new Date(r.expires_at * 1000).toLocaleString() : ''), 'ok');
-      else if (a === 'set-password' || a === 'renew-password' || a === 'auto-password') toast((a === 'set-password' ? '已设密码并续期' : a === 'auto-password' ? '已自动设密码并续期' : '密码续期成功') + (r.expires_at
+      else if (a === 'set-password' || a === 'renew-password' || a === 'auto-password' || a === 'change-password') toast((a === 'set-password' ? '已设密码并续期' : a === 'auto-password' ? '已自动设密码并续期' : a === 'change-password' ? '密码已修改并续期，新密码：' + (r.password || '') : '密码续期成功') + (r.expires_at
         ? '，到期 ' + new Date(r.expires_at).toLocaleString() : ''), 'ok');
       else if (a === 'disable') toast('已禁用', 'ok');
       else if (a === 'enable') toast('已启用', 'ok');

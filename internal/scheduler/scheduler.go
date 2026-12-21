@@ -756,10 +756,15 @@ func (s *Scheduler) RunPasswordRenew() (int, int) {
 			continue
 		}
 		pw := a.PasswordValue()
+		// 改密成功但换票失败的中间态：上游新密码在 PasswordPending，旧 token 已被吊销，
+		// 必须用 pending 登录恢复（不等到期也立刻修）。
+		if pend := a.PasswordPendingValue(); pend != "" {
+			pw = pend
+		}
 		if pw == "" {
 			continue
 		}
-		if exp := a.ExpiresAtValue(); exp > 0 && exp > now+passwordRenewSkew.Milliseconds() {
+		if exp := a.ExpiresAtValue(); exp > 0 && exp > now+passwordRenewSkew.Milliseconds() && a.PasswordPendingValue() == "" {
 			continue
 		}
 		phone, nation := a.PhoneValue()
@@ -778,6 +783,11 @@ func (s *Scheduler) RunPasswordRenew() (int, int) {
 			continue
 		}
 		a.SetTokens(fresh.JWT(), fresh.JWT(), fresh.ExpiresAtValue())
+		if pend := a.PasswordPendingValue(); pend != "" {
+			a.SetPasswordValue(pend)
+		}
+		a.ClearPasswordPending()
+		a.ClearPasswordMismatch()
 		if err := a.SaveAtomic(); err != nil {
 			failed++
 			log.Printf("[renew] 密码续期落盘失败 uid=%s: %v", st.UID, err)

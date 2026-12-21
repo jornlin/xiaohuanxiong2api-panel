@@ -82,6 +82,11 @@ type Data struct {
 	// 到期前自动密码登录续期。空 = 未保存（只能人工重登）。
 	Password string `json:"password,omitempty"`
 
+	// PasswordPending 非空 = 上游已经改过密码但还没换到新票（改密成功 → 新密码登录失败
+	// 的中间态）。这时旧 token 已因改密被上游吊销，旧 Password 也失效，下一次续期/重试
+	// 必须用这个新密码登录。换票成功后清空（Password 写新值）；旧密码登录成功也清空。
+	PasswordPending string `json:"password_pending,omitempty"`
+
 	// PasswordMismatch 非空 = 最近一次用保存的密码登录，上游返回的是另一个账号
 	// （同一个手机号换了号/凭证串号），旧凭证未被覆盖。记录原因与时间，面板密码列
 	// 据此标红提示，并引导用户重新填写密码。成功密码登录后清空。
@@ -213,6 +218,27 @@ func (a *Auth) PasswordValue() string {
 	return a.Password
 }
 
+// PasswordPendingValue 返回「上游已改密但未换票」的待生效新密码（空 = 无中间态）。
+func (a *Auth) PasswordPendingValue() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.PasswordPending
+}
+
+// SetPasswordPending 记录改密成功后的新密码（调用方随后 SaveAtomic）。
+func (a *Auth) SetPasswordPending(pw string) {
+	a.mu.Lock()
+	a.PasswordPending = strings.TrimSpace(pw)
+	a.mu.Unlock()
+}
+
+// ClearPasswordPending 清空待生效密码（换票成功或旧密码登录成功）。
+func (a *Auth) ClearPasswordPending() {
+	a.mu.Lock()
+	a.PasswordPending = ""
+	a.mu.Unlock()
+}
+
 // SetPasswordValue 记录 IAM 登录密码（调用方随后 SaveAtomic）。
 func (a *Auth) SetPasswordValue(pw string) {
 	a.mu.Lock()
@@ -312,6 +338,9 @@ func (a *Auth) InheritCredentialsFrom(old *Auth) {
 	}
 	if a.PasswordMismatch == "" && oldSnap.PasswordMismatch != "" {
 		a.PasswordMismatch, a.PasswordMismatchAt = oldSnap.PasswordMismatch, oldSnap.PasswordMismatchAt
+	}
+	if a.PasswordPending == "" && oldSnap.PasswordPending != "" {
+		a.PasswordPending = oldSnap.PasswordPending
 	}
 	if a.Phone == "" && oldPhone != "" {
 		a.Phone, a.NationCode = oldPhone, oldNation
@@ -687,6 +716,7 @@ func (a *Auth) snapshotLocked() Data {
 		InvitedBy:          a.InvitedBy,
 		DeviceID:           a.DeviceID,
 		Password:           a.Password,
+		PasswordPending:    a.PasswordPending,
 		PasswordMismatch:   a.PasswordMismatch,
 		PasswordMismatchAt: a.PasswordMismatchAt,
 		Credit:             a.Credit,
@@ -850,26 +880,27 @@ func Parse(raw []byte) (*Auth, error) {
 	// 这些字段——手机号「补完又消失」、礼包终态丢失后反复重问上游，都是这个原因。
 	// ExpiresAt 仍用 any：兼容毫秒整数与字符串两种历史写法。
 	var in struct {
-		AccessToken    string `json:"access_token"`
-		Token          string `json:"token"`
-		RefreshToken   string `json:"refresh_token"`
-		ExpiresAt      any    `json:"expires_at"`
-		UID            string `json:"uid"`
-		UserID         string `json:"user_id"`
-		Nickname       string `json:"nickname"`
-		Name           string `json:"name"`
-		Email          string `json:"email"`
-		Phone          string `json:"phone"`
-		NationCode     string `json:"nation_code"`
-		InvitedBy      string `json:"invited_by"`
-		DeviceID       string `json:"device_id"`
-		Password       string `json:"password"`
-		Credit         int64  `json:"credit"`
-		CreditAt       string `json:"credit_at"`
-		DesktopGrantAt string `json:"desktop_grant_at"`
-		MobileGrantAt  string `json:"mobile_grant_at"`
-		DesktopGranted bool   `json:"desktop_granted"`
-		MobileGranted  bool   `json:"mobile_granted"`
+		AccessToken     string `json:"access_token"`
+		Token           string `json:"token"`
+		RefreshToken    string `json:"refresh_token"`
+		ExpiresAt       any    `json:"expires_at"`
+		UID             string `json:"uid"`
+		UserID          string `json:"user_id"`
+		Nickname        string `json:"nickname"`
+		Name            string `json:"name"`
+		Email           string `json:"email"`
+		Phone           string `json:"phone"`
+		NationCode      string `json:"nation_code"`
+		InvitedBy       string `json:"invited_by"`
+		DeviceID        string `json:"device_id"`
+		Password        string `json:"password"`
+		PasswordPending string `json:"password_pending"`
+		Credit          int64  `json:"credit"`
+		CreditAt        string `json:"credit_at"`
+		DesktopGrantAt  string `json:"desktop_grant_at"`
+		MobileGrantAt   string `json:"mobile_grant_at"`
+		DesktopGranted  bool   `json:"desktop_granted"`
+		MobileGranted   bool   `json:"mobile_granted"`
 		// 今日每日积分领取状态（setting_info.daily_point_claim，刷新时落盘）
 		ClaimedToday bool   `json:"claimed_today"`
 		Claimable    bool   `json:"claimable"`
@@ -920,27 +951,28 @@ func Parse(raw []byte) (*Auth, error) {
 		return nil, errors.New("access_token 过长")
 	}
 	a := &Auth{Data: Data{
-		AccessToken:    access,
-		RefreshToken:   stripBearer(in.RefreshToken),
-		ExpiresAt:      millisOf(in.ExpiresAt),
-		UID:            firstNonEmpty(in.UID, in.UserID),
-		Nickname:       firstNonEmpty(in.Nickname, in.Name),
-		Email:          in.Email,
-		Phone:          in.Phone,
-		NationCode:     in.NationCode,
-		InvitedBy:      in.InvitedBy,
-		DeviceID:       in.DeviceID,
-		Password:       in.Password,
-		Credit:         in.Credit,
-		CreditAt:       in.CreditAt,
-		DesktopGrantAt: in.DesktopGrantAt,
-		MobileGrantAt:  in.MobileGrantAt,
-		DesktopGranted: in.DesktopGranted,
-		MobileGranted:  in.MobileGranted,
-		ClaimedToday:   in.ClaimedToday,
-		Claimable:      in.Claimable,
-		ClaimKnown:     in.ClaimKnown,
-		ClaimsAt:       in.ClaimsAt,
+		AccessToken:     access,
+		RefreshToken:    stripBearer(in.RefreshToken),
+		ExpiresAt:       millisOf(in.ExpiresAt),
+		UID:             firstNonEmpty(in.UID, in.UserID),
+		Nickname:        firstNonEmpty(in.Nickname, in.Name),
+		Email:           in.Email,
+		Phone:           in.Phone,
+		NationCode:      in.NationCode,
+		InvitedBy:       in.InvitedBy,
+		DeviceID:        in.DeviceID,
+		Password:        in.Password,
+		PasswordPending: in.PasswordPending,
+		Credit:          in.Credit,
+		CreditAt:        in.CreditAt,
+		DesktopGrantAt:  in.DesktopGrantAt,
+		MobileGrantAt:   in.MobileGrantAt,
+		DesktopGranted:  in.DesktopGranted,
+		MobileGranted:   in.MobileGranted,
+		ClaimedToday:    in.ClaimedToday,
+		Claimable:       in.Claimable,
+		ClaimKnown:      in.ClaimKnown,
+		ClaimsAt:        in.ClaimsAt,
 
 		RegisterTime:          in.RegisterTime,
 		LoginAt:               in.LoginAt,

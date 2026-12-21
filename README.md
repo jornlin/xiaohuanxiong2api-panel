@@ -53,7 +53,7 @@
 | 能力 | 上游 | 说明 |
 |---|---|---|
 | 对话 | `POST {llm_base}/chat/completions` | OpenAI 形状；SSE 是标准 `data:` 帧 |
-| 续期 | `POST /api/iam/v1/auth/login/password/phone` | 登录态是 IAM JWT（`iss=xiaohuanxiong.com/iam`，固定 30 天、**无 refresh**；旧 `POST {auth_base}/refresh` 对 IAM 是空操作）。续期靠密码登录：`{nation_code, phone, password}`（phone/password 走 AES-128-CFB 密文 `senseraccoon2023`）。首次设密码用 `PUT /api/iam/v1/account/password/set`（设完旧 token 立刻失效，须马上密码登录）；已设过密码的号上游拒绝重设（401 `AUTH_CREDENTIAL_INVALID`） |
+| 续期 | `POST /api/iam/v1/auth/login/password/phone` | 登录态是 IAM JWT（`iss=xiaohuanxiong.com/iam`，固定 30 天、**无 refresh**；旧 `POST {auth_base}/refresh` 对 IAM 是空操作）。续期靠密码登录：`{nation_code, phone, password}`（phone/password 走 AES-128-CFB 密文 `senseraccoon2023`）。首次设密码用 `PUT /api/iam/v1/account/password/set`（设完旧 token 立刻失效，须马上密码登录）；已设过密码的号上游拒绝重设（401 `AUTH_CREDENTIAL_INVALID`）。**已设过密码的号改密码**用 `PUT /api/iam/v1/account/password/old` `{old_password, new_password}`（均密文，需要当前有效 token；成功即吊销当前 token，须马上用新密码密码登录） |
 | 目录 | `GET {llm_base}/model_catalog` | `data.categories[].models[]`，`visible:false` 不展示 |
 | 积分 | `GET {points_base}/balance` | `data.available_points` + 钱包字段；`total_chargeable_points` 是实际可扣费额度，`topup_frozen`/`enterprise_reserved`/`enterprise_topup_points` 标出不可花费部分，`owner_type`/`owner_id` 用于校验凭证是否串号 |
 | 每日积分 | `GET {origin}/api/web/office/v3/setting_info` | **手动领取**：每日 300 分需用户在官网主动领（阿里云无痕验证，服务端无法自动化），领取后 7 天有效。`setting_info.daily_point_claim = {enabled,status:"claimable"|"claimed",points}` 是领取状态（面板「积分已领/可领积分」标签即来自它），面板只提供「官网领积分 ↗」入口 |
@@ -141,7 +141,7 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 
 边界：账号之前**已经设过密码**（上游 `password_status=set`）时上游拒绝重设 → 不改密码、只记日志，
 面板「密码」列显示未设置（一键设置会提示上游已设过密码），用 ⋯ 菜单「填写密码」输入原密码补齐；token 已过期/缺手机号的号跳过。
-重新登录同 uid 时 `saveAccount` 先继承旧凭证里的 `password/phone/device_id/invited_by`。
+重新登录同 uid 时 `saveAccount` 先继承旧凭证里的 `password/password_pending/phone/device_id/invited_by`。
 调度器 `runPasswordRenewLoop` 每小时兜底扫一遍：没保存密码且 token 仍有效的号自动补设（与入池同一条链路）。
 
 **半自动登录脚本**：`scripts/xhx_login_flow.py`（只用标准库）把「发起授权 → 浏览器登录 →
@@ -205,8 +205,10 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 上游登录态是 IAM JWT（30 天固定有效期、**无 refresh**）。续期靠 **IAM 密码登录**：
 
 - 首次设密码：`PUT /api/iam/v1/account/password/set`（需当前有效 token；**设完旧 token 立刻失效**，须马上密码登录）
+- 改密码（已设过密码）：`PUT /api/iam/v1/account/password/old` `{old_password, new_password}`（均 AES-128-CFB 密文，需当前有效 token；**成功即吊销当前 token**，须马上用新密码密码登录）；上游要求短信/微信验证时返回 VERIFICATION 码，面板无法自动过
 - 密码登录：`POST /api/iam/v1/auth/login/password/phone` `{nation_code, phone, password}` → 新 30 天 token（无需短信/滑块）
-- 已设过密码的号上游拒绝重设（401 `AUTH_CREDENTIAL_INVALID`）→ 用面板「填写密码」输入原密码（先密码登录校验有效性）
+- 已设过密码的号再调 `/password/set` 会被拒（401 `AUTH_CREDENTIAL_INVALID`）→ 用面板「填写密码」输入原密码（先密码登录校验有效性），或对已保存密码的号用「改密码」
+- **改密中间态**：改密成功但紧接着的新密码登录失败时，新密码以 `password_pending` 落盘（旧 token 已被上游吊销、旧密码作废）；后续单号/批量续期、再次改密、调度器与请求前预刷新都会优先用 pending 密码恢复，换票成功后晋升为正式 `password` 并清空 pending
 
 面板：
 
@@ -214,7 +216,9 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
   未保存 → 一键设置（`POST /panel/api/accounts/{uid}/auto-password` 生成随机密码并续期）；
   密码登录返回了不同账号 → `⚠ 密码不一致` 红标 + ✎ 重新填写（`POST /panel/api/accounts/{uid}/password` 校验并保存）
 - 「设密码续期」`POST .../set-password`；「密码续期」`POST .../renew-password`（用已保存密码续期）
+- 「改密码」`POST .../change-password`（已保存密码的号：用旧密码改新随机密码并立即续期，返回新密码；没保存密码的号 409）
 - 「全池密码续期」`POST /panel/api/accounts/renew-all`（后台进度任务 kind=renew：有密码的续期；无密码且 token 有效的设密码续期；其余列 manual）
+- 「批量改密码」`POST /panel/api/accounts/change-all-passwords`（后台进度任务 kind=change：已保存密码的号用旧密码改成新随机密码并立即续期；未保存密码/缺手机号/已过期/旧密码失效/需验证码的号列 manual 等人工处理）
 - 「自动设密码」`POST .../auto-password`（单号幂等）
 - 调度器 `runPasswordRenewLoop`：启动即扫 + 每小时扫——已保存密码且 token 剩余 <7 天的号自动密码登录续期；没保存密码且 token 仍有效的号自动设密码（`RunAutoPasswordInit` 兜底）
 - 请求前预刷新（`handler.renewTokenIfNeeded`）也走密码登录，身份比对同样走 `SameAccount`
@@ -233,6 +237,7 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | 刷新积分 | `POST /panel/api/balance`（独立进度条 `/balance/status`） | — | 按配置 `schedule.balance_refresh` |
 | 全部保活 | `POST /panel/api/keepalive` | `keepalive` | 0.2s |
 | 全池密码续期 | `POST /panel/api/accounts/renew-all` | `renew` | 150ms |
+| 批量改密码 | `POST /panel/api/accounts/change-all-passwords` | `change` | 150ms |
 | 补全手机号 | `POST /panel/api/profiles/sync` | `profiles` | 1.5s |
 | 新手任务 | `GET /panel/api/tasks` | `tasks` | 0.25~0.45s |
 | 领新手礼包 | `POST /panel/api/grants` | `grants` | 3~6s |

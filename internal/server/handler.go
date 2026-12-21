@@ -710,11 +710,19 @@ func (h *Handler) renewTokenIfNeeded(a *auth.Auth) (bool, error) {
 	if !a.NeedsRefresh(h.cfg.RefreshSkew) {
 		return false, nil
 	}
-	if pw := a.PasswordValue(); pw != "" {
+	pw := a.PasswordValue()
+	if pend := a.PasswordPendingValue(); pend != "" {
+		pw = pend // 改密成功但换票失败的中间态：上游现用 pending 新密码
+	}
+	if pw != "" {
 		if phone, nation := a.PhoneValue(); phone != "" {
 			fresh, err := h.cfg.Upstream.LoginWithPassword(nation, phone, pw)
 			if err == nil && a.SameAccount(fresh) {
 				a.SetTokens(fresh.JWT(), fresh.JWT(), fresh.ExpiresAtValue())
+				if a.PasswordPendingValue() != "" {
+					a.SetPasswordValue(a.PasswordPendingValue())
+					a.ClearPasswordPending()
+				}
 				return true, nil
 			}
 			// 密码登录失败（密码失效等）：落到旧 refresh，保持原错误语义。

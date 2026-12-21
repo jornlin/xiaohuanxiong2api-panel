@@ -1254,6 +1254,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <button class="xs" id="btnBalanceAll" title="逐号串行刷新（号间 1~2 秒随机间隔，防频率风控）。全池约几分钟，进度显示在账号表上方">刷新积分</button>
           <button class="xs" id="btnOpenClaimSite" title="每日积分需在官网手动领取（阿里云人机验证无法自动化）；点此打开官网「资源用量」页">官网领积分 ↗</button>
           <button class="xs" id="btnSetPasswords" title="批量设置密码：对未设密码且 token 仍有效的账号自动设随机密码并立即密码登录续期；已保存密码的号顺便续期；已设过密码（未知密码）/已过期的号会列出来">批量设密码</button>
+          <button class="xs" id="btnChangePasswords" title="批量改密码：对已保存密码的账号用旧密码改成新的随机密码并立即密码登录续期（走 PUT /api/iam/v1/account/password/old）；未保存密码/已过期/旧密码失效的号会列出来等人工处理">批量改密码</button>
           <details class="menu" id="accMore">
             <summary class="xs">更多操作</summary>
             <div class="menu-pop">

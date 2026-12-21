@@ -279,6 +279,7 @@ const (
 	batchKindKeepalive = "keepalive" // 全部保活
 	batchKindGrants    = "grants"    // 领新手礼包
 	batchKindRenew     = "renew"     // 全池密码续期（renew-all）
+	batchKindChange    = "change"    // 批量改密码（change-all-passwords）
 	batchKindProfiles  = "profiles"  // 补全手机号
 	batchKindTasks     = "tasks"     // 新手任务查询
 )
