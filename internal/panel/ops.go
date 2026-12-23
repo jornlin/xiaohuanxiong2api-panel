@@ -44,6 +44,7 @@ func (p *Panel) accountRefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := p.cfg.Upstream.RefreshToken(a); err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
@@ -346,6 +347,7 @@ func (p *Panel) invites(w http.ResponseWriter, r *http.Request) {
 			}
 			tasks, err := p.cfg.Upstream.Tasks(a)
 			if err != nil {
+				p.noteAuthFailureMaybe(st.UID, err)
 				rw.Error = publicErr(err)
 			} else {
 				rw.Code = tasks.Invite.Code
@@ -426,6 +428,7 @@ func (p *Panel) inviteRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := p.cfg.Upstream.InviteRecords(a, offset)
 	if err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
@@ -482,6 +485,7 @@ func (p *Panel) tasksStatus(w http.ResponseWriter, r *http.Request) {
 				rw := row{UID: uid, Nickname: st.Nickname}
 				tasks, err := p.cfg.Upstream.Tasks(a)
 				if err != nil {
+					p.noteAuthFailureMaybe(uid, err)
 					rw.Error = publicErr(err)
 					report(uid, label, 0, 1, 0, rw.Error)
 				} else {
@@ -551,6 +555,7 @@ func (p *Panel) profilesSync(w http.ResponseWriter, r *http.Request) {
 				}
 				pr, err := p.cfg.Upstream.FetchProfile(a)
 				if err != nil {
+					p.noteAuthFailureMaybe(uid, err)
 					msg := publicErr(err)
 					rows = append(rows, row{UID: uid, Error: msg})
 					report(uid, label, 0, 1, 0, msg)
@@ -618,6 +623,7 @@ func (p *Panel) bindInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := p.cfg.Upstream.ConfirmAttribution(a, code); err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}

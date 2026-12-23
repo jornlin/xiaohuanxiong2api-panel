@@ -358,6 +358,9 @@ curl -X POST http://127.0.0.1:7867/v1/images/generations \
   （`retry.max_rotate`，默认 3 次尝试），429/5xx/额度/凭证失效用宽预算（`max_rotate + busy_rotate`，默认 9 次）；
   每次换号前短退避；预算耗尽后保留最后一次上游状态码与原文。401 先续期同号再重试一次；429 软冷却 + 全局闸门限速；
   流里 `{"error":…}` 不算成功（会触发换号）。请求记录/运行日志里可看到 `attempts` 与逐次尝试轨迹 `trail`，可按 `retried=yes|no` 筛选。
+- **凭证失效自动禁用**：任一链路（对话/生图、刷新 token、批量刷新积分、新手任务/礼包、补全手机号、打卡挑战等）
+  遇到 401 凭证失效，或 403 `platform account unavailable`（账号被上游禁用），立即禁用本地账号；若账号有保存密码，
+  后续密码登录/续期成功会自动重新启用。
 - **非流式**：上游对 `stream:false` 回普通 JSON，网关把它摊成同形状的一帧再走同一套管道。
 - **不注入提示词**、不改消息序列。上游不认 `reasoning_effort` 档位；它自己回的 `reasoning_content` 会作为 thinking 内容下发。
 - 积分单价没有可信公开表，用量页只记 token，不编造金额。

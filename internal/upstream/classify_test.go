@@ -120,3 +120,30 @@ func TestParseSSEOuterQueueFields(t *testing.T) {
 		t.Fatalf("事件 = %+v，期望 Busy/hopeless/20s", ev)
 	}
 }
+
+// 403 platform account unavailable 是上游对账号的封禁（终态），必须单独归类为
+// ErrAccountDisabled：既不能被 403 的排队/权限分支吞成 ErrBusy/ErrClient，
+// 也不能在 SSE 的 envelope 403 兜底里被改写成 ErrBusy。
+func TestClassifyAccountDisabled(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+	}{
+		{403, `{"message":"platform account unavailable"}`},
+		{403, `{"error":{"message":"Platform Account Unavailable"}}`},
+		{401, `{"code":"PLATFORM_ACCOUNT_UNAVAILABLE","message":"platform account unavailable"}`},
+	}
+	for _, c := range cases {
+		if got := Classify(c.status, c.body); got != ErrAccountDisabled {
+			t.Errorf("Classify(%d, %s) = %v，期望 ErrAccountDisabled", c.status, c.body, got)
+		}
+		if got := classifyErrorText(c.body); got != ErrAccountDisabled {
+			t.Errorf("classifyErrorText(%s) = %v，期望 ErrAccountDisabled", c.body, got)
+		}
+	}
+	// SSE 信封 403 兜底不能把它覆盖成排队。
+	ev := parseSSELine(`{"error":{"message":"platform account unavailable"},"statusCodeValue":403}`)
+	if ev.Kind != sseError || ev.Class != ErrAccountDisabled {
+		t.Fatalf("SSE 事件 = %+v，期望 sseError/ErrAccountDisabled", ev)
+	}
+}

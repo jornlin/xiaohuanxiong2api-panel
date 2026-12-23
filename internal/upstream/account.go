@@ -109,6 +109,14 @@ func (c *Client) FetchQuota(a *auth.Auth) (map[string]any, error) {
 	return payloadOf(resp, "额度查询")
 }
 
+// isAccountAuthError 判断错误是不是「账号级鉴权失败」：
+// 401 凭证失效（ErrSessionDead）或 403 账号被上游禁用（ErrAccountDisabled）。
+// 这类错误必须原样上抛给调用方去禁用账号，不能被余额接口的回落逻辑吞掉。
+func isAccountAuthError(err error) bool {
+	var ue *Error
+	return errors.As(err, &ue) && (ue.Kind == ErrSessionDead || ue.Kind == ErrAccountDisabled)
+}
+
 // quotaBlockDuration 余额接口 403 后的静默窗口。30 个号轮流重打只会让上游风控更久，
 // 期间用最后一次成功快照顶上。
 const quotaBlockDuration = 30 * time.Minute
@@ -309,6 +317,12 @@ func (c *Client) UserEntUsageDetail(a *auth.Auth) (EntUsage, error) {
 			cache(usage)
 			return usage, nil
 		} else {
+			// 401 凭证失效 / 403 账号被上游禁用：不能吞掉去回落 setting_info，
+			// 否则调用方（批量刷新积分等）只看到一个假的「余额接口受限 403」，
+			// 账号永远不会被自动禁用。
+			if isAccountAuthError(err) {
+				return EntUsage{}, err
+			}
 			var ue *Error
 			if errors.As(err, &ue) && ue.Status == http.StatusForbidden {
 				c.quotaMu.Lock()
@@ -358,6 +372,9 @@ func (c *Client) UserEntUsageDetail(a *auth.Auth) (EntUsage, error) {
 				return usage, nil
 			}
 		} else {
+			if isAccountAuthError(serr) {
+				return EntUsage{}, serr
+			}
 			var ue *Error
 			if errors.As(serr, &ue) && ue.Status == http.StatusForbidden {
 				c.quotaMu.Lock()

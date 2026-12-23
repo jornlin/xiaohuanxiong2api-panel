@@ -559,6 +559,7 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 		}
 		packs, u, err := p.cfg.Upstream.BalancePackages(a)
 		if err != nil {
+			p.noteAuthFailureMaybe(st.UID, err)
 			it.Error = err.Error()
 			out = append(out, it)
 			continue
@@ -617,6 +618,7 @@ func (p *Panel) reconcileCredits() int {
 		}
 		rows, err := p.cfg.Upstream.RecentBills(a, 100)
 		if err != nil {
+			p.noteAuthFailureMaybe(st.UID, err)
 			continue // 单个号查不到流水不拖累其它号，也不报错刷屏
 		}
 		for _, row := range rows {
@@ -880,7 +882,7 @@ func (p *Panel) keepaliveAll(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if err := p.cfg.Upstream.RefreshToken(a); err != nil {
-					p.noteSessionDeadMaybe(uid, err)
+					p.noteAuthFailureMaybe(uid, err)
 					report(uid, label, 0, 1, 0, publicErr(err))
 					continue
 				}
@@ -1075,6 +1077,8 @@ func (p *Panel) refreshBalance(uid string) error {
 	// 而余额接口本身不返回到期时间（见 upstream.UserEntUsageDetailWithExpiry）。
 	u, err := p.cfg.Upstream.UserEntUsageDetailWithExpiry(a)
 	if err != nil {
+		// 401 凭证失效 / 403 账号被上游禁用：单号刷新、批量刷新积分都从这里统一禁用账号。
+		p.noteAuthFailureMaybe(uid, err)
 		return err
 	}
 	// 桶必须一起写：只传 Remain/Total 会把 daily/reward 清零，单号「刷新」等于

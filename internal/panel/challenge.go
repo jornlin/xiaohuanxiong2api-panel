@@ -114,18 +114,24 @@ func (p *Panel) challengeRowOf(uid string) challengeRow {
 		defer wg.Done()
 		if ok, err := p.cfg.Upstream.ChallengeConsent(a); err == nil {
 			row.Consent = ok
+		} else {
+			p.noteAuthFailureMaybe(uid, err)
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		if cal, err := p.cfg.Upstream.ChallengeCalendar(a); err == nil {
 			row.TodayStatus = todayStatusFromCalendar(cal, today)
+		} else {
+			p.noteAuthFailureMaybe(uid, err)
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		if as, err := p.cfg.Upstream.ChallengeAssetsOf(a); err == nil {
 			row.Assets = &as
+		} else {
+			p.noteAuthFailureMaybe(uid, err)
 		}
 	}()
 	go func() {
@@ -139,6 +145,8 @@ func (p *Panel) challengeRowOf(uid string) challengeRow {
 					row.RewardsAvailable++
 				}
 			}
+		} else {
+			p.noteAuthFailureMaybe(uid, err)
 		}
 	}()
 	wg.Wait()
@@ -292,35 +300,53 @@ func (p *Panel) accountChallenge(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"ok": true, "uid": uid}
 	if act, err := p.cfg.Upstream.ChallengeActivity(a); err == nil {
 		out["activity"] = act
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if consent, err := p.cfg.Upstream.ChallengeConsent(a); err == nil {
 		out["consent"] = consent
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if cal, err := p.cfg.Upstream.ChallengeCalendar(a); err == nil {
 		out["calendar"] = cal
 		out["today_status"] = todayStatusFromCalendar(cal, bjToday())
 		out["today_date"] = bjToday()
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if as, err := p.cfg.Upstream.ChallengeAssetsOf(a); err == nil {
 		out["assets"] = as
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if rws, err := p.cfg.Upstream.ChallengeRewards(a); err == nil {
 		out["rewards"] = rws
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if recs, total, err := p.cfg.Upstream.ChallengeLotteryRecords(a, 20); err == nil {
 		out["lottery_records"] = recs
 		out["lottery_total"] = total
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if inv, err := p.cfg.Upstream.ChallengeInvitations(a); err == nil {
 		out["invitations"] = inv
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if orders, total, err := p.cfg.Upstream.ChallengeRewardOrders(a, 20); err == nil {
 		out["reward_orders"] = orders
 		out["reward_orders_total"] = total
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if flows, total, err := p.cfg.Upstream.ChallengeNutFlows(a, 20); err == nil {
 		out["nut_flows"] = flows
 		out["nut_flows_total"] = total
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -337,6 +363,7 @@ func (p *Panel) accountChallengeConsent(w http.ResponseWriter, r *http.Request) 
 	}
 	accepted, err := p.cfg.Upstream.ChallengeAcceptRules(a)
 	if err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
@@ -364,6 +391,7 @@ func (p *Panel) accountChallengeDraw(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := p.cfg.Upstream.ChallengeDraw(a, challengeRequestID())
 	if err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
@@ -388,6 +416,7 @@ func (p *Panel) accountChallengeClaimRewards(w http.ResponseWriter, r *http.Requ
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
 	rewards, err := p.cfg.Upstream.ChallengeRewards(a)
 	if err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
@@ -401,6 +430,7 @@ func (p *Panel) accountChallengeClaimRewards(w http.ResponseWriter, r *http.Requ
 		}
 		orderID, err := p.cfg.Upstream.ChallengeClaimReward(a, rw.ID)
 		if err != nil {
+			p.noteAuthFailureMaybe(uid, err)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": false, "claimed": claimed, "error": publicErr(err),
 			})
@@ -432,6 +462,7 @@ func (p *Panel) accountChallengeCheckin(w http.ResponseWriter, r *http.Request) 
 	res, err := p.cfg.Upstream.ChallengeCheckin(a)
 	p.invalidateChallengeCaches()
 	if err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		status := http.StatusBadGateway
 		writeJSON(w, status, map[string]any{"ok": false, "result": res, "error": publicErr(err)})
 		return
@@ -459,6 +490,7 @@ func (p *Panel) accountChallengeMakeup(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := p.cfg.Upstream.ChallengeMakeup(a, body.TargetDate)
 	if err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
@@ -481,14 +513,20 @@ func (p *Panel) accountChallengeRecords(w http.ResponseWriter, r *http.Request) 
 	if recs, total, err := p.cfg.Upstream.ChallengeLotteryRecords(a, 50); err == nil {
 		out["lottery_records"] = recs
 		out["lottery_total"] = total
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if orders, total, err := p.cfg.Upstream.ChallengeRewardOrders(a, 50); err == nil {
 		out["reward_orders"] = orders
 		out["reward_orders_total"] = total
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	if flows, total, err := p.cfg.Upstream.ChallengeNutFlows(a, 50); err == nil {
 		out["nut_flows"] = flows
 		out["nut_flows_total"] = total
+	} else {
+		p.noteAuthFailureMaybe(uid, err)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

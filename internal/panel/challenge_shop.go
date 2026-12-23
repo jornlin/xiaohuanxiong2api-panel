@@ -108,6 +108,7 @@ func (p *Panel) chalShopOverview(force bool) map[string]any {
 				return
 			}
 			if its, e := p.cfg.Upstream.ChallengeShopItems(a); e != nil {
+				p.noteAuthFailureMaybe(st.UID, e)
 				r.err = publicErr(e)
 			} else {
 				for _, it := range its {
@@ -217,6 +218,7 @@ func (p *Panel) chalShopExchangeOne(a *auth.Auth, itemCode, requestID string) (b
 	// 1) 现拉该号商品状态（防快照过期；也补齐 per_user_limit/price）。
 	items, err := p.cfg.Upstream.ChallengeShopItems(a)
 	if err != nil {
+		p.noteAuthFailureMaybe(a.UID, err)
 		return false, "查询商品状态失败：" + publicErr(err), 0
 	}
 	var sit *upstream.ShopItem
@@ -247,6 +249,7 @@ func (p *Panel) chalShopExchangeOne(a *auth.Auth, itemCode, requestID string) (b
 	// 2) 兑换（request_id 幂等）
 	res, err := p.cfg.Upstream.ChallengeShopExchange(a, itemCode, requestID)
 	if err != nil {
+		p.noteAuthFailureMaybe(a.UID, err)
 		// shop_redeem_code_pending：兑换已成功、兑换码异步发放中（客户端视为成功待查），
 		// 按成功计，避免批量任务把它算成失败/跳过。
 		if be, ok := err.(*upstream.BusinessError); ok && strings.Contains(be.Message, "shop_redeem_code_pending") {

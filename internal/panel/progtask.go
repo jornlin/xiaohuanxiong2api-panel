@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/pool"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/upstream"
 )
 
@@ -339,14 +338,28 @@ func (p *Panel) batchLabel(uid string) string {
 	return uid
 }
 
-// noteSessionDeadMaybe 刷新 token 时遇到 session 失效（401/1001）按调度器同口径记连续失效：
-// 达到阈值才禁用（连续 SessionDeadThreshold 次）。
-func (p *Panel) noteSessionDeadMaybe(uid string, err error) {
+// noteAuthFailureMaybe 账号级鉴权失败统一处置：面板所有单号/批量接口（刷新 token、
+// 刷新积分、补全手机号、新手任务/礼包、打卡挑战等）遇到 401 或上游封禁都走这里。
+//   - ErrSessionDead（401 凭证失效）→ 立即禁用本地账号（pool.NoteSessionDead）；
+//   - ErrAccountDisabled（403 platform account unavailable，账号被上游禁用）→ 立即禁用。
+func (p *Panel) noteAuthFailureMaybe(uid string, err error) {
+	kind := upstream.ErrNone
 	var ue *upstream.Error
-	if !errors.As(err, &ue) || ue.Kind != upstream.ErrSessionDead {
-		return
+	if errors.As(err, &ue) {
+		kind = ue.Kind
+	} else {
+		var se *upstream.StreamError
+		if errors.As(err, &se) {
+			kind = se.Kind()
+		}
 	}
-	if p.cfg.Pool.NoteSessionDead(uid) {
-		log.Printf("[batch] %s: 连续 %d 次 session 失效 — 禁用", uid, pool.SessionDeadThreshold())
+	switch kind {
+	case upstream.ErrSessionDead:
+		if p.cfg.Pool.NoteSessionDead(uid) {
+			log.Printf("[panel] %s: session 失效（401 凭证失效）— 禁用", uid)
+		}
+	case upstream.ErrAccountDisabled:
+		p.cfg.Pool.Disable(uid, "platform account unavailable")
+		log.Printf("[panel] %s: 上游已禁用账号（platform account unavailable）— 禁用", uid)
 	}
 }

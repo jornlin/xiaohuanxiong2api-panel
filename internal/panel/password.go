@@ -152,6 +152,7 @@ func (p *Panel) accountSetPassword(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "该账号已设置过密码，无法直接重设；请用「填写密码」入口输入原密码（会校验有效性）")
 			return
 		}
+		p.noteAuthFailureMaybe(uid, err)
 		writeErr(w, http.StatusBadGateway, publicErr(err))
 		return
 	}
@@ -307,6 +308,7 @@ func (p *Panel) renewAllPasswords(w http.ResponseWriter, r *http.Request) {
 						p.addJobManualDetail(j, uid, "上游已设过密码，需人工「填写密码」")
 						report(uid, label, 0, 0, 1, "上游已设过密码，需人工「填写密码」")
 					} else {
+						p.noteAuthFailureMaybe(uid, err)
 						report(uid, label, 0, 1, 0, publicErr(err))
 					}
 					continue
@@ -370,6 +372,7 @@ func (p *Panel) changeAccountPassword(a *auth.Auth, oldPassword string) (newPass
 		case errors.Is(err, upstream.ErrPasswordChangeNeedsVerify):
 			return "", errors.New("上游要求短信/微信验证才能改密码，无法自动完成")
 		default:
+			p.noteAuthFailureMaybe(uid, err)
 			return "", err
 		}
 	}
@@ -545,6 +548,7 @@ func (p *Panel) autoInitAccountPasswordLocked(uid string) (string, error) {
 		if errors.Is(err, upstream.ErrPasswordAlreadySet) {
 			return "", upstream.ErrPasswordAlreadySet
 		}
+		p.noteAuthFailureMaybe(uid, err)
 		return "", err
 	}
 	// 设密码后旧 token 立刻失效：必须马上密码登录换新票，否则账号就掉线了。

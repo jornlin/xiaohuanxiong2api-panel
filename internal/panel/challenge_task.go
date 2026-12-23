@@ -567,6 +567,7 @@ func (p *Panel) runChallengeOne(action, uid string) (int, int, int, string) {
 	}
 	res, err := p.cfg.Upstream.ChallengeCheckin(a)
 	if err != nil {
+		p.noteAuthFailureMaybe(uid, err)
 		msg := "打卡失败：" + publicErr(err)
 		if isRateLimited(msg) {
 			return 0, 0, 1, msg
@@ -576,8 +577,10 @@ func (p *Panel) runChallengeOne(action, uid string) (int, int, int, string) {
 			if res2, err2 := p.cfg.Upstream.ChallengeCheckin(a); err2 == nil {
 				res = res2
 			} else if rl := isRateLimited(publicErr(err2)); rl {
+				p.noteAuthFailureMaybe(uid, err2)
 				return 0, 0, 1, "打卡失败（重试）：" + publicErr(err2)
 			} else {
+				p.noteAuthFailureMaybe(uid, err2)
 				return 0, 0, 1, "打卡失败（重试仍失败）：" + publicErr(err2)
 			}
 		} else {
@@ -606,6 +609,7 @@ func (p *Panel) runChallengeOne(action, uid string) (int, int, int, string) {
 func (p *Panel) runChallengeClaim(a *auth.Auth) (int, int, int, string) {
 	rws, err := p.cfg.Upstream.ChallengeRewards(a)
 	if err != nil {
+		p.noteAuthFailureMaybe(a.UID, err)
 		return 0, 0, 1, "查询阶段奖励失败：" + publicErr(err)
 	}
 	var claimable []upstream.ChallengeReward
@@ -625,6 +629,7 @@ func (p *Panel) runChallengeClaim(a *auth.Auth) (int, int, int, string) {
 			break
 		}
 		if _, err := p.cfg.Upstream.ChallengeClaimReward(a, rw.ID); err != nil {
+			p.noteAuthFailureMaybe(a.UID, err)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -646,6 +651,7 @@ func (p *Panel) runChallengeClaim(a *auth.Auth) (int, int, int, string) {
 func (p *Panel) runChallengeDraw(a *auth.Auth) (int, int, int, string) {
 	assets, err := p.cfg.Upstream.ChallengeAssetsOf(a)
 	if err != nil {
+		p.noteAuthFailureMaybe(a.UID, err)
 		return 0, 0, 1, "查询抽奖次数失败：" + publicErr(err)
 	}
 	left := int(assets.DrawCount)
@@ -663,6 +669,7 @@ func (p *Panel) runChallengeDraw(a *auth.Auth) (int, int, int, string) {
 		}
 		d, err := p.cfg.Upstream.ChallengeDraw(a, challengeRequestID())
 		if err != nil {
+			p.noteAuthFailureMaybe(a.UID, err)
 			failed++
 			return okN, 0, failed, "抽奖失败：" + publicErr(err)
 		}

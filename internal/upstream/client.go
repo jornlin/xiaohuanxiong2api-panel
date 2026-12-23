@@ -79,16 +79,17 @@ const (
 type ErrKind int
 
 const (
-	ErrNone          ErrKind = iota // 与账号无关（模型/参数/业务码）
-	ErrPlanLimit                    // 额度不足 → 计划硬冷却
-	ErrSoftRate                     // 限流 → 软冷却
-	ErrSessionDead                  // 登录态失效 → 连续达阈值才禁用
-	ErrNotFound                     // 404 → 短冷却
-	ErrServer                       // 5xx → 熔断计数
-	ErrClient                       // 其余 4xx → 换号重试、不罚号（基础预算）
-	ErrBusy                         // 上游排队 → 同号等待重发 + 换号不罚号
-	ErrReasoningLoop                // 思考链复读（模型侧问题）→ 中断且不罚号
-	ErrGateway                      // 502/504 网关超时 → 不罚号（基础预算换号）
+	ErrNone            ErrKind = iota // 与账号无关（模型/参数/业务码）
+	ErrPlanLimit                      // 额度不足 → 计划硬冷却
+	ErrSoftRate                       // 限流 → 软冷却
+	ErrSessionDead                    // 登录态失效（401）→ 立即禁用本地账号
+	ErrNotFound                       // 404 → 短冷却
+	ErrServer                         // 5xx → 熔断计数
+	ErrClient                         // 其余 4xx → 换号重试、不罚号（基础预算）
+	ErrBusy                           // 上游排队 → 同号等待重发 + 换号不罚号
+	ErrReasoningLoop                  // 思考链复读（模型侧问题）→ 中断且不罚号
+	ErrGateway                        // 502/504 网关超时 → 不罚号（基础预算换号）
+	ErrAccountDisabled                // 账号被上游禁用（403 platform account unavailable）→ 立即禁用本地账号
 )
 
 // String 供日志与面板展示。
@@ -112,6 +113,8 @@ func (k ErrKind) String() string {
 		return "reasoning_loop"
 	case ErrGateway:
 		return "gateway"
+	case ErrAccountDisabled:
+		return "account_disabled"
 	default:
 		return "none"
 	}
@@ -187,6 +190,21 @@ func quotaSignal(lower string) bool {
 	return false
 }
 
+// accountDisabledSignal 文案里是否明确说「这个账号被上游禁用了」。
+// 与 401 不同：这是上游对账号的终态封禁，本地必须立刻下线，不能换号重试完事。
+func accountDisabledSignal(lower string) bool {
+	for _, s := range []string{
+		"platform account unavailable",
+		"account is disabled", "account has been disabled", "account banned",
+		"账号已被禁用", "账号被禁用", "账号已封禁",
+	} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // sessionDeadSignal 文案里是否**确实**在说登录态失效（不含泛化的 "token"）。
 func sessionDeadSignal(lower string) bool {
 	for _, s := range []string{
@@ -207,6 +225,10 @@ func sessionDeadSignal(lower string) bool {
 // 各写一份必然漂移，同一报文会在 HTTP 与 SSE 两条路径上被判成不同类别。
 func Classify(status int, body string) ErrKind {
 	lower := strings.ToLower(body)
+	// 账号被上游禁用：403 platform account unavailable 是账号终态，优先于 403 权限/排队判断。
+	if accountDisabledSignal(lower) {
+		return ErrAccountDisabled
+	}
 	// 认证先判：401 才是登录态失效。
 	if status == http.StatusUnauthorized {
 		return ErrSessionDead
@@ -530,18 +552,21 @@ func (c *Client) doJSON(method, url string, body any, headers map[string]string)
 // payloadOf 校验 2xx 并拆掉 {code,message,data} 信封，返回 data 节点。
 func payloadOf(resp *apiResponse, action string) (map[string]any, error) {
 	if resp.Status < 200 || resp.Status >= 300 {
+		kind := Classify(resp.Status, string(resp.Body))
 		hint := ""
-		switch resp.Status {
-		case 401:
+		switch {
+		case kind == ErrAccountDisabled:
+			hint = "，账号已被上游禁用"
+		case resp.Status == 401:
 			hint = "，登录态可能已失效"
-		case 403:
+		case resp.Status == 403:
 			// 403 是权限/接口受限（v1 金额接口对 Bearer 收紧就是活例），不是登录态失效。
 			hint = "，接口权限受限（不是登录态失效）"
-		case 429:
+		case resp.Status == 429:
 			hint = "，请稍后重试"
 		}
 		return nil, &Error{
-			Kind:   Classify(resp.Status, string(resp.Body)),
+			Kind:   kind,
 			Status: resp.Status,
 			Msg:    fmt.Sprintf("小浣熊 %s失败（HTTP %d）%s: %s", action, resp.Status, hint, truncate(errorText(resp.Body), 200)),
 		}
@@ -787,7 +812,8 @@ func (c *Client) ChatStream(a *auth.Auth, body []byte, turnTitle string) (io.Rea
 		kind := Classify(resp.StatusCode, string(raw))
 		// X-TT-System-Error 是网关级限流标记，正文可能不含任何关键字；
 		// Classify 只看得到正文，这里用头上的信号把 403/429 归为可等待的忙。
-		if xtt != "" && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) {
+		if xtt != "" && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) &&
+			kind != ErrAccountDisabled {
 			kind = ErrBusy
 		}
 		msg := truncate(errorText(raw), 300)

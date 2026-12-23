@@ -993,17 +993,16 @@ func (p *Pool) Disable(uid, reason string) {
 	p.saveLocked()
 }
 
-// sessionDeadThreshold 连续 session 失效（ErrSessionDead）达到该次数才永久禁用。
-// 一次 401 多是上游抖动或瞬时鉴权失败，见到就杀号会让可用账号凭空下线（WorkBuddy
-// 那边一次性禁用号里全是这类误判）。连续失败才判定号真死；期间任何一次刷新/调用成功
-// 都会 ClearSessionDead 清零，误判的号自己回来。
-const sessionDeadThreshold = 3
+// sessionDeadThreshold 固定为 1：401 凭证失效是明确终态，任何路径（对话请求、刷新
+// token、批量刷新积分/其他批量接口）遇到都立即禁用账号，不再等连续多次。
+// 若账号有保存密码，调度器密码续期/面板密码登录成功会把账号重新启用（见 Enable）。
+const sessionDeadThreshold = 1
 
-// SessionDeadThreshold 暴露连续失效的禁用阈值（日志与文档引用）。
+// SessionDeadThreshold 暴露失效即禁用的阈值（日志与文档引用）。
 func SessionDeadThreshold() int { return sessionDeadThreshold }
 
-// NoteSessionDead 记一次 session 失效；连续达阈值才禁用。
-// 返回 true 表示本次触发禁用（调用方据此打日志）。
+// NoteSessionDead 记一次 session 失效（401 凭证失效）：凭证已不可用，立即禁用账号。
+// 返回 true 表示本次触发了禁用（调用方据此打日志）。
 func (p *Pool) NoteSessionDead(uid string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1012,9 +1011,9 @@ func (p *Pool) NoteSessionDead(uid string) bool {
 		return false
 	}
 	e.sessionDeadFails++
-	if e.sessionDeadFails < sessionDeadThreshold {
+	if e.disabled {
 		p.saveLocked()
-		return false
+		return false // 已禁用：不重复写原因/日志
 	}
 	e.disabled = true
 	e.reason = "session dead"

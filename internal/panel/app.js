@@ -656,7 +656,7 @@ function renderAccounts(list) {
     const uid = String(a.uid);
     const cls = a.disabled ? 'off' : (a.cooling ? 'cool' : '');
     const st = [];
-    if (a.disabled) st.push(tag('bad', '已禁用'));
+    if (a.disabled) st.push(tag('bad', '已禁用', a.reason || ''));
     else if (a.cooling) st.push(tag('warn', '冷却中', a.reason));
     else st.push(tag('ok', '可用'));
     if (a.preferred) st.push(tag('accent', '优先消耗', '已标记「优先消耗」：新请求优先打到这些账号，直到它们不可用或积分耗尽'));

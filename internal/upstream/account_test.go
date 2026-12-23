@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -181,5 +182,38 @@ func TestBalanceExportArchiveOwnerSameAccount(t *testing.T) {
 	got2, _ := up.UserEntUsageDetail(b)
 	if !got2.OwnerMismatch {
 		t.Fatal("owner_id 与档案不一致仍应判串号")
+	}
+}
+
+// TestBalanceAuthErrorPropagates：余额接口返回 401（凭证失效）或 403 账号被上游禁用时，
+// UserEntUsageDetail 不能吞掉去回落 setting_info、最后伪装成「余额接口受限 403」——
+// 否则批量刷新积分等调用方拿不到鉴权错误，账号永远不会被自动禁用。
+func TestBalanceAuthErrorPropagates(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   ErrKind
+	}{
+		{"401 凭证失效", 401, `{"code":"AUTH_ACCESS_TOKEN_INVALID","message":"access token invalid"}`, ErrSessionDead},
+		{"403 平台禁用", 403, `{"message":"platform account unavailable"}`, ErrAccountDisabled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			up := New()
+			up.SetAPIHosts(srv.URL, srv.URL)
+			_, err := up.UserEntUsageDetail(&auth.Auth{Data: auth.Data{UID: "u-1", AccessToken: "t"}})
+			if err == nil {
+				t.Fatal("期望返回鉴权错误，得到 nil")
+			}
+			var ue *Error
+			if !errors.As(err, &ue) || ue.Kind != tc.want {
+				t.Fatalf("错误 = %#v，期望 Kind=%v", err, tc.want)
+			}
+		})
 	}
 }

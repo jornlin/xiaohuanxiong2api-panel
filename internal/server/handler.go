@@ -749,8 +749,12 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 	if err != nil {
 		var ue *upstream.Error
 		if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-			// 一次 401 不杀号：连续 NoteSessionDead 达阈值才禁用（阈值见 pool）。
+			// 401 凭证失效：立即禁用账号（见 pool.NoteSessionDead）。
 			h.cfg.Pool.NoteSessionDead(acct.UID)
+		} else if errors.As(err, &ue) && ue.Kind == upstream.ErrAccountDisabled {
+			// 403 platform account unavailable：账号被上游禁用，本地同步禁用。
+			h.cfg.Pool.Disable(acct.UID, "platform account unavailable")
+			log.Printf("account disabled by upstream uid=%s: %s", acct.UID, ue.Msg)
 		} else {
 			// token 刷新失败不是一次对话调用，不计用量；但账号本身有问题，按罚号记一次。
 			h.cfg.Pool.NoteError(acct.UID)
@@ -875,7 +879,7 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 // noteFailure 按错误类型记账（HTTP 级与流内错误共用这一张表）：
 //   - 1005 权益不足 → 计划硬冷却（plan_credit）；
 //   - 429/4008 限流 → 软冷却（指数退避到 soft_rate_max）；
-//   - 401 session 失效 → 连续达阈值才禁用；
+//   - 401 session 失效 → 立即禁用；403 platform account unavailable → 立即禁用；
 //   - 5xx → 熔断计数；
 //   - 其余 4xx（参数/404 等）→ 降权计数，不罚号；
 //   - ErrNone（模型/参数问题，如 4001）→ 不记账：与账号无关，写进去只会污染状态。
@@ -893,6 +897,10 @@ func (h *Handler) noteFailure(uid string, kind upstream.ErrKind, retryAfterSecs 
 		h.cfg.Pool.CooldownSoft(uid, "429 rate limit", time.Duration(retryAfterSecs)*time.Second)
 	case upstream.ErrSessionDead:
 		h.cfg.Pool.NoteSessionDead(uid)
+	case upstream.ErrAccountDisabled:
+		// 403 platform account unavailable：上游已封禁该账号，本地立即禁用，不再参与轮换。
+		h.cfg.Pool.Disable(uid, "platform account unavailable")
+		log.Printf("account disabled by upstream uid=%s", uid)
 	case upstream.ErrServer:
 		// 上游 5xx 是服务端/模型侧故障（实测 503 毫秒级返回、同一账号随后照常成功），
 		// 与账号健康无关。罚号只会把整池推向熔断——上游抖一轮，面板所有号一起「冷却」，

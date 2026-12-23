@@ -260,6 +260,12 @@ func (p *Panel) chalRewardOne(uid, nick, phone string) chalRewardOne {
 	// 奖励单（含虚拟券兑换码 / 实物物流 / 阶段奖励档位），信息最全。
 	orders, _, orderErr := p.cfg.Upstream.ChallengeRewardOrders(a, chalRewardLimitPerAccount)
 	recs, _, recErr := p.cfg.Upstream.ChallengeLotteryRecords(a, chalRewardLimitPerAccount)
+	if orderErr != nil {
+		p.noteAuthFailureMaybe(uid, orderErr)
+	}
+	if recErr != nil {
+		p.noteAuthFailureMaybe(uid, recErr)
+	}
 	if orderErr != nil && recErr != nil {
 		one.err = publicErr(orderErr)
 		return one

@@ -347,6 +347,8 @@ func (s *Scheduler) entUsageOf(uid string, a *auth.Auth) (upstream.EntUsage, err
 	// 而余额接口本身不返回到期时间（见 upstream.UserEntUsageDetailWithExpiry 的说明）。
 	u, err := s.cfg.Upstream.UserEntUsageDetailWithExpiry(a)
 	if err != nil {
+		// 401 凭证失效 / 403 账号被上游禁用：周期刷新也要立即禁用账号。
+		s.noteAuthFailure(uid, err)
 		return u, err
 	}
 	// 到期时刻与每日/永久拆分已由 UserEntUsageDetail 一并算好：
@@ -529,6 +531,7 @@ func (s *Scheduler) claimNewcomerGrants(a *auth.Auth, force, skipDesktop bool) [
 		switch {
 		case err != nil:
 			log.Printf("desktop-grant %s: %v", a.UID, err)
+			s.noteAuthFailure(a.UID, err)
 			out = append(out, NewcomerGrant{Key: "desktop_login", Error: err.Error()})
 		default:
 			a.MarkDesktopGrantDone(granted)
@@ -545,6 +548,7 @@ func (s *Scheduler) claimNewcomerGrants(a *auth.Auth, force, skipDesktop bool) [
 		switch {
 		case err != nil:
 			log.Printf("mobile-grant %s: %v", a.UID, err)
+			s.noteAuthFailure(a.UID, err)
 			out = append(out, NewcomerGrant{Key: "mobile_login", Error: err.Error()})
 		default:
 			a.MarkMobileGrantDone(granted)
@@ -693,6 +697,7 @@ func (s *Scheduler) RunAutoPasswordInit() (set, skipped, failed int) {
 				log.Printf("[auto-pass] 设密码被拒 uid=%s: %v", st.UID, err)
 				continue
 			}
+			s.noteAuthFailure(st.UID, err)
 			failed++
 			log.Printf("[auto-pass] 设密码失败 uid=%s: %v", st.UID, err)
 			time.Sleep(400 * time.Millisecond) // 轻退避，不连环打
@@ -794,17 +799,39 @@ func (s *Scheduler) RunPasswordRenew() (int, int) {
 			continue
 		}
 		s.cfg.Pool.ClearSessionDead(st.UID)
+		if cur, ok := s.cfg.Pool.Status(st.UID); ok && cur.Disabled {
+			s.cfg.Pool.Enable(st.UID)
+		}
 		renewed++
 		log.Printf("[renew] 密码续期成功 uid=%s 到期=%s", st.UID, time.Unix(a.ExpiresAtValue()/1000, 0).Format("2006-01-02 15:04"))
 	}
 	return renewed, failed
 }
 
+// noteAuthFailure 账号级鉴权失败的统一处置（周期任务共用）：
+//   - ErrSessionDead（401 凭证失效）→ 立即禁用本地账号；
+//   - ErrAccountDisabled（403 platform account unavailable，账号被上游禁用）→ 立即禁用。
+func (s *Scheduler) noteAuthFailure(uid string, err error) {
+	var ue *upstream.Error
+	if !errors.As(err, &ue) {
+		return
+	}
+	switch ue.Kind {
+	case upstream.ErrSessionDead:
+		if s.cfg.Pool.NoteSessionDead(uid) {
+			log.Printf("refresh %s: session 失效（401 凭证失效）— 禁用", uid)
+		}
+	case upstream.ErrAccountDisabled:
+		s.cfg.Pool.Disable(uid, "platform account unavailable")
+		log.Printf("%s: 上游已禁用账号（platform account unavailable）— 禁用", uid)
+	}
+}
+
 // RunRefreshNow 立即对所有账号刷新 token（保活：不看剩余有效期，每天无条件刷一遍）。
 //
 // 为什么不按 RefreshSkew 只刷快过期的：access token 活 14 天，按「过期前 24h」刷等于
 // refresh token 链十天半个月没人碰；上游一旦让它过期就只能重登（掉线）。
-// session 失效不立刻杀号：连续 SessionDeadThreshold 次才禁用，成功即清零。
+// session 失效（401 凭证失效）见到即禁用；成功续期/密码登录会重新启用。
 func (s *Scheduler) RunRefreshNow() {
 	// 单飞：保活不该被两路同时跑（同一账号两次 ExchangeToken 会互相轮换掉票）。
 	if !s.refreshLock.TryLock() {
@@ -822,12 +849,7 @@ func (s *Scheduler) RunRefreshNow() {
 		}
 		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
 			log.Printf("refresh %s: %v", st.UID, err)
-			var ue *upstream.Error
-			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-				if s.cfg.Pool.NoteSessionDead(st.UID) {
-					log.Printf("refresh %s: 连续 %d 次 session 失效 — 禁用", st.UID, pool.SessionDeadThreshold())
-				}
-			}
+			s.noteAuthFailure(st.UID, err)
 			continue
 		}
 		s.cfg.Pool.ClearSessionDead(st.UID)
