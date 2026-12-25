@@ -923,7 +923,8 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 		return nil, 500, nil, &Error{Kind: ErrServer, Status: 500, Msg: "构造小浣熊上游请求失败"}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "*/*")
+	// 官方 Python Agent 发 Accept: application/json（流式也由 body 的 stream:true 触发）。
+	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cache-Control", "no-cache")
 	req.Header.Set("Accept-Encoding", "identity")
 	for key, value := range c.clientIDHeaders() {
