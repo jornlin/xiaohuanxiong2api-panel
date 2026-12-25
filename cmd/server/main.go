@@ -187,16 +187,19 @@ func main() {
 	up := upstream.New()
 	applyUpstream(up, cfg)
 
-	// 短效代理池：按配置构造（禁用时不启动任何拉取）。ProxyRouter 适配器把账号→IP 路由
-	// 注入 upstream（聊天/生图/短请求共用；短请求仍走账号所在出口）。
+	// 短效代理池：供应商为快代理即构造（禁用时后台循环不拉取，路由返回 nil 走直连）。
+	// ProxyRouter 适配器把账号→IP 路由注入 upstream（聊天/生图/短请求共用）。
 	var proxyPool *proxy.Pool
+	var proxyProvider *proxy.KuaidailiProvider
 	proxyRouter := &proxyAdapter{}
-	if cfg.Proxy.Enabled && cfg.Proxy.Provider == "kuaidaili" {
-		kp := &proxy.KuaidailiProvider{
+	// 只要供应商是快代理就构造代理池（禁用时 loop 不拉取）：这样在面板里开关
+	// 「启用短效代理池」与改凭据都能热生效，不必重启进程。
+	if cfg.Proxy.Provider == "kuaidaili" {
+		proxyProvider = &proxy.KuaidailiProvider{
 			SecretID: cfg.Proxy.SecretID, SecretKey: cfg.Proxy.SecretKey, OrderID: cfg.Proxy.OrderID,
 			Username: cfg.Proxy.Username, Password: cfg.Proxy.Password,
 		}
-		proxyPool = proxy.NewPool(proxyConfigOf(cfg), kp, proxyStatePath(cfg), proxyLogPath(cfg))
+		proxyPool = proxy.NewPool(proxyConfigOf(cfg), proxyProvider, proxyStatePath(cfg), proxyLogPath(cfg))
 		proxyRouter.set(proxyPool)
 		up.SetProxyRouter(proxyRouter)
 		defer proxyPool.Close()
@@ -300,6 +303,10 @@ func main() {
 				next.BalanceRefreshInt != cfg.BalanceRefreshInt || paceOf(next) != paceOf(cfg))
 			pn.ApplyAPIKey(next.APIKey) // 面板自己也认新密钥，否则保存完就把自己挡在门外
 			applyUpstream(up, next)
+			if proxyProvider != nil {
+				proxyProvider.UpdateConfig(next.Proxy.SecretID, next.Proxy.SecretKey, next.Proxy.OrderID,
+					next.Proxy.Username, next.Proxy.Password)
+			}
 			if proxyPool != nil {
 				proxyPool.ApplyConfig(proxyConfigOf(next))
 			}

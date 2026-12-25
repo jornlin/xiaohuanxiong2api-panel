@@ -279,6 +279,7 @@ func (p *Pool) ensureCapacity() {
 		p.ips = append(p.ips, &cp)
 		p.byAddr[cp.Addr] = &cp
 		p.stats.TotalAcq++
+		p.logEventLocked("acquire", &cp)
 	}
 	p.stats.LastAcquireAt = now
 	p.stats.LastError = ""
@@ -563,6 +564,8 @@ func (p *Pool) RecordRisk(addr string) {
 
 // Snapshot 返回面板展示快照：当前活跃 IP + 统计。
 func (p *Pool) Snapshot() map[string]any {
+	conc, _ := p.SnapshotLoad()
+	needed := p.neededIPs()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
@@ -577,7 +580,12 @@ func (p *Pool) Snapshot() map[string]any {
 	st := p.stats
 	st.Enabled = p.cfg.Enabled
 	st.ActiveIPs = len(active)
-	return map[string]any{"stats": st, "ips": active, "config": p.cfg}
+	return map[string]any{
+		"stats":  st,
+		"ips":    active,
+		"config": p.cfg,
+		"load":   map[string]any{"concurrency": conc, "needed_ips": needed},
+	}
 }
 
 func summarizeAddrs(list []ProxyIP) string {
@@ -605,6 +613,8 @@ func (p *Pool) logEventLocked(kind string, ip *ProxyIP) {
 		"fail":       ip.Fail,
 		"tokens":     ip.Tokens,
 		"risk_locks": ip.RiskLocks,
+		"group":      ip.Group,
+		"accounts":   ip.Accounts,
 	}
 	raw, _ := json.Marshal(ev)
 	f, err := os.OpenFile(p.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -258,8 +259,18 @@ func TestLifecycleLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("日志未写: %v", err)
 	}
-	var ev map[string]any
-	if err := json.Unmarshal([]byte(string(raw)[:len(raw)-1]), &ev); err != nil {
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("应记录 acquire 与 risk 两条事件，得到: %s", raw)
+	}
+	var first, ev map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatalf("首条日志不是 JSON: %v %s", err, lines[0])
+	}
+	if first["event"] != "acquire" || first["addr"] != addr {
+		t.Fatalf("获取事件内容不对: %v", first)
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &ev); err != nil {
 		t.Fatalf("日志不是 JSON: %v %s", err, raw)
 	}
 	if ev["event"] != "risk" || ev["addr"] != addr {

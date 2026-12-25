@@ -735,6 +735,9 @@ func RestartFields(bound, next *Config) []string {
 		out = append(out, "session_sticky.gc_interval")
 	}
 	// 请求归档整段是启动时建的（reqlog.New 之后不再重配）；request_client_info 是热项，不在此列。
+	if next.Proxy.Provider != bound.Proxy.Provider {
+		out = append(out, "proxy.provider")
+	}
 	if next.Logging.RequestArchiveEnabled != bound.Logging.RequestArchiveEnabled ||
 		next.Logging.RequestArchiveDir != bound.Logging.RequestArchiveDir ||
 		next.Logging.RequestArchiveRetentionDays != bound.Logging.RequestArchiveRetentionDays ||

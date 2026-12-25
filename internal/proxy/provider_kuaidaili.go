@@ -42,9 +42,28 @@ type KuaidailiProvider struct {
 	// HTTPClient 可选。
 	HTTPClient *http.Client
 
+	// cfgMu 保护凭据字段（配置热更新时与读取并发）。
+	cfgMu    sync.RWMutex
 	mu       sync.Mutex
 	token    string
 	tokenExp time.Time
+}
+
+// UpdateConfig 热更新供应商凭据（配置保存时调用）；凭据变化后清掉缓存的 secret_token。
+func (p *KuaidailiProvider) UpdateConfig(secretID, secretKey, orderID, username, password string) {
+	p.cfgMu.Lock()
+	p.SecretID, p.SecretKey, p.OrderID, p.Username, p.Password = secretID, secretKey, orderID, username, password
+	p.cfgMu.Unlock()
+	p.mu.Lock()
+	p.token = ""
+	p.tokenExp = time.Time{}
+	p.mu.Unlock()
+}
+
+func (p *KuaidailiProvider) creds() (secretID, secretKey, orderID, username, password string) {
+	p.cfgMu.RLock()
+	defer p.cfgMu.RUnlock()
+	return p.SecretID, p.SecretKey, p.OrderID, p.Username, p.Password
 }
 
 func (p *KuaidailiProvider) Name() string { return "kuaidaili" }
@@ -70,6 +89,7 @@ func (p *KuaidailiProvider) client() *http.Client {
 
 // secretToken 获取并缓存 secret_token（提前 3 分钟刷新）。
 func (p *KuaidailiProvider) secretToken(ctx context.Context) (string, error) {
+	secretID, secretKey, _, _, _ := p.creds()
 	p.mu.Lock()
 	if p.token != "" && time.Now().Before(p.tokenExp.Add(-3*time.Minute)) {
 		t := p.token
@@ -77,12 +97,12 @@ func (p *KuaidailiProvider) secretToken(ctx context.Context) (string, error) {
 		return t, nil
 	}
 	p.mu.Unlock()
-	if p.SecretKey == "" {
+	if secretKey == "" {
 		return "", nil // 直传 signature 模式（配置里给了固定 signature 或用 orderid）
 	}
 	form := url.Values{}
-	form.Set("secret_id", p.SecretID)
-	form.Set("secret_key", p.SecretKey)
+	form.Set("secret_id", secretID)
+	form.Set("secret_key", secretKey)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.tokenEndpoint()+"/api/get_secret_token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
@@ -125,9 +145,10 @@ func (p *KuaidailiProvider) secretToken(ctx context.Context) (string, error) {
 }
 
 func (p *KuaidailiProvider) authParams(ctx context.Context, q url.Values) error {
-	q.Set("secret_id", p.SecretID)
-	if p.OrderID != "" {
-		q.Set("orderid", p.OrderID)
+	secretID, _, orderID, _, _ := p.creds()
+	q.Set("secret_id", secretID)
+	if orderID != "" {
+		q.Set("orderid", orderID)
 	}
 	tok, err := p.secretToken(ctx)
 	if err != nil {
@@ -178,6 +199,7 @@ func (p *KuaidailiProvider) Fetch(ctx context.Context, n int) ([]ProxyIP, error)
 		return nil, fmt.Errorf("kuaidaili getdps 失败 code=%d: %s", out.Code, out.Msg)
 	}
 	now := time.Now()
+	_, _, _, username, password := p.creds()
 	outList := make([]ProxyIP, 0, len(out.Data.ProxyList))
 	for _, a := range out.Data.ProxyList {
 		a = strings.TrimSpace(a)
@@ -185,7 +207,7 @@ func (p *KuaidailiProvider) Fetch(ctx context.Context, n int) ([]ProxyIP, error)
 			continue
 		}
 		outList = append(outList, ProxyIP{
-			Addr: a, Username: p.Username, Password: p.Password,
+			Addr: a, Username: username, Password: password,
 			AcquiredAt: now, ExpiresAt: now.Add(2 * time.Hour), // 兜底；随后 getdpsvalidtime 覆盖
 			State: "active", Source: p.Name(), OrderLeft: out.Data.OrderLeftCount,
 		})

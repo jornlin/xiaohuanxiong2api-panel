@@ -12,7 +12,8 @@ func (p *Panel) proxyStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false, "message": "代理池未启用（config.proxy.enabled=false）"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": true, "snapshot": p.cfg.ProxyPool.Snapshot()})
+	snap := p.cfg.ProxyPool.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": p.cfg.ProxyPool.Config().Enabled, "snapshot": snap})
 }
 
 // proxyEvents 代理 IP 生命周期日志（JSONL 尾部）：GET /panel/api/proxy/events?lines=200
