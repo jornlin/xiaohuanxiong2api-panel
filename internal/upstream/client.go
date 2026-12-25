@@ -966,6 +966,11 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 	resp, err := c.streamClient().Do(req)
 	c.timeoutMu.RUnlock()
 	if err != nil {
+		uid := ""
+		if a != nil {
+			uid = a.UID
+		}
+		log.Printf("[upstream] chat 连接失败 uid=%s: %v", uid, err)
 		return nil, 502, nil, &Error{Kind: ErrServer, Status: 502, Msg: "无法连接小浣熊，请检查网络或代理设置"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
