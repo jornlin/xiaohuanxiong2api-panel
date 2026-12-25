@@ -20,6 +20,8 @@ type ProxyExit struct {
 // 返回 nil = 直连。Record* 用于被动统计/摘除。
 type ProxyRouter interface {
 	PickForAccount(uid string) *ProxyExit
+	// FallbackAllowed 代理池启用时，无可用 IP 是否允许回退直连；false 表示必须走代理。
+	FallbackAllowed() bool
 	RecordSuccess(addr string, tokens int64)
 	RecordFailure(addr string, err error)
 	RecordRisk(addr string)
@@ -88,6 +90,9 @@ func (c *Client) clientFor(a *auth.Auth, stream bool) (*http.Client, string) {
 			if cl := c.proxyHTTP(exit, stream); cl != nil {
 				return cl, exit.Addr
 			}
+		} else if !r.FallbackAllowed() {
+			// 代理池启用且配置「不回退」：无可用 IP 时不走本机出口，返回 nil 由调用方报错。
+			return nil, ""
 		}
 	}
 	if stream {
@@ -103,6 +108,8 @@ func (c *Client) ProxyAddrFor(uid string) string {
 		if exit := r.PickForAccount(uid); exit != nil {
 			return exit.Addr
 		}
+		// 注意：fallback_direct=false 且无可用 IP 时这里仍返回空串；真正出站由
+		// clientFor 返回 nil client 拦截，不会落到直连。
 	}
 	return ""
 }

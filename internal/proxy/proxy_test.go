@@ -310,6 +310,24 @@ func TestLifecycleLog(t *testing.T) {
 	}
 }
 
+// 代理全失效时是否允许回退直连由 fallback_direct 决定。
+func TestFallbackAllowed(t *testing.T) {
+	p := newTestPool(t, DefaultConfig(), nil)
+	if !p.FallbackAllowed() {
+		t.Fatal("默认应允许回退直连")
+	}
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.FallbackDirect = false
+	p.ApplyConfig(cfg)
+	if p.FallbackAllowed() {
+		t.Fatal("fallback_direct=false 时不应允许回退")
+	}
+	if ip := p.PickForAccount("u-1"); ip != nil {
+		t.Fatalf("无活跃 IP 应返回 nil，得到 %v", ip)
+	}
+}
+
 // 账号分组：同账号多次选择返回同一 IP；不同组可不同。
 func TestPickForAccountStable(t *testing.T) {
 	p := newTestPool(t, DefaultConfig(), nil)

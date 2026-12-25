@@ -491,6 +491,11 @@ func (p *Pool) ProxyURL(ip *ProxyIP) (*url.URL, error) {
 	return url.Parse("http://" + ip.Addr)
 }
 
+// FallbackAllowed 代理池当前生效时，无可用 IP 是否允许回退直连（来自配置 fallback_direct）。
+func (p *Pool) FallbackAllowed() bool {
+	return p.Config().FallbackDirect
+}
+
 // PickForAccount 返回该账号当前应使用的代理 IP；nil = 直连（代理未启用/无可用 IP/未达阈值）。
 // 账号—IP 固定分组：AccountsPerIP>0 时同一组账号始终映射同一个 IP，组内换 IP 整组切换。
 func (p *Pool) PickForAccount(uid string) *ProxyIP {

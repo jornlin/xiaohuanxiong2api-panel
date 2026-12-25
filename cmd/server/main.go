@@ -366,6 +366,7 @@ func proxyConfigOf(c *Config) proxy.Config {
 		CheckIntervalSeconds:  c.Proxy.CheckIntervalSeconds,
 		ProbeURL:              c.Proxy.ProbeURL,
 		AccountsPerIP:         c.Proxy.AccountsPerIP,
+		FallbackDirect:        c.Proxy.FallbackDirect,
 	}
 }
 
@@ -411,6 +412,13 @@ func (a *proxyAdapter) PickForAccount(uid string) *upstream.ProxyExit {
 		return nil
 	}
 	return &upstream.ProxyExit{Addr: ip.Addr, Username: ip.Username, Password: ip.Password}
+}
+func (a *proxyAdapter) FallbackAllowed() bool {
+	p := a.get()
+	if p == nil {
+		return true
+	}
+	return p.FallbackAllowed()
 }
 func (a *proxyAdapter) RecordSuccess(addr string, tokens int64) {
 	if p := a.get(); p != nil {

@@ -967,6 +967,14 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 	}
 
 	client, proxyAddr := c.clientFor(a, true)
+	if client == nil {
+		uid := ""
+		if a != nil {
+			uid = a.UID
+		}
+		log.Printf("[upstream] chat 无可用代理且禁止回退直连 uid=%s", uid)
+		return nil, 503, nil, &Error{Kind: ErrServer, Status: 503, Msg: "代理池无可用 IP，且配置为不回退直连"}
+	}
 	c.timeoutMu.RLock()
 	resp, err := client.Do(req)
 	c.timeoutMu.RUnlock()

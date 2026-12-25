@@ -69,7 +69,8 @@
     "ttl_seconds": 7200,
     "check_interval_seconds": 60,
     "probe_url": "",
-    "accounts_per_ip": 40
+    "accounts_per_ip": 40,
+    "fallback_direct": true
   },
   "session_sticky": {
     "enabled": true,

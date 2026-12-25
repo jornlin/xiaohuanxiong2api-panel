@@ -83,6 +83,9 @@ type Config struct {
 	ProbeURL string `json:"probe_url"`
 	// AccountsPerIP 账号—IP 固定分组开关（>0 启用稳定分组；0 = 按账号哈希直接选 IP）。
 	AccountsPerIP int `json:"accounts_per_ip"`
+	// FallbackDirect 代理全失效（无可用 IP）时是否回退原生直连。
+	// true（默认）= 保证请求可用；false = 宁可返回 503 也不走本机出口。
+	FallbackDirect bool `json:"fallback_direct"`
 }
 
 // DefaultConfig 经济模式默认：低峰直连（≤10 并发），超阈值才取 IP，
@@ -96,6 +99,7 @@ func DefaultConfig() Config {
 		TTLSeconds:            7200,
 		CheckIntervalSeconds:  60,
 		AccountsPerIP:         40,
+		FallbackDirect:        true,
 	}
 }
 

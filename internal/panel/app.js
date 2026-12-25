@@ -1964,6 +1964,7 @@ function renderProxyPolicy(cfg) {
     'TTL <b>' + (ttl > 0 ? fmtSec(ttl) : '默认') + '</b>',
     chk > 0 ? ('验活 <b>' + fmtSec(chk) + '</b>') : '验活 <b>关闭</b>',
     acc > 0 ? ('每 IP <b>' + acc + '</b> 账号') : '账号 <b>哈希分配</b>',
+    px.fallback_direct === false ? '失效 <b>不回退</b>' : '失效 <b>回退直连</b>',
   ];
   box.innerHTML = chips.map(c => '<span class="pchip">' + c + '</span>').join('');
 }
@@ -2595,7 +2596,7 @@ const CFG_MAP = {
 // "true"/"false" 提交成 JSON 布尔——直接把字符串塞进 json 会让后端 Unmarshal 失败。
 const ARRAY_FIELDS = ['keepalive_hours'];
 const BOOL_FIELDS = ['keepalive_enabled', 'balance_refresh_enabled', 'session_sticky_enabled',
-  'proxy_enabled'];
+  'proxy_enabled', 'proxy_fallback_direct'];
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
   let o = obj;
@@ -2678,6 +2679,7 @@ const PROXY_MAP = {
   proxy_max_ips: 'max_ips', proxy_ttl_seconds: 'ttl_seconds',
   proxy_check_interval_seconds: 'check_interval_seconds',
   proxy_probe_url: 'probe_url', proxy_accounts_per_ip: 'accounts_per_ip',
+  proxy_fallback_direct: 'fallback_direct',
 };
 
 /* ── 添加账号（浏览器授权：官方页把 code 打到面板 /auth/callback，轮询收号）───── */

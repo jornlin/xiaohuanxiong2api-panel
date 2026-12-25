@@ -2221,7 +2221,11 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <input name="proxy_check_interval_seconds" type="number" min="0" placeholder="60">
               <span class="hint" id="proxyCheckHint">60 秒主动验活一次；0 = 关闭</span></label>
             <label class="fld"><span class="lb">代理全失效时</span>
-              <span class="hint" style="display:block;padding:7px 0">自动回退原生直连，保证请求可用</span></label>
+              <select name="proxy_fallback_direct">
+                <option value="true">回退原生直连（保证请求可用）</option>
+                <option value="false">不回退（返回 503，不暴露本机 IP）</option>
+              </select>
+              <span class="hint">无可用代理 IP 时的兜底策略</span></label>
           </div>
         </div>
       </form>

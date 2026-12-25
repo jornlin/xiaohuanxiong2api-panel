@@ -81,6 +81,9 @@ func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType st
 	}
 
 	imgClient, proxyAddr := c.clientFor(a, true)
+	if imgClient == nil {
+		return nil, &Error{Kind: ErrServer, Status: 503, Msg: "代理池无可用 IP，且配置为不回退直连"}
+	}
 	if proxyAddr == "" {
 		imgClient = c.imageHTTPClient()
 	}
