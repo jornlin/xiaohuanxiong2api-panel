@@ -1024,6 +1024,9 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
       <li><a href="#models" data-view="models">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14 5v6L8 14.2 2 11V5z"/><path d="M2 5l6 3.2L14 5M8 8.2v6"/></svg>
         模型</a></li>
+      <li><a href="#proxy" data-view="proxy">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c2 1.8 2 10.4 0 12.4M8 1.8c-2 1.8-2 10.4 0 12.4"/></svg>
+        代理池</a></li>
       <li><a href="#logs" data-view="logs">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h7"/></svg>
         运行日志</a></li>
@@ -1717,6 +1720,28 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
     </section>
 
     <!-- 日志 -->
+    <section class="view" id="view-proxy" hidden>
+      <div class="box">
+        <header><h3>代理池状态</h3><span class="grow"></span><span class="note" id="proxyNote">—</span>
+          <button class="xs" id="btnProxyReload">刷新</button></header>
+        <div class="kpis" id="proxyStats"></div>
+        <div class="tbl-wrap">
+          <table class="acc zebra">
+            <thead><tr>
+              <th class="mark" aria-hidden="true"></th>
+              <th>代理地址</th><th>状态</th><th>获取时间</th><th>到期时间</th>
+              <th>请求</th><th>成功</th><th>失败</th><th>风控</th><th>Tokens</th><th>绑定账号</th>
+            </tr></thead>
+            <tbody id="proxyBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="box">
+        <header><h3>生命周期事件</h3><span class="grow"></span><span class="note" id="proxyLogNote">—</span></header>
+        <div class="pad"><pre id="proxyEvents" style="margin:0;max-height:420px;overflow:auto;font-size:12px;line-height:1.6;white-space:pre-wrap;color:var(--ink-2)"></pre></div>
+      </div>
+    </section>
+
     <section class="view" id="view-logs" hidden>
 <div class="box">
         <header>

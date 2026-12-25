@@ -39,15 +39,10 @@ type Pool struct {
 	byAddr map[string]*ProxyIP
 	stats  Stats
 
-	// 流量采样（近 60s）：由外部在每次请求开始/结束时 ReportLoad 更新。
+	// 流量采样：在飞并发计数 + 近 60s token 环形窗口。
 	loadMu       sync.Mutex
-	recentReqs   []loadSample // 每个在飞请求的开始时间 + 预估 token（结束时补）
-	recentTokens []tokSample
 	inflight     int
-
-	// 账号分组映射：uid -> addr（固定绑定，组换 IP 时整组改）
-	groupMu   sync.Mutex
-	accountIP map[string]string
+	recentTokens []tokSample
 
 	stopCh    chan struct{}
 	doneCh    chan struct{}
@@ -55,9 +50,6 @@ type Pool struct {
 	lastCheck time.Time
 }
 
-type loadSample struct {
-	start time.Time
-}
 type tokSample struct {
 	at     time.Time
 	tokens int64
@@ -67,7 +59,7 @@ type tokSample struct {
 func NewPool(cfg Config, provider Provider, stateFp, logPath string) *Pool {
 	p := &Pool{
 		cfg: cfg, provider: provider, stateFp: stateFp, logPath: logPath,
-		byAddr: map[string]*ProxyIP{}, accountIP: map[string]string{},
+		byAddr: map[string]*ProxyIP{},
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
 		now: time.Now,
 	}
@@ -161,7 +153,7 @@ func (p *Pool) BeginRequest() {
 		return
 	}
 	p.loadMu.Lock()
-	p.recentReqs = append(p.recentReqs, loadSample{start: p.now()})
+	p.inflight++
 	p.loadMu.Unlock()
 }
 
@@ -172,34 +164,37 @@ func (p *Pool) EndRequest(tokens int64) {
 	}
 	now := p.now()
 	p.loadMu.Lock()
-	if len(p.recentReqs) > 0 {
-		p.recentReqs = p.recentReqs[1:]
+	if p.inflight > 0 {
+		p.inflight--
 	}
 	if tokens > 0 {
 		p.recentTokens = append(p.recentTokens, tokSample{at: now, tokens: tokens})
+		// 裁剪 60s 之前的样本，避免无限增长。
+		cut := now.Add(-60 * time.Second)
+		i := 0
+		for i < len(p.recentTokens) && p.recentTokens[i].at.Before(cut) {
+			i++
+		}
+		if i > 0 {
+			p.recentTokens = append([]tokSample(nil), p.recentTokens[i:]...)
+		}
 	}
 	p.loadMu.Unlock()
 }
 
-// SnapshotLoad 返回近 60s 的并发与 token 吞吐。
+// SnapshotLoad 返回当前在飞并发与近 60s token 吞吐。
 func (p *Pool) SnapshotLoad() (concurrency int, tokensPerMin int64) {
 	now := p.now()
 	cut := now.Add(-60 * time.Second)
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
-	conc := 0
-	for _, s := range p.recentReqs {
-		if s.start.After(cut) {
-			conc++
-		}
-	}
 	var tok int64
 	for _, s := range p.recentTokens {
 		if s.at.After(cut) {
 			tok += s.tokens
 		}
 	}
-	return conc, tok
+	return p.inflight, tok
 }
 
 // neededIPs 计算当前需要的代理 IP 数（扣除原生直连容量）。
@@ -457,16 +452,40 @@ func (p *Pool) PickForAccount(uid string) *ProxyIP {
 		// 不分组：按账号哈希稳定选一个活跃 IP（同账号尽量同一 IP）。
 		return active[hashIndex(uid, len(active))]
 	}
-	// 分组：组号 = hash(uid) % 组数；组数 = 活跃 IP 数（至少 1）。
-	idx := hashIndex(uid, len(active))
-	ip := active[idx]
-	p.groupMu.Lock()
-	prev := p.accountIP[uid]
-	if prev != ip.Addr {
-		p.accountIP[uid] = ip.Addr
+	// 稳定分组：组号 = hash(uid) % groupCount（groupCount 取 MaxIPs，至少 8），
+	// 组号 → 活跃 IP 按 gid % len(active) 取模映射：只要活跃 IP 数不变，同组账号始终
+	// 走同一个 IP；扩容/缩容时只有部分组整体切到新 IP（组内账号一起换，不拆散）。
+	groupCount := cfg.MaxIPs
+	if groupCount <= 0 {
+		groupCount = 8
 	}
-	p.groupMu.Unlock()
-	return ip
+	gid := hashIndex(uid, groupCount)
+	chosen := active[gid%len(active)]
+	// 记录账号绑定（去重，供面板展示；先从旧 IP 的 Accounts 里移除）。
+	p.mu.Lock()
+	for _, ip := range p.ips {
+		if ip.Addr == chosen.Addr {
+			continue
+		}
+		for i, a := range ip.Accounts {
+			if a == uid {
+				ip.Accounts = append(ip.Accounts[:i], ip.Accounts[i+1:]...)
+				break
+			}
+		}
+	}
+	found := false
+	for _, a := range chosen.Accounts {
+		if a == uid {
+			found = true
+			break
+		}
+	}
+	if !found {
+		chosen.Accounts = append(chosen.Accounts, uid)
+	}
+	p.mu.Unlock()
+	return chosen
 }
 
 // activeIPsLocked 返回按地址排序的活跃 IP 列表（调用方持锁）。

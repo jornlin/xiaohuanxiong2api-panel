@@ -329,7 +329,7 @@ async function submitKey() {
 }
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', invites: '邀请', challenge: '打卡挑战', models: '模型', usage: '用量', config: '配置', logs: '运行日志' };
+const TITLES = { accounts: '账号池', invites: '邀请', challenge: '打卡挑战', models: '模型', usage: '用量', config: '配置', logs: '运行日志', proxy: '代理池' };
 function go(v) {
   navSet(false);
   view = v;
@@ -354,6 +354,7 @@ function go(v) {
   if (v === 'usage') loadUsage(true);
   if (v === 'config') loadConfig();
   if (v === 'logs') loadLogs();
+  if (v === 'proxy') loadProxy();
 }
 
 /* ── 账号池 ───────────────────────────────────────────────────────── */
@@ -1872,6 +1873,49 @@ let logsBusy = false;
 let logsTick = 0;
 // loadLogs(withRequests=false) 只刷运行日志文本，不碰请求记录。
 // 后台轮询走这条：请求记录是归档全量读，没必要每 5 秒拉一次。
+async function loadProxy() {
+  try {
+    const d = await api('proxy/status');
+    const box = $('proxyStats');
+    const tb = $('proxyBody');
+    if (!d.enabled) {
+      if (box) box.innerHTML = '';
+      if (tb) tb.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="big">代理池未启用</div>在「配置 → 短效代理池」中开启并填写快代理参数后保存即可</div></td></tr>';
+      if ($('proxyNote')) $('proxyNote').textContent = '未启用';
+      return;
+    }
+    const snap = d.snapshot || {};
+    const st = snap.stats || {};
+    const ips = snap.ips || [];
+    if ($('proxyNote')) $('proxyNote').textContent = '活跃 IP ' + (st.active_ips || 0) + ' · 剩余可提取 ' + (st.balance >= 0 ? st.balance : '—');
+    if (box) {
+      box.innerHTML = [
+        ['活跃 IP', st.active_ips || 0], ['累计获取', st.total_acquired || 0],
+        ['代理请求', st.total_requests || 0], ['失败', st.total_fail || 0],
+        ['风控命中', st.total_risk_locks || 0], ['剩余可提取', st.balance >= 0 ? st.balance : '—'],
+      ].map(([k, v]) => '<div class="kpi"><div class="v">' + esc(String(v)) + '</div><div class="k">' + esc(k) + '</div></div>').join('');
+    }
+    if (tb) {
+      tb.innerHTML = ips.length ? ips.map(ip => {
+        const fmt = t => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—';
+        const accts = (ip.accounts || []).length ? ip.accounts.join(', ') : '—';
+        return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
+          '<td>' + esc(ip.addr) + '</td><td><span class="tag ok">' + esc(ip.state || 'active') + '</span></td>' +
+          '<td>' + esc(fmt(ip.acquired_at)) + '</td><td>' + esc(fmt(ip.expires_at)) + '</td>' +
+          '<td class="num">' + (ip.requests || 0) + '</td><td class="num">' + (ip.success || 0) + '</td>' +
+          '<td class="num">' + (ip.fail || 0) + '</td><td class="num">' + (ip.risk_locks || 0) + '</td>' +
+          '<td class="num">' + (ip.tokens || 0) + '</td><td>' + esc(accts) + '</td></tr>';
+      }).join('') : '<tr><td colspan="11"><div class="empty">当前没有活跃代理 IP（低峰直连中）</div></td></tr>';
+    }
+    const ev = await api('proxy/events?lines=100').catch(() => ({ events: [] }));
+    const pre = $('proxyEvents');
+    if (pre) pre.textContent = (ev.events || []).length ? ev.events.join('\n') : '暂无生命周期事件';
+    if ($('proxyLogNote')) $('proxyLogNote').textContent = ev.path || '';
+  } catch (e) {
+    if ($('proxyNote')) $('proxyNote').textContent = '读取失败：' + e.message;
+  }
+}
+
 async function loadLogs(withRequests) {
   if (logsBusy) return;
   logsBusy = true;
@@ -3993,6 +4037,7 @@ function start() {
     // 运行日志 15 秒刷一次（只刷新文本）；请求记录只在进入页面/手动刷新时取，
     // 否则每 5 秒重读一遍归档 + 重渲染两张表，页面会一直发卡。
     if (view === 'logs' && (++logsTick % 3 === 0)) loadLogs(false);
+    if (view === 'proxy') loadProxy();
     if (view !== 'logs') logsTick = 0;
   }, 5000);
 }
@@ -4480,6 +4525,7 @@ function grantsMsg(gs) {
     if (DURATION_FIELDS.includes(ev.target.name)) markDurationFields();
   });
   $('btnCfgReload').onclick = loadConfig;
+  const prb = $('btnProxyReload'); if (prb) prb.onclick = loadProxy;
   $('cfgForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     if (DURATION_FIELDS.some(n => $('cfgForm').elements[n].classList.contains('invalid'))) {
