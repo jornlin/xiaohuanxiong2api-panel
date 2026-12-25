@@ -191,6 +191,33 @@ func TestCheckAliveRemovesDead(t *testing.T) {
 	}
 }
 
+// 代理鉴权信息自动获取（用户名/密码留空时）。
+func TestKuaidailiProxyAuthorization(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/get_secret_token", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"msg":"","data":{"secret_token":"tok-sc","expire":3600}}`))
+	})
+	mux.HandleFunc("/api/getproxyauthorization", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("plaintext") != "1" || r.URL.Query().Get("signature") != "tok-sc" {
+			t.Errorf("getproxyauthorization 参数错误: %v", r.URL.Query())
+		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"","data":{"type":"Basic","username":"kd-user","password":"kd-pass"}}`))
+	})
+	mux.HandleFunc("/api/getdps", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"msg":"","data":{"count":1,"proxy_list":["1.2.3.4:1001"]}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	kp := &KuaidailiProvider{SecretID: "sc", SecretKey: "sk", Endpoint: srv.URL, TokenEndpoint: srv.URL}
+	list, err := kp.Fetch(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if list[0].Username != "kd-user" || list[0].Password != "kd-pass" {
+		t.Fatalf("未自动获取代理鉴权: %+v", list[0])
+	}
+}
+
 // 快代理 Provider：getdps / checkdpsvalid / getdpsvalidtime / getipbalance 响应解析。
 func TestKuaidailiProvider(t *testing.T) {
 	mux := http.NewServeMux()

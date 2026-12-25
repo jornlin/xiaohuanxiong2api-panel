@@ -30,7 +30,8 @@ import (
 type KuaidailiProvider struct {
 	SecretID  string
 	SecretKey string
-	// Username/Password 代理鉴权（私密代理默认用户名密码鉴权；也可用 IP 白名单模式留空）。
+	// Username/Password 代理鉴权（私密代理在快代理控制台「代理鉴权信息」里查看；
+	// 也可用 IP 白名单模式留空，二者都不填时使用 getproxyauthorization 自动获取）。
 	Username string
 	Password string
 	// OrderID 老版接口参数（可选）。
@@ -200,6 +201,11 @@ func (p *KuaidailiProvider) Fetch(ctx context.Context, n int) ([]ProxyIP, error)
 	}
 	now := time.Now()
 	_, _, _, username, password := p.creds()
+	if username == "" {
+		if u, pw, aerr := p.fetchProxyAuthorization(ctx); aerr == nil && u != "" {
+			username, password = u, pw
+		}
+	}
 	outList := make([]ProxyIP, 0, len(out.Data.ProxyList))
 	for _, a := range out.Data.ProxyList {
 		a = strings.TrimSpace(a)
@@ -362,6 +368,41 @@ func intAny(v any, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+// fetchProxyAuthorization 自动获取订单的代理鉴权用户名/密码（GET /api/getproxyauthorization?plaintext=1）。
+// 用户在面板填了用户名/密码时优先用配置值，不调用此接口。
+func (p *KuaidailiProvider) fetchProxyAuthorization(ctx context.Context) (string, string, error) {
+	q := url.Values{}
+	if err := p.authParams(ctx, q); err != nil {
+		return "", "", err
+	}
+	q.Set("plaintext", "1")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.endpoint()+"/api/getproxyauthorization?"+q.Encode(), nil)
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := p.client().Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", "", err
+	}
+	if out.Code != 0 {
+		return "", "", fmt.Errorf("kuaidaili getproxyauthorization 失败 code=%d: %s", out.Code, out.Msg)
+	}
+	return out.Data.Username, out.Data.Password, nil
 }
 
 func truncate(s string, n int) string {
