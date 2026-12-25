@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
@@ -75,11 +74,6 @@ func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType st
 	// 出现「对话能过、生图被判异常」。
 	for key, value := range c.clientIDHeaders() {
 		req.Header.Set(key, value)
-	}
-	if a != nil {
-		if id := strings.TrimSpace(a.DeviceIDValue()); id != "" {
-			req.Header.Set("X-Client-Device-ID", id)
-		}
 	}
 	req.Header.Set("X-Request-Id", newRequestID())
 	if req.Header.Get("User-Agent") == "" {

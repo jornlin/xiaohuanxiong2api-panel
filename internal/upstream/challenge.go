@@ -567,9 +567,6 @@ func (c *Client) ChallengeCheckinChat(a *auth.Auth, sessionID, turnID, prompt st
 	headers["Accept-Encoding"] = "identity"
 	headers["User-Agent"] = c.currentUA()
 	headers["Authorization"] = "Bearer " + a.JWT()
-	if id := strings.TrimSpace(a.DeviceIDValue()); id != "" {
-		headers["X-Client-Device-ID"] = id
-	}
 	headers["X-Request-Id"] = newRequestID()
 	headers["X-RACCOON-Session-ID"] = sessionID
 	headers["X-RACCOON-Turn-ID"] = turnID

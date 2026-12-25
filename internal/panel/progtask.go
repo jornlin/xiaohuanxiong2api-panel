@@ -364,5 +364,8 @@ func (p *Panel) noteAuthFailureMaybe(uid string, err error) {
 	case upstream.ErrRiskLock:
 		p.cfg.Pool.CooldownRisk(uid)
 		log.Printf("[panel] %s: 200109 账号级风控锁 — 长冷却", uid)
+	case upstream.ErrAccountRestricted:
+		p.cfg.Pool.CooldownRisk(uid)
+		log.Printf("[panel] %s: 200114 无权访问模型服务 — 长冷却", uid)
 	}
 }

@@ -177,3 +177,15 @@ func TestClassify200108IsNotRiskLock(t *testing.T) {
 		t.Errorf("200108 频率超限分类 = %v，期望 ErrSoftRate", got)
 	}
 }
+
+// 200114「当前请求无权访问模型服务」是上游账号级限制，必须单独归类并长冷却，
+// 否则会被池子反复选中，把整池请求都拖成 403。
+func TestClassifyAccountRestricted(t *testing.T) {
+	body := `{"error":{"code":200114,"message":"当前请求无权访问模型服务","type":"invalid_request_error"}}`
+	if got := Classify(403, body); got != ErrAccountRestricted {
+		t.Errorf("Classify(403, 200114) = %v，期望 ErrAccountRestricted", got)
+	}
+	if got := classifyErrorText(body); got != ErrAccountRestricted {
+		t.Errorf("classifyErrorText(200114) = %v，期望 ErrAccountRestricted", got)
+	}
+}

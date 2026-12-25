@@ -78,18 +78,19 @@ const (
 type ErrKind int
 
 const (
-	ErrNone            ErrKind = iota // 与账号无关（模型/参数/业务码）
-	ErrPlanLimit                      // 额度不足 → 计划硬冷却
-	ErrSoftRate                       // 限流 → 软冷却
-	ErrSessionDead                    // 登录态失效（401）→ 立即禁用本地账号
-	ErrNotFound                       // 404 → 短冷却
-	ErrServer                         // 5xx → 熔断计数
-	ErrClient                         // 其余 4xx → 换号重试、不罚号（基础预算）
-	ErrBusy                           // 上游排队 → 同号等待重发 + 换号不罚号
-	ErrReasoningLoop                  // 思考链复读（模型侧问题）→ 中断且不罚号
-	ErrGateway                        // 502/504 网关超时 → 不罚号（基础预算换号）
-	ErrAccountDisabled                // 账号被上游禁用（403 platform account unavailable）→ 立即禁用本地账号
-	ErrRiskLock                       // 账号级风控锁（200109）→ 长冷却，重试无意义且会加重风控
+	ErrNone              ErrKind = iota // 与账号无关（模型/参数/业务码）
+	ErrPlanLimit                        // 额度不足 → 计划硬冷却
+	ErrSoftRate                         // 限流 → 软冷却
+	ErrSessionDead                      // 登录态失效（401）→ 立即禁用本地账号
+	ErrNotFound                         // 404 → 短冷却
+	ErrServer                           // 5xx → 熔断计数
+	ErrClient                           // 其余 4xx → 换号重试、不罚号（基础预算）
+	ErrBusy                             // 上游排队 → 同号等待重发 + 换号不罚号
+	ErrReasoningLoop                    // 思考链复读（模型侧问题）→ 中断且不罚号
+	ErrGateway                          // 502/504 网关超时 → 不罚号（基础预算换号）
+	ErrAccountDisabled                  // 账号被上游禁用（403 platform account unavailable）→ 立即禁用本地账号
+	ErrRiskLock                         // 账号级风控锁（200109）→ 长冷却，重试无意义且会加重风控
+	ErrAccountRestricted                // 200114 无权访问模型服务（上游账号级限制）→ 长冷却，不留在池里反复 403
 )
 
 // String 供日志与面板展示。
@@ -117,6 +118,8 @@ func (k ErrKind) String() string {
 		return "account_disabled"
 	case ErrRiskLock:
 		return "risk_lock"
+	case ErrAccountRestricted:
+		return "account_restricted"
 	default:
 		return "none"
 	}
@@ -220,6 +223,15 @@ func riskLockSignal(lower string) bool {
 		strings.Contains(lower, "非官方客户端访问")
 }
 
+// modelAccessDeniedSignal 上游 200114「当前请求无权访问模型服务」：
+// 2026-12-25 实测账号级限制（同一账号所有模型都 403；余额/设置接口仍 200，官方客户端
+// 也加载不了模型目录）。不是请求参数问题，也不是设备指纹问题；必须把账号长冷却，
+// 否则会被反复选中，把整池请求都拖成 403。
+func modelAccessDeniedSignal(lower string) bool {
+	return strings.Contains(lower, "200114") ||
+		strings.Contains(lower, "无权访问模型服务")
+}
+
 // sessionDeadSignal 文案里是否**确实**在说登录态失效（不含泛化的 "token"）。
 func sessionDeadSignal(lower string) bool {
 	for _, s := range []string{
@@ -248,6 +260,10 @@ func Classify(status int, body string) ErrKind {
 	// 必须先于 soft_rate 判出来。
 	if riskLockSignal(lower) {
 		return ErrRiskLock
+	}
+	// 200114 账号级「无权访问模型服务」：403 里最强语义，先于通用 403 权限判断。
+	if modelAccessDeniedSignal(lower) {
+		return ErrAccountRestricted
 	}
 	// 认证先判：401 才是登录态失效。
 	if status == http.StatusUnauthorized {
@@ -586,6 +602,8 @@ func payloadOf(resp *apiResponse, action string) (map[string]any, error) {
 			hint = "，账号已被上游禁用"
 		case kind == ErrRiskLock:
 			hint = "，账号触发上游风控临时限制"
+		case kind == ErrAccountRestricted:
+			hint = "，账号无权访问模型服务（上游账号级限制）"
 		case resp.Status == 401:
 			hint = "，登录态可能已失效"
 		case resp.Status == 403:
@@ -817,14 +835,9 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 	for key, value := range c.clientIDHeaders() {
 		req.Header.Set(key, value)
 	}
-	// 官方桌面端所有 API 请求都带 X-Client-Device-ID / X-Request-Id（1.3.x 客户端
-	// 请求封装层统一注入）。对话请求缺了设备身份，会被上游当成「绑了设备但不带
-	// 设备标识的陌生会话」→ 200108/200109 风控。
-	if a != nil {
-		if id := strings.TrimSpace(a.DeviceIDValue()); id != "" {
-			req.Header.Set("X-Client-Device-ID", id)
-		}
-	}
+	// 注意：不要发 X-Client-Device-ID。上游按会话绑定的设备识别，本地 device_id
+	// 与上游绑定值不一致会被判 device_session_mismatch（trusted_device=suspicious）
+	// → 403 200114，且 suspicious 无自愈通道。X-Request-Id 无设备语义，保留。
 	req.Header.Set("X-Request-Id", newRequestID())
 	req.Header.Set("User-Agent", c.currentUA())
 	// 官方桌面端对话请求都带 X-RACCOON-Call-Kind: main；会话/轮次关联头由调用方

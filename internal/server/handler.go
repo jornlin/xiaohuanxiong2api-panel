@@ -891,7 +891,7 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 //   - 1005 权益不足 → 计划硬冷却（plan_credit）；
 //   - 429/4008 限流 → 软冷却（指数退避到 soft_rate_max）；
 //   - 401 session 失效 → 立即禁用；403 platform account unavailable → 立即禁用；
-//   - 200109 账号级风控锁 → 长冷却（6h 起、封顶 12h），不重试；
+//   - 200109 账号级风控锁 / 200114 无权访问模型服务 → 长冷却（6h 起、封顶 12h），不重试；
 //   - 5xx → 熔断计数；
 //   - 其余 4xx（参数/404 等）→ 降权计数，不罚号；
 //   - ErrNone（模型/参数问题，如 4001）→ 不记账：与账号无关，写进去只会污染状态。
@@ -917,6 +917,10 @@ func (h *Handler) noteFailure(uid string, kind upstream.ErrKind, retryAfterSecs 
 		// 200109 账号级风控锁：长冷却（6h 起、封顶 12h），期间不再选它，避免重试加重风控。
 		h.cfg.Pool.CooldownRisk(uid)
 		log.Printf("risk lock uid=%s — 冷却（200109 风控临时限制）", uid)
+	case upstream.ErrAccountRestricted:
+		// 200114 无权访问模型服务：上游账号级限制，同样长冷却，避免整池请求被它拖成 403。
+		h.cfg.Pool.CooldownRisk(uid)
+		log.Printf("account restricted uid=%s — 冷却（200114 无权访问模型服务）", uid)
 	case upstream.ErrServer:
 		// 上游 5xx 是服务端/模型侧故障（实测 503 毫秒级返回、同一账号随后照常成功），
 		// 与账号健康无关。罚号只会把整池推向熔断——上游抖一轮，面板所有号一起「冷却」，

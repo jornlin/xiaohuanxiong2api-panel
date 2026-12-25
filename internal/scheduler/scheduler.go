@@ -832,6 +832,9 @@ func (s *Scheduler) noteAuthFailure(uid string, err error) {
 	case upstream.ErrRiskLock:
 		s.cfg.Pool.CooldownRisk(uid)
 		log.Printf("%s: 200109 账号级风控锁 — 长冷却", uid)
+	case upstream.ErrAccountRestricted:
+		s.cfg.Pool.CooldownRisk(uid)
+		log.Printf("%s: 200114 无权访问模型服务 — 长冷却", uid)
 	}
 }
 

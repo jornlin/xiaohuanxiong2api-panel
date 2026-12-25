@@ -1134,11 +1134,8 @@ func (c *Client) authHeader(a *auth.Auth) map[string]string {
 		return h
 	}
 	h["Authorization"] = "Bearer " + a.JWT()
-	// 官方桌面端所有 API 请求都带 X-Client-Device-ID（与绑定/心跳同一份设备身份）：
-	// 绑了设备但请求不带设备身份，在上游风控眼里就是「陌生会话」→ 200108/200109。
-	if id := strings.TrimSpace(a.DeviceIDValue()); id != "" {
-		h["X-Client-Device-ID"] = id
-	}
+	// 不发 X-Client-Device-ID：本地 device_id 与上游绑定的客户端设备 id 未必一致，
+	// 发错会被判 device_session_mismatch（trusted_device=suspicious）→ 403 200114。
 	h["X-Request-Id"] = newRequestID()
 	return h
 }

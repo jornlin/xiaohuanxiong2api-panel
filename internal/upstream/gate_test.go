@@ -121,8 +121,9 @@ func TestChatHeadersMatchDesktopIdentity(t *testing.T) {
 		t.Fatalf("ChatStream: %v", err)
 	}
 	rc.Close()
-	if got.Get("X-Client-Device-ID") != "dev-uuid-1" {
-		t.Errorf("X-Client-Device-ID = %q，期望 dev-uuid-1", got.Get("X-Client-Device-ID"))
+	// 不能发本地 device_id：与上游绑定值不一致会触发 device_session_mismatch → 403 200114。
+	if got.Get("X-Client-Device-ID") != "" {
+		t.Errorf("不应发送 X-Client-Device-ID，得到 %q", got.Get("X-Client-Device-ID"))
 	}
 	if got.Get("X-Request-Id") == "" {
 		t.Error("缺少 X-Request-Id")
