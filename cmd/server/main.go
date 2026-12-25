@@ -219,6 +219,11 @@ func main() {
 		BalancePace:            paceOf(cfg),
 	})
 
+	// 注意：不能把 typed-nil 的 *proxy.Pool 直接赋给接口字段（接口会非 nil，调用方法 panic）。
+	var proxyLoad server.ProxyLoadReporter
+	if proxyPool != nil {
+		proxyLoad = proxyPool
+	}
 	h := server.NewHandler(server.Config{
 		Pool:              p,
 		Upstream:          up,
@@ -234,7 +239,7 @@ func main() {
 		Usage:             rec,
 		RequestLog:        rlog,
 		RequestClientInfo: cfg.Logging.RequestClientInfo,
-		ProxyPool:         proxyPool,
+		ProxyPool:         proxyLoad,
 	})
 	var pn *panel.Panel // 先声明：SaveConfig 闭包里要调 pn.ApplyAPIKey，赋值在这之后
 	pn = panel.New(panel.Config{

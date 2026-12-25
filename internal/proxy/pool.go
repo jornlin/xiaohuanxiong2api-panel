@@ -157,6 +157,9 @@ func (p *Pool) shouldCheck() bool {
 
 // BeginRequest 记一次请求开始（用于并发统计）。
 func (p *Pool) BeginRequest() {
+	if p == nil {
+		return
+	}
 	p.loadMu.Lock()
 	p.recentReqs = append(p.recentReqs, loadSample{start: p.now()})
 	p.loadMu.Unlock()
@@ -164,6 +167,9 @@ func (p *Pool) BeginRequest() {
 
 // EndRequest 记一次请求结束 + 实际 token（用于吞吐统计）。
 func (p *Pool) EndRequest(tokens int64) {
+	if p == nil {
+		return
+	}
 	now := p.now()
 	p.loadMu.Lock()
 	if len(p.recentReqs) > 0 {
