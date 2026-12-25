@@ -1874,43 +1874,76 @@ let logsTick = 0;
 // loadLogs(withRequests=false) 只刷运行日志文本，不碰请求记录。
 // 后台轮询走这条：请求记录是归档全量读，没必要每 5 秒拉一次。
 let proxyConfigLoaded = false;
+// fmtDur 秒数 → 人类可读（1h 12m / 8m 42s）
+function fmtSec(sec) {
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return sec + 's';
+  const m = Math.floor(sec / 60);
+  if (m < 60) return m + 'm' + (sec % 60 ? ' ' + (sec % 60) + 's' : '');
+  return Math.floor(m / 60) + 'h' + (m % 60 ? ' ' + (m % 60) + 'm' : '');
+}
+// proxyCalcHint：根据当前表单值算「直连容量 → 需要几个 IP」，把关联关系讲清楚。
+function proxyCalcHint() {
+  const f = $('proxyForm');
+  if (!f) return;
+  const v = n => { const el = f.elements[n]; if (!el) return 0; const x = Number(el.value); return isFinite(x) ? x : 0; };
+  const dc = v('proxy_direct_max_concurrency'), dt = v('proxy_direct_max_tokens_per_min');
+  const ic = v('proxy_ip_capacity_concurrency') || 18, it = v('proxy_ip_capacity_tokens_per_min') || 3700000;
+  const max = v('proxy_max_ips');
+  // 示例：并发 40 / token 5M 时需要的 IP 数
+  const exC = Math.max(0, Math.ceil((40 - dc) / ic));
+  const exT = Math.max(0, Math.ceil((5000000 - dt) / it));
+  const ex = Math.min(max > 0 ? max : 99, Math.max(exC, exT));
+  const note = $('proxyCalcNote');
+  if (note) note.textContent = '示例：并发 40 / 5M token·min 时约需 ' + ex + ' 个 IP（上限 ' + (max || '不限') + '）';
+  // 开关与「启用」字段保持一致由表单统一；这里不联动改表单值。
+}
 async function loadProxy() {
   try {
     if (!proxyConfigLoaded) {
       const cd = await api('config');
       fillProxyForm(cd.config || {});
       proxyConfigLoaded = true;
+      proxyCalcHint();
     }
     const d = await api('proxy/status');
     const box = $('proxyStats');
     const tb = $('proxyBody');
+    const now = Date.now();
     if (!d.enabled) {
-      if (box) box.innerHTML = '';
-      if (tb) tb.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="big">代理池未启用</div>在上方「短效代理池配置」开启并填写快代理参数后保存即可</div></td></tr>';
+      if (box) box.innerHTML = '<div class="kpi c-mute"><div class="k">状态</div><div class="v">未启用</div><div class="s">在下方开启并填写快代理参数后保存</div></div>';
+      if (tb) tb.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="big">代理池未启用</div>在上方打开「启用」开关并填写快代理参数后保存即可</div></td></tr>';
       if ($('proxyNote')) $('proxyNote').textContent = '未启用';
+      if ($('proxyStatusNote')) $('proxyStatusNote').textContent = '—';
       return;
     }
     const snap = d.snapshot || {};
     const st = snap.stats || {};
     const ips = snap.ips || [];
-    if ($('proxyNote')) $('proxyNote').textContent = '活跃 IP ' + (st.active_ips || 0) + ' · 剩余可提取 ' + (st.balance >= 0 ? st.balance : '—');
+    if ($('proxyNote')) $('proxyNote').textContent = '启用中 · 活跃 IP ' + (st.active_ips || 0) + ' · 剩余可提取 ' + (st.balance >= 0 ? st.balance : '—');
+    if ($('proxyStatusNote')) $('proxyStatusNote').textContent = ips.length ? (ips.length + ' 个活跃 IP') : '低峰直连中，暂无活跃 IP';
     if (box) {
       box.innerHTML = [
-        ['活跃 IP', st.active_ips || 0], ['累计获取', st.total_acquired || 0],
-        ['代理请求', st.total_requests || 0], ['失败', st.total_fail || 0],
-        ['风控命中', st.total_risk_locks || 0], ['剩余可提取', st.balance >= 0 ? st.balance : '—'],
-      ].map(([k, v]) => '<div class="kpi"><div class="v">' + esc(String(v)) + '</div><div class="k">' + esc(k) + '</div></div>').join('');
+        { k: '活跃 IP', v: st.active_ips || 0, c: 'c-accent' },
+        { k: '累计获取', v: st.total_acquired || 0, c: 'c-soft' },
+        { k: '代理请求 / 失败', v: (st.total_requests || 0) + ' / ' + (st.total_fail || 0), c: (st.total_fail > 0 ? 'c-warn' : 'c-ok') },
+        { k: '风控命中', v: st.total_risk_locks || 0, c: (st.total_risk_locks > 0 ? 'c-bad' : 'c-soft') },
+      ].map(x => '<div class="kpi ' + x.c + '"><div class="k">' + esc(x.k) + '</div><div class="v">' + esc(String(x.v)) + '</div></div>').join('');
     }
     if (tb) {
       tb.innerHTML = ips.length ? ips.map(ip => {
         const fmt = t => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—';
-        const accts = (ip.accounts || []).length ? ip.accounts.join(', ') : '—';
+        const exp = ip.expires_at ? new Date(ip.expires_at).getTime() : 0;
+        const left = exp ? fmtSec((exp - now) / 1000) : '—';
+        const stateCls = ip.state === 'active' ? 'ok' : (ip.state === 'suspicious' ? 'bad' : 'mute');
+        const accts = (ip.accounts || []).length ? ip.accounts.length + ' 个' : '—';
         return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
-          '<td>' + esc(ip.addr) + '</td><td><span class="tag ok">' + esc(ip.state || 'active') + '</span></td>' +
-          '<td>' + esc(fmt(ip.acquired_at)) + '</td><td>' + esc(fmt(ip.expires_at)) + '</td>' +
+          '<td style="font-family:var(--mono)">' + esc(ip.addr) + '</td>' +
+          '<td><span class="tag ' + stateCls + '">' + esc(ip.state || 'active') + '</span></td>' +
+          '<td class="num">' + esc(left) + '</td><td>' + esc(fmt(ip.expires_at)) + '</td>' +
           '<td class="num">' + (ip.requests || 0) + '</td><td class="num">' + (ip.success || 0) + '</td>' +
           '<td class="num">' + (ip.fail || 0) + '</td><td class="num">' + (ip.risk_locks || 0) + '</td>' +
-          '<td class="num">' + (ip.tokens || 0) + '</td><td>' + esc(accts) + '</td></tr>';
+          '<td class="num">' + (ip.tokens || 0) + '</td><td title="' + esc((ip.accounts || []).join(', ')) + '">' + esc(accts) + '</td></tr>';
       }).join('') : '<tr><td colspan="11"><div class="empty">当前没有活跃代理 IP（低峰直连中）</div></td></tr>';
     }
     const ev = await api('proxy/events?lines=100').catch(() => ({ events: [] }));
@@ -2443,6 +2476,7 @@ function fillProxyForm(cfg) {
     else if (BOOL_FIELDS.includes(name)) el.value = v ? 'true' : 'false';
     else el.value = v == null ? '' : v;
   }
+  proxyCalcHint();
 }
 function collectProxyConfig() {
   const f = $('proxyForm');
@@ -2467,6 +2501,7 @@ async function saveProxyConfig() {
     const cfg = d.config || {};
     const next = Object.assign({}, cfg, { proxy: Object.assign({}, cfg.proxy || {}, collectProxyConfig()) });
     const r = await api('config', { method: 'POST', body: JSON.stringify(next) });
+    proxyConfigLoaded = false; // 重新载入配置，确保页面与文件一致
     if ($('proxyCfgNote')) $('proxyCfgNote').textContent = (r.restart_required && r.restart_required.length)
       ? ('已保存（需重启：' + r.restart_required.join('、') + '）') : '已保存，热生效';
     toast('代理池配置已保存', 'ok');
@@ -4580,7 +4615,11 @@ function grantsMsg(gs) {
   });
   $('btnCfgReload').onclick = loadConfig;
   const prb = $('btnProxyReload'); if (prb) prb.onclick = loadProxy;
-  const pf = $('proxyForm'); if (pf) pf.addEventListener('submit', ev => { ev.preventDefault(); saveProxyConfig(); });
+  const pf = $('proxyForm'); if (pf) {
+    pf.addEventListener('submit', ev => { ev.preventDefault(); saveProxyConfig(); });
+    pf.addEventListener('input', () => proxyCalcHint());
+    pf.addEventListener('change', () => proxyCalcHint());
+  }
   $('cfgForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     if (DURATION_FIELDS.some(n => $('cfgForm').elements[n].classList.contains('invalid'))) {
