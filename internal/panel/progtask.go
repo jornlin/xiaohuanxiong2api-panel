@@ -361,5 +361,8 @@ func (p *Panel) noteAuthFailureMaybe(uid string, err error) {
 	case upstream.ErrAccountDisabled:
 		p.cfg.Pool.Disable(uid, "platform account unavailable")
 		log.Printf("[panel] %s: 上游已禁用账号（platform account unavailable）— 禁用", uid)
+	case upstream.ErrRiskLock:
+		p.cfg.Pool.CooldownRisk(uid)
+		log.Printf("[panel] %s: 200109 账号级风控锁 — 长冷却", uid)
 	}
 }

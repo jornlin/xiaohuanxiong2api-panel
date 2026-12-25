@@ -49,7 +49,16 @@ func limitsOf(c *Config) pool.Limits {
 		SoftCooldownMax:    c.SoftRateMaxDur,
 		PreferDaily:        c.Pool.PreferDailyQuota,
 		DailyTailPoints:    c.Pool.DailyTailPoints,
+		TokensPerMin:       tokensPerMinOf(c),
 	}
+}
+
+// tokensPerMinOf 取单账号 token 预算（nil 表示未配置，交给池默认值）。
+func tokensPerMinOf(c *Config) int64 {
+	if c.Pool.MaxTokensPerMin == nil {
+		return -1 // 让 ApplyLimits 的 >=0 判据跳过，保留池默认
+	}
+	return *c.Pool.MaxTokensPerMin
 }
 
 // applyUpstream 出站身份与超时（启动与热改共用）。

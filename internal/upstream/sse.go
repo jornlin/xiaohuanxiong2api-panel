@@ -121,6 +121,7 @@ func parseSSELine(data string) sseEvent {
 		// statusCodeValue 在外层 chunk 上，单看 errObj 会漏掉，所以在这里按 status 兜底。
 		// 额度/登录态是更强语义，保持原判。
 		if class != ErrPlanLimit && class != ErrSessionDead && class != ErrAccountDisabled &&
+			class != ErrRiskLock &&
 			(status == http.StatusForbidden || queueUnavailable(trimmed)) {
 			class = ErrBusy
 		}
@@ -173,6 +174,10 @@ func classifyErrorText(raw string) ErrKind {
 	if accountDisabledSignal(lower) {
 		return ErrAccountDisabled
 	}
+	// 200109 账号级风控锁：与 HTTP Classify 同口径，先于额度/排队/限流判断。
+	if riskLockSignal(lower) {
+		return ErrRiskLock
+	}
 	// 额度信号优先：与 HTTP Classify 保持同一优先级，403/429 里写「积分不足」
 	// 必须进计划冷却，不能被排队字段覆盖成可重试。
 	if quotaSignal(lower) {
@@ -222,6 +227,8 @@ func messageOf(kind ErrKind) string {
 		return "登录态已失效，请重新登录"
 	case ErrAccountDisabled:
 		return "账号已被上游禁用"
+	case ErrRiskLock:
+		return "上游账号触发风控临时限制"
 	case ErrBusy:
 		return "上游模型排队中（模型暂不可服务）：这不是登录态或额度问题"
 	case ErrServer:

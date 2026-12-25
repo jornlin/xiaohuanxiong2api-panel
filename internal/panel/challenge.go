@@ -101,6 +101,14 @@ func (p *Panel) challengeRowOf(uid string) challengeRow {
 	st, _ := p.cfg.Pool.Status(uid)
 	row.Nickname = st.Nickname
 	row.Phone = st.Phone
+	if st.Disabled {
+		row.Error = "账号已禁用"
+		return row
+	}
+	if st.Cooling && st.Reason == "risk_lock" {
+		row.Error = "风控冷却中"
+		return row
+	}
 	a := p.cfg.Pool.AuthByUID(uid)
 	if a == nil {
 		row.Error = "account not found"

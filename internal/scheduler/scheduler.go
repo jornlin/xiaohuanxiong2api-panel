@@ -417,6 +417,11 @@ func (s *Scheduler) RunBalanceRefreshPaced(pace Pace) BalanceRun {
 		if st.Disabled {
 			continue
 		}
+		// 200109 风控锁冷却中的号不做余额探测：任何请求都可能被上游记成异常调用，
+		// 静默等冷却结束再恢复。
+		if st.Cooling && st.Reason == "risk_lock" {
+			continue
+		}
 		if a := s.cfg.Pool.AuthByUID(st.UID); a != nil {
 			jobs = append(jobs, job{uid: st.UID, a: a})
 		}
@@ -824,6 +829,9 @@ func (s *Scheduler) noteAuthFailure(uid string, err error) {
 	case upstream.ErrAccountDisabled:
 		s.cfg.Pool.Disable(uid, "platform account unavailable")
 		log.Printf("%s: 上游已禁用账号（platform account unavailable）— 禁用", uid)
+	case upstream.ErrRiskLock:
+		s.cfg.Pool.CooldownRisk(uid)
+		log.Printf("%s: 200109 账号级风控锁 — 长冷却", uid)
 	}
 }
 
@@ -842,6 +850,9 @@ func (s *Scheduler) RunRefreshNow() {
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled {
 			continue
+		}
+		if st.Cooling && st.Reason == "risk_lock" {
+			continue // 风控冷却中不打扰上游
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
 		if a == nil || a.RefreshTokenValue() == "" {

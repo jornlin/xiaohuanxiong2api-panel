@@ -76,7 +76,7 @@ type Config struct {
 		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
 		// UserAgent 出站 UA 覆盖；空 = 内置 xhx2api-panel。
 		UserAgent string `json:"user_agent"`
-		// ClientVersion 覆盖出站 x-client-version 指纹头（空 = 内置 DefaultClientVersion，当前 v1.1.0）。
+		// ClientVersion 覆盖出站 x-client-version 指纹头（空 = 内置 DefaultClientVersion，当前 v1.3.7）。
 		ClientVersion string `json:"client_version"`
 		// LLMBase / AuthBase 是小浣熊的推理网关与鉴权基址（热生效），留空回落内置常量。
 		LLMBase  string `json:"llm_base"`
@@ -119,6 +119,10 @@ type Config struct {
 		// 拆分来自 v1 balance；拿不到快照时该策略自动失效，不会误伤选号。
 		PreferDailyQuota bool  `json:"prefer_daily_quota"` // true
 		DailyTailPoints  int64 `json:"daily_tail_points"`  // 0：每日剩到该值以下不再优先
+		// MaxTokensPerMin 单账号每分钟 token 预算（防 200109 风控：被锁号与单号
+		// token 吞吐强相关）。nil = 默认 150000；0 = 关闭；>0 = 预算值。
+		// 用指针区分「没写」与「显式关闭」。
+		MaxTokensPerMin *int64 `json:"max_tokens_per_min"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -200,6 +204,10 @@ func Default() *Config {
 	c.Pool.PreferDailyQuota = true
 	// 0 = 只要每日余额 > 0 就优先（每日额度本身只有 300，阈值若设 500 等于永久关闭）。
 	c.Pool.DailyTailPoints = 0
+	// 单账号 token 预算默认 15 万/分钟：日志里被 200109 锁的号峰值吞吐显著高于未锁号，
+	// 而全池总需求峰值约 22M/min（160 号 × 150k = 24M/min），默认值既能压热点又不会饿死。
+	defTokens := int64(150000)
+	c.Pool.MaxTokensPerMin = &defTokens
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
@@ -469,6 +477,12 @@ func (c *Config) normalize() error {
 	}
 	if c.Pool.DailyTailPoints < 0 {
 		c.Pool.DailyTailPoints = 0
+	}
+	if c.Pool.MaxTokensPerMin == nil {
+		defTokens := int64(150000)
+		c.Pool.MaxTokensPerMin = &defTokens
+	} else if *c.Pool.MaxTokensPerMin < 0 {
+		*c.Pool.MaxTokensPerMin = 0 // 负数按关闭处理
 	}
 	if c.Pool.MaxInFlight < 0 {
 		// 负数不是「不限」：池以 >0 为限流判据，夹成 0 等于把非法值静默变成最宽松档。

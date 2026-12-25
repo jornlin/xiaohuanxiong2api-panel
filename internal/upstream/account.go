@@ -1129,12 +1129,17 @@ func ParseCallbackCode(raw string) (code, state string, ok bool) {
 
 func (c *Client) authHeader(a *auth.Auth) map[string]string {
 	h := c.clientIDHeaders()
+	h["Accept"] = "application/json"
 	if a == nil {
-		h["Accept"] = "application/json"
 		return h
 	}
-	h["Accept"] = "application/json"
 	h["Authorization"] = "Bearer " + a.JWT()
+	// 官方桌面端所有 API 请求都带 X-Client-Device-ID（与绑定/心跳同一份设备身份）：
+	// 绑了设备但请求不带设备身份，在上游风控眼里就是「陌生会话」→ 200108/200109。
+	if id := strings.TrimSpace(a.DeviceIDValue()); id != "" {
+		h["X-Client-Device-ID"] = id
+	}
+	h["X-Request-Id"] = newRequestID()
 	return h
 }
 
@@ -1177,14 +1182,22 @@ func (c *Client) webAuthHeader(a *auth.Auth) map[string]string {
 // 不要随意改这些出站头：与登录时的客户端指纹不一致会立刻触发 200109。
 func (c *Client) clientIDHeaders() map[string]string {
 	h := map[string]string{
-		"x-client-name": DefaultClientName,
-		// 临时回滚：平台头恢复写死 windows-x64（旧行为）。新版 desktop-* 命名会触发风控。
-		"x-client-platform":  "desktop-windows-x64",
-		"x-client-version":   c.currentVersion(),
-		"x-client-channel":   "official",
-		"X-Raccoon-Language": "zh",
+		"x-client-name":       DefaultClientName,
+		"x-client-platform":   "desktop-windows-x64",
+		"x-client-version":    c.currentVersion(),
+		"x-client-os-version": "10.0.19045",
+		"x-client-channel":    "official",
+		"X-Raccoon-Language":  "zh",
 	}
 	return h
+}
+
+// newRequestID 生成一次性的 X-Request-Id（UUIDv4，与官方桌面端请求封装层一致）。
+func newRequestID() string {
+	if id, err := auth.NewDeviceID(); err == nil {
+		return id
+	}
+	return ""
 }
 
 func stripBearerToken(v string) string {

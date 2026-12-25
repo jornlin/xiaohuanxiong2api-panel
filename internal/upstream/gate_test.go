@@ -3,8 +3,10 @@ package upstream
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,5 +88,52 @@ func TestSendSlotSpacing(t *testing.T) {
 	c.WaitSendSlot(ctx)
 	if d := time.Since(start); d < sendGapFast/2 {
 		t.Fatalf("两次出站仅间隔 %s，期望约 %s", d, sendGapFast)
+	}
+}
+
+// 200109 账号级风控锁不拉起全局闸门：全局暂停 1~2s 救不了它，
+// 应由 handler 长冷却该账号；日志也应走「账号风控」而不是「网关限流」。
+func TestRiskLockDoesNotGate(t *testing.T) {
+	c := New()
+	throttled := c.noteChatReject(429, "u-1", "", []byte(`{"error":{"code":200109,"message":"检测到异常调用行为，当前账号已被临时限制使用 [200109]","type":"rate_limit_error"}}`))
+	c.throttleMu.Lock()
+	gated := time.Now().Before(c.gateUntil)
+	c.throttleMu.Unlock()
+	if throttled || gated {
+		t.Fatalf("200109 不应触发全局闸门：throttled=%v gated=%v", throttled, gated)
+	}
+}
+
+// 对话出站头对齐官方桌面端：Electron UA、设备 ID、请求 ID、OS 版本齐全，
+// 缺任何一项都可能被上游判成「非官方客户端」→ 200109。
+func TestChatHeadersMatchDesktopIdentity(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	c := New()
+	c.SetAgentHosts(srv.URL, srv.URL)
+	a := &auth.Auth{Data: auth.Data{UID: "u-1", AccessToken: "t", DeviceID: "dev-uuid-1"}}
+	rc, _, _, err := c.ChatStream(a, []byte(`{"stream":true}`), "req-1")
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	rc.Close()
+	if got.Get("X-Client-Device-ID") != "dev-uuid-1" {
+		t.Errorf("X-Client-Device-ID = %q，期望 dev-uuid-1", got.Get("X-Client-Device-ID"))
+	}
+	if got.Get("X-Request-Id") == "" {
+		t.Error("缺少 X-Request-Id")
+	}
+	if got.Get("x-client-os-version") != "10.0.19045" {
+		t.Errorf("x-client-os-version = %q", got.Get("x-client-os-version"))
+	}
+	if ua := got.Get("User-Agent"); !strings.HasPrefix(ua, "Mozilla/5.0") || !strings.Contains(ua, "raccoon-work/") {
+		t.Errorf("User-Agent = %q，期望官方 Electron UA", ua)
+	}
+	if got.Get("x-client-version") != DefaultClientVersion {
+		t.Errorf("x-client-version = %q，期望 %s", got.Get("x-client-version"), DefaultClientVersion)
 	}
 }

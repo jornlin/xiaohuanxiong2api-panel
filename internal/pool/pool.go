@@ -163,9 +163,15 @@ type entry struct {
 	degradeCount  int
 	breakerStreak int
 	softStreak    int // 软限流退避档位（429/404）
+	riskStreak    int // 风控锁退避档位（200109，6h 起、封顶 12h）
 	// sessionDeadFails 连续 session 失效计数（持久化：重启不该给故障号免费重试）。
 	// 上游偶发 401 不代表号真死，连续 sessionDeadThreshold 次才禁用，见 NoteSessionDead。
 	sessionDeadFails int
+	// tokAvail/tokLast 是单账号 token 令牌桶（内存态）：200109 风控锁与单号
+	// 吞吐强相关（实测被锁号峰值 token/分钟显著高于未锁号）。桶允许透支：
+	// 一次大请求把桶打穿后，该号要等回填到 >0 才重新参选，等于自动退场。
+	tokAvail float64
+	tokLast  time.Time
 	// 上游首字节延迟 EWMA（毫秒，内存态：重启即重新采样）。只用于新会话选号时
 	// 轻微避开持续慢的账号；会话粘性命中时不参与选号。
 	ttfbEWMA float64
@@ -199,6 +205,9 @@ type Limits struct {
 	// 每日只剩一点点时不再优先，避免为了几十分把号钉死。
 	PreferDaily     bool
 	DailyTailPoints int64
+	// TokensPerMin 单账号每分钟 token 预算（0 = 关闭）。只影响选号（不罚号、
+	// 不冷却）：超预算的号暂时不参选，全池都超预算时软回退照常放行。
+	TokensPerMin int64
 }
 
 // DefaultLimits 未配置时的兜底（零值 Limits 也能安全工作）。
@@ -217,6 +226,7 @@ func DefaultLimits() Limits {
 		PlanCooldown:       12 * time.Hour,
 		SoftCooldown:       60 * time.Second,
 		SoftCooldownMax:    2 * time.Hour,
+		TokensPerMin:       150000,
 	}
 }
 
@@ -251,6 +261,7 @@ type stateAccount struct {
 	// 连败/退避档位要持久化：重启丢掉退避档位等于每次重启都给故障号一次免费重试。
 	Breaker  int `json:"breaker_streak,omitempty"`
 	Soft     int `json:"soft_streak,omitempty"`
+	Risk     int `json:"risk_streak,omitempty"`
 	Degrade  int `json:"degrade_count,omitempty"`
 	SessDead int `json:"session_dead_fails,omitempty"`
 	// 额度口径与美元余额也要持久化：国际版额度是美元，重启后凭 0 积分什么都恢复不出来，
@@ -385,6 +396,9 @@ func (p *Pool) ApplyLimits(l Limits) {
 	if l.SoftCooldownMax > 0 {
 		cur.SoftCooldownMax = l.SoftCooldownMax
 	}
+	if l.TokensPerMin >= 0 {
+		cur.TokensPerMin = l.TokensPerMin
+	}
 	// PreferDaily 是 bool，零值「未设置」与显式 false 无法区分；调用点只有 limitsOf
 	// （启动 + 面板保存）一处，整结构体来自配置，直接覆盖即可。以前漏了这两行，
 	// 面板「优先消耗每日/限时积分」开关永远写不进内存。
@@ -509,6 +523,9 @@ func (p *Pool) PickPreferredExcluding(realm string, tried map[string]bool) (*aut
 		if p.lim.MaxInFlight > 0 && e.inFlight >= p.lim.MaxInFlight {
 			continue
 		}
+		if p.lim.TokensPerMin > 0 && p.tokAvailAt(e, now) <= 0 {
+			continue
+		}
 		cands = append(cands, e)
 	}
 	if len(cands) == 0 {
@@ -528,6 +545,56 @@ func (p *Pool) PeekExcluding(tried map[string]bool) *auth.Auth {
 		return e.a
 	}
 	return nil
+}
+
+// tokAvailAt 返回账号当前 token 桶余量（纯函数，可在 RLock 下调用，不写回）。
+func (p *Pool) tokAvailAt(e *entry, now time.Time) float64 {
+	capacity := float64(p.lim.TokensPerMin)
+	if capacity <= 0 {
+		return 1
+	}
+	if e.tokLast.IsZero() {
+		return capacity // 新号/首次使用从满桶开始
+	}
+	avail := e.tokAvail + now.Sub(e.tokLast).Seconds()*capacity/60
+	if avail > capacity {
+		avail = capacity
+	}
+	return avail
+}
+
+// tokAvailLocked 回填 token 桶并写回（调用方持写锁）。
+func (p *Pool) tokAvailLocked(e *entry, now time.Time) float64 {
+	capacity := float64(p.lim.TokensPerMin)
+	if capacity <= 0 {
+		return 1
+	}
+	if e.tokLast.IsZero() {
+		e.tokAvail, e.tokLast = capacity, now
+		return capacity
+	}
+	avail := p.tokAvailAt(e, now)
+	e.tokAvail, e.tokLast = avail, now
+	return avail
+}
+
+// ChargeTokens 记一次上游实际消耗的 token（按 total_tokens 计），用于单账号
+// 吞吐预算。桶允许透支，回填按分钟线性进行。
+func (p *Pool) ChargeTokens(uid string, tokens int64) {
+	if tokens <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lim.TokensPerMin <= 0 {
+		return
+	}
+	e, ok := p.byUID[uid]
+	if !ok {
+		return
+	}
+	avail := p.tokAvailLocked(e, time.Now())
+	e.tokAvail = avail - float64(tokens)
 }
 
 // pickLocked 选号策略本体（调用方持锁）：healthy + 未达在途上限 → 快过期优先 → 权重加权随机。
@@ -553,6 +620,20 @@ func (p *Pool) pickLocked(tried map[string]bool, realm string) *entry {
 	}
 	if len(cands) == 0 {
 		return nil
+	}
+
+	// 单账号吞吐预算：超过每分钟 token 预算的号暂时不参选，把流量摊到别的号。
+	// 全池都超预算时软回退（保留全部候选）——预算只压热度，不中断服务。
+	if p.lim.TokensPerMin > 0 {
+		within := make([]*entry, 0, len(cands))
+		for _, e := range cands {
+			if p.tokAvailAt(e, now) > 0 {
+				within = append(within, e)
+			}
+		}
+		if len(within) > 0 {
+			cands = within
+		}
 	}
 
 	// 手动「优先消耗」组：优先级最高——高于每日积分、快过期、闲置/积分权重。
@@ -831,6 +912,11 @@ func (p *Pool) AcquireIfHealthy(uid string) (*auth.Auth, bool) {
 	if p.lim.MaxInFlight > 0 && e.inFlight >= p.lim.MaxInFlight {
 		return nil, false
 	}
+	// 吞吐预算超支的号不再接新请求（含会话粘性与同号排队重发）：让调用方换号，
+	// 避免重会话把单个号打到风控线。
+	if p.lim.TokensPerMin > 0 && p.tokAvailAt(e, now) <= 0 {
+		return nil, false
+	}
 	e.inFlight++
 	p.markPickedLocked(e)
 	return e.a, true
@@ -1050,6 +1136,7 @@ func (p *Pool) Enable(uid string) bool {
 	e.degradeCount = 0
 	e.breakerStreak = 0
 	e.softStreak = 0
+	e.riskStreak = 0
 	e.sessionDeadFails = 0
 	p.saveLocked()
 	return true
@@ -1098,6 +1185,7 @@ func (p *Pool) ClearCooldown(uid string) bool {
 	e.degradeCount = 0
 	e.breakerStreak = 0
 	e.softStreak = 0
+	e.riskStreak = 0
 	p.saveLocked()
 	return true
 }
@@ -1194,6 +1282,37 @@ func (p *Pool) CooldownSoft(uid, reason string, retryAfter time.Duration) {
 	p.saveLocked()
 }
 
+// 账号级风控锁（200109）的冷却：实测上游限制约 7 小时自动解除（文案「几小时后」），
+// 期间重试不仅无效，还会被记为新的异常调用并延长/加重风控。
+// 基数 6h（覆盖绝大部分锁期，首次命中后不会在锁期内再撞一次），反复命中指数退避到 12h。
+const (
+	riskCooldownBase = 6 * time.Hour
+	riskCooldownMax  = 12 * time.Hour
+)
+
+// CooldownRisk 记录一次 200109 风控锁：长冷却，不与其他冷却叠加（取更长者）。
+func (p *Pool) CooldownRisk(uid string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return
+	}
+	// 同一风控窗口内的并发/重复命中不叠加退避档位：一个请求换号重试或并发在途
+	// 可能在几秒内对同一个号报多次 200109，每次都 +1 会把 6h 直接推到 12h。
+	if time.Now().Before(e.until) && e.reason == "risk_lock" {
+		return
+	}
+	e.riskStreak++
+	d := riskCooldownBase << (e.riskStreak - 1)
+	if d <= 0 || d > riskCooldownMax {
+		d = riskCooldownMax
+	}
+	e.setCooldownLocked(time.Now().Add(d), "risk_lock")
+	e.errCount = 0
+	p.saveLocked()
+}
+
 // CooldownPlan 1005 权益不足的硬冷却（plan_credit，固定时长不叠加）。
 //
 // 时长在**锁内**取：原写法 p.Cooldown(uid, CoolPlan, p.lim.PlanCooldown, …) 的实参在进锁前
@@ -1214,6 +1333,12 @@ func (p *Pool) NoteSuccess(uid string) {
 		// 跳到高档位）。成功是热路径，所以只在真清了持久字段时才写一次。
 		persisted := e.degradeCount != 0 || e.breakerStreak != 0 || e.softStreak != 0
 		e.errCount, e.degradeCount, e.breakerStreak, e.softStreak = 0, 0, 0, 0
+		// 风控锁冷却期内并发在途的另一次成功不能把 riskStreak 清零（否则下次命中
+		// 永远只冷却 6h）；只有冷却已过期的正常成功才清档位。
+		if e.riskStreak != 0 && (e.until.IsZero() || !time.Now().Before(e.until)) {
+			e.riskStreak = 0
+			persisted = true
+		}
 		if persisted {
 			p.saveLocked()
 		}
@@ -1345,6 +1470,7 @@ func (p *Pool) load() {
 			until:              s.Until,
 			breakerStreak:      s.Breaker,
 			softStreak:         s.Soft,
+			riskStreak:         s.Risk,
 			degradeCount:       s.Degrade,
 			sessionDeadFails:   s.SessDead,
 			unit:               s.Unit,
@@ -1390,6 +1516,7 @@ func (p *Pool) saveLocked() {
 			Until:              e.until,
 			Breaker:            e.breakerStreak,
 			Soft:               e.softStreak,
+			Risk:               e.riskStreak,
 			Degrade:            e.degradeCount,
 			SessDead:           e.sessionDeadFails,
 			Unit:               e.unit,

@@ -67,10 +67,9 @@ const (
 	DefaultConfigNameIntl = DefaultConfigName
 
 	// DefaultClientVersion 是出站 x-client-version 头的内置值。
-	// 临时回滚：v1.3.1 的新头组合（raccoon-work + 裸版本号 + 无 channel）在 2026-12-12
-	// 实测触发上游「非官方客户端」风控（200109），导致多账号被临时限制。
-	// 先恢复到 v1.1.0 时代长期稳定的值，待进一步排查后再谨慎对齐新版。
-	DefaultClientVersion = "v1.1.0"
+	// 2026-12-25 对齐当前官方桌面端版本（服务器 config 已是 v1.3.7）：旧版 v1.1.0
+	// 搭配 Electron UA 之外的自报 UA 会被上游 200109 风控判成「非官方客户端」。
+	DefaultClientVersion = "v1.3.7"
 
 	DefaultClientName = "@raccoon/office-desktop"
 )
@@ -90,6 +89,7 @@ const (
 	ErrReasoningLoop                  // 思考链复读（模型侧问题）→ 中断且不罚号
 	ErrGateway                        // 502/504 网关超时 → 不罚号（基础预算换号）
 	ErrAccountDisabled                // 账号被上游禁用（403 platform account unavailable）→ 立即禁用本地账号
+	ErrRiskLock                       // 账号级风控锁（200109）→ 长冷却，重试无意义且会加重风控
 )
 
 // String 供日志与面板展示。
@@ -115,6 +115,8 @@ func (k ErrKind) String() string {
 		return "gateway"
 	case ErrAccountDisabled:
 		return "account_disabled"
+	case ErrRiskLock:
+		return "risk_lock"
 	default:
 		return "none"
 	}
@@ -205,6 +207,19 @@ func accountDisabledSignal(lower string) bool {
 	return false
 }
 
+// riskLockSignal 账号级风控锁（200109）的固定口令。
+//
+// 2026-12-15/23 实测：上游把「非官方客户端 / 异常调用」的账号整体临时限制，
+// HTTP 429 返回业务码 200109，文案从「检测到异常调用或非官方客户端访问」换成了
+// 「检测到异常调用行为」，但码不变。限制约 7 小时后自动解除，期间换模型、换出口
+// 都无效，每次重试还会被记为新的异常调用并延长/加重风控 —— 必须从 soft_rate
+// 里拆出来做长冷却（见 pool.CooldownRisk）。
+func riskLockSignal(lower string) bool {
+	return strings.Contains(lower, "200109") ||
+		strings.Contains(lower, "检测到异常调用") ||
+		strings.Contains(lower, "非官方客户端访问")
+}
+
 // sessionDeadSignal 文案里是否**确实**在说登录态失效（不含泛化的 "token"）。
 func sessionDeadSignal(lower string) bool {
 	for _, s := range []string{
@@ -228,6 +243,11 @@ func Classify(status int, body string) ErrKind {
 	// 账号被上游禁用：403 platform account unavailable 是账号终态，优先于 403 权限/排队判断。
 	if accountDisabledSignal(lower) {
 		return ErrAccountDisabled
+	}
+	// 200109 账号级风控锁同样以 429 返回，但等几秒/换模型都不会恢复，
+	// 必须先于 soft_rate 判出来。
+	if riskLockSignal(lower) {
+		return ErrRiskLock
 	}
 	// 认证先判：401 才是登录态失效。
 	if status == http.StatusUnauthorized {
@@ -492,11 +512,18 @@ func (c *Client) streamClient() *http.Client {
 
 func (c *Client) currentUA() string {
 	c.uaMu.RLock()
-	defer c.uaMu.RUnlock()
-	if c.userAgent != "" {
-		return c.userAgent
+	ua, ver := c.userAgent, c.clientVersion
+	c.uaMu.RUnlock()
+	if ua != "" {
+		return ua
 	}
-	return "xhx2api-panel"
+	if ver == "" {
+		ver = DefaultClientVersion
+	}
+	// 官方桌面端（Electron）UA：旧默认值 "xhx2api-panel" 是自报家门的第三方 UA，
+	// 直接对应 200109 风控文案「非官方客户端访问」（2026-12-16 复盘）。
+	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/" +
+		strings.TrimPrefix(ver, "v") + " Chrome/146.7680.72 Electron/41.0.1 Safari/537.36"
 }
 
 type apiResponse struct {
@@ -557,6 +584,8 @@ func payloadOf(resp *apiResponse, action string) (map[string]any, error) {
 		switch {
 		case kind == ErrAccountDisabled:
 			hint = "，账号已被上游禁用"
+		case kind == ErrRiskLock:
+			hint = "，账号触发上游风控临时限制"
 		case resp.Status == 401:
 			hint = "，登录态可能已失效"
 		case resp.Status == 403:
@@ -770,6 +799,12 @@ func (c *Client) GetUserInfo(a *auth.Auth) (uid, nickname, enterpriseID string, 
 // 积分流水的 event_name（「任务消耗 · <title>」），于是每一笔扣费都能反查到是哪一次
 // 请求——积分对账（见 upstream.RecentBills / panel.reconcileCredits）完全靠它。
 func (c *Client) ChatStream(a *auth.Auth, body []byte, turnTitle string) (io.ReadCloser, int, []byte, error) {
+	return c.ChatStreamWithHeaders(a, body, turnTitle, nil)
+}
+
+// ChatStreamWithHeaders 与 ChatStream 相同，但追加请求头（如官方客户端的
+// X-RACCOON-Session-ID / X-RACCOON-Turn-ID 会话关联头）。
+func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle string, extraHeaders map[string]string) (io.ReadCloser, int, []byte, error) {
 	url := c.llmBase() + ChatPath
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -782,11 +817,28 @@ func (c *Client) ChatStream(a *auth.Auth, body []byte, turnTitle string) (io.Rea
 	for key, value := range c.clientIDHeaders() {
 		req.Header.Set(key, value)
 	}
+	// 官方桌面端所有 API 请求都带 X-Client-Device-ID / X-Request-Id（1.3.x 客户端
+	// 请求封装层统一注入）。对话请求缺了设备身份，会被上游当成「绑了设备但不带
+	// 设备标识的陌生会话」→ 200108/200109 风控。
+	if a != nil {
+		if id := strings.TrimSpace(a.DeviceIDValue()); id != "" {
+			req.Header.Set("X-Client-Device-ID", id)
+		}
+	}
+	req.Header.Set("X-Request-Id", newRequestID())
 	req.Header.Set("User-Agent", c.currentUA())
+	// 官方桌面端对话请求都带 X-RACCOON-Call-Kind: main；会话/轮次关联头由调用方
+	// 按官方形态传入（sess-0-<8hex> / UUIDv4），缺了它们请求形态就不像官方客户端。
+	req.Header.Set("X-RACCOON-Call-Kind", "main")
 	// 标题用于积分对账：上游把它拼进扣费流水的 event_name（「任务消耗 · <title>」）。
-	// 头名沿用抓包里的写法（v1.1.0 客户端发 X-RACCOON-Title），空标题就不发。
+	// 头名沿用抓包里的写法（官方客户端发 X-RACCOON-Title），空标题就不发。
 	if title := strings.TrimSpace(turnTitle); title != "" {
 		req.Header.Set("X-RACCOON-Title", title)
+	}
+	for key, value := range extraHeaders {
+		if strings.TrimSpace(value) != "" {
+			req.Header.Set(key, value)
+		}
 	}
 	if token := a.JWT(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -813,7 +865,7 @@ func (c *Client) ChatStream(a *auth.Auth, body []byte, turnTitle string) (io.Rea
 		// X-TT-System-Error 是网关级限流标记，正文可能不含任何关键字；
 		// Classify 只看得到正文，这里用头上的信号把 403/429 归为可等待的忙。
 		if xtt != "" && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) &&
-			kind != ErrAccountDisabled {
+			kind != ErrAccountDisabled && kind != ErrRiskLock {
 			kind = ErrBusy
 		}
 		msg := truncate(errorText(raw), 300)
@@ -1006,6 +1058,20 @@ func (c *Client) WaitGateUntil(ctx context.Context, deadline time.Time) {
 func (c *Client) noteChatReject(status int, uid, xtt string, raw []byte) (throttled bool) {
 	now := time.Now()
 	body := truncate(string(raw), 300)
+	// 账号级风控锁（200109）不是网关限流：全局暂停 1~2s 救不了它，还会把正常请求
+	// 一起拖慢；真正要做的是长冷却该账号（见 handler.noteFailure → CooldownRisk）。
+	if riskLockSignal(strings.ToLower(string(raw))) {
+		c.throttleMu.Lock()
+		logNow := now.Sub(c.lastRejectLog) >= 5*time.Second
+		if logNow {
+			c.lastRejectLog = now
+		}
+		c.throttleMu.Unlock()
+		if logNow {
+			log.Printf("[upstream] 账号风控 HTTP %d uid=%s body=%s", status, uid, body)
+		}
+		return false
+	}
 	// 全局闸门覆盖两类：
 	//   1. 403 + X-TT-System-Error / 频率文案：网关级风控；
 	//   2. 429（线上 body code=200108「您的模型请求频率超限」）：并发尖峰时上游会对

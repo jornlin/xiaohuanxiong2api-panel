@@ -68,7 +68,7 @@ func busyLike(err error) bool {
 	var ue *upstream.Error
 	if errors.As(err, &ue) {
 		switch ue.Kind {
-		case upstream.ErrSoftRate, upstream.ErrPlanLimit, upstream.ErrServer, upstream.ErrSessionDead, upstream.ErrAccountDisabled:
+		case upstream.ErrSoftRate, upstream.ErrPlanLimit, upstream.ErrServer, upstream.ErrSessionDead, upstream.ErrAccountDisabled, upstream.ErrRiskLock:
 			return true
 		}
 		return false
@@ -76,7 +76,7 @@ func busyLike(err error) bool {
 	var se *upstream.StreamError
 	if errors.As(err, &se) {
 		switch se.Kind() {
-		case upstream.ErrSoftRate, upstream.ErrPlanLimit, upstream.ErrServer, upstream.ErrSessionDead, upstream.ErrAccountDisabled:
+		case upstream.ErrSoftRate, upstream.ErrPlanLimit, upstream.ErrServer, upstream.ErrSessionDead, upstream.ErrAccountDisabled, upstream.ErrRiskLock:
 			return true
 		}
 	}

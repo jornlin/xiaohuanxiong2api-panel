@@ -551,6 +551,16 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 	for _, st := range list {
 		it := item{UID: st.UID, Nickname: st.Nickname, Realm: st.Realm,
 			CreditUnit: upstream.UnitCredit, Packages: []upstream.CreditPackage{}}
+		if st.Disabled {
+			it.Error = "账号已禁用"
+			out = append(out, it)
+			continue
+		}
+		if st.Cooling && st.Reason == "risk_lock" {
+			it.Error = "风控冷却中"
+			out = append(out, it)
+			continue
+		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
 		if a == nil {
 			it.Error = "凭证不可用"
@@ -612,6 +622,9 @@ func (p *Panel) reconcileCredits() int {
 	}
 	filled := 0
 	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
+			continue
+		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
 		if a == nil {
 			continue
@@ -839,6 +852,10 @@ func (p *Panel) keepaliveAll(w http.ResponseWriter, r *http.Request) {
 	skipped := 0
 	for _, st := range p.cfg.Pool.List() {
 		if st.Disabled {
+			skipped++
+			continue
+		}
+		if st.Cooling && st.Reason == "risk_lock" {
 			skipped++
 			continue
 		}

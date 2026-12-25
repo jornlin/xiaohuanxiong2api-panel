@@ -147,3 +147,33 @@ func TestClassifyAccountDisabled(t *testing.T) {
 		t.Fatalf("SSE 事件 = %+v，期望 sseError/ErrAccountDisabled", ev)
 	}
 }
+
+// 200109 账号级风控锁：新旧两种文案都要单独归类为 ErrRiskLock，
+// 不能被 429 的 soft_rate 吞掉（否则 10s 后就重试，越撞越久）。
+func TestClassifyRiskLock(t *testing.T) {
+	cases := []string{
+		`{"error":{"code":200109,"message":"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复 [200109]","type":"rate_limit_error"}}`,
+		`{"error":{"code":200109,"message":"检测到异常调用行为，当前账号已被临时限制使用 [200109]","type":"rate_limit_error"}}`,
+	}
+	for _, body := range cases {
+		if got := Classify(429, body); got != ErrRiskLock {
+			t.Errorf("Classify(429, %s) = %v，期望 ErrRiskLock", body, got)
+		}
+		if got := classifyErrorText(body); got != ErrRiskLock {
+			t.Errorf("classifyErrorText(%s) = %v，期望 ErrRiskLock", body, got)
+		}
+	}
+	// SSE 信封 403 兜底不能把风控锁改写成排队。
+	ev := parseSSELine(`{"error":{"message":"检测到异常调用行为，当前账号已被临时限制使用 [200109]"},"statusCodeValue":403}`)
+	if ev.Kind != sseError || ev.Class != ErrRiskLock {
+		t.Fatalf("SSE 事件 = %+v，期望 sseError/ErrRiskLock", ev)
+	}
+}
+
+// 200108 是模型请求频率超限（普通限流），不是账号风控锁，不能被误判成长冷却。
+func TestClassify200108IsNotRiskLock(t *testing.T) {
+	body := `{"error":{"code":200108,"message":"您的模型请求频率超限，请稍后重试"}}`
+	if got := Classify(429, body); got != ErrSoftRate {
+		t.Errorf("200108 频率超限分类 = %v，期望 ErrSoftRate", got)
+	}
+}

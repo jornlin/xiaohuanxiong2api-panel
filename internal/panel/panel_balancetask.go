@@ -110,6 +110,11 @@ func (p *Panel) BalanceStart() balanceJob {
 		if st.Disabled {
 			continue
 		}
+		// 风控冷却中的号不做余额探测：静默等上游解除限制。
+		if st.Cooling && st.Reason == "risk_lock" {
+			skipped++
+			continue
+		}
 		if p.cfg.Pool.AuthByUID(st.UID) == nil {
 			skipped++
 			continue

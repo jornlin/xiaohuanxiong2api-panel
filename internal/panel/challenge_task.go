@@ -280,7 +280,7 @@ func (p *Panel) ChallengeTaskStartMode(action, mode string) chalJob {
 	skipped := 0
 	pendingCount := 0
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled {
+		if st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
 			skipped++
 			continue
 		}

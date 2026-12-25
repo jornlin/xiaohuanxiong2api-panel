@@ -177,11 +177,11 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | `upstream.llm_base` / `auth_base` | 内置常量 | 推理网关 / 鉴权基址 |
 | `upstream.points_base` / `origin` / `community_base` | 内置常量 | 积分 / 主站（手机端首登奖励）/ 社区活动域（打卡挑战） |
 | `upstream.timeout_seconds` / `header_timeout_seconds` / `idle_timeout_seconds` | `120/120/300` | 短请求总超时 / 首字节超时 / 流内空闲 |
-| `upstream.user_agent` / `client_version` | 内置 | 出站 UA / `x-client-version` 指纹头（默认 `v1.1.0`，**别改**） |
+| `upstream.user_agent` / `client_version` | 内置 | 出站 UA / `x-client-version` 指纹头（默认对齐官方桌面端 `v1.3.7`，并自动带 `X-Client-Device-ID` / `X-Request-Id` / `x-client-os-version`） |
 | `cooldown.plan_credit` / `soft_rate` / `soft_rate_max` | `12h/10s/60s` | 额度、限流冷却与退避封顶（429 由全局闸门限速，账号冷却只做短隔离） |
 | `retry.max_rotate` / `busy_rotate` | `3` / `6` | 换号重试预算：普通错误（400/422/业务）最多尝试账号数；上游繁忙/5xx/额度/凭证失效额外换号次数 |
 | `retry.delay_ms` / `max_delay_ms` | `250` / `2000` | 换号前短退避基数与单次上限（指数增长 + ±50% 抖动） |
-| `pool.*` | 见示例 | 在途上限 `max_in_flight`、熔断/降权阈值与冷却、闲置补偿权重、`prefer_daily_quota` / `daily_tail_points`（每日额度优先）、`expiring_soon` |
+| `pool.*` | 见示例 | 在途上限 `max_in_flight`、熔断/降权阈值与冷却、闲置补偿权重、`prefer_daily_quota` / `daily_tail_points`（每日额度优先）、`expiring_soon`、`max_tokens_per_min`（单账号每分钟 token 预算，默认 `150000`，0 = 关闭；超预算的号暂时退场、全池超预算软回退） |
 | `session_sticky.enabled` / `ttl` / `gc_interval` | `true` / `30m` / `5m` | 同一会话粘同一账号（上游 prompt 缓存命中） |
 | `prompt.mode` / `file` | `passthrough` | 提示词模式（默认原样透传） |
 | `logging.*` | 见示例 | 调用来源记录；请求归档 `request_archive_enabled` / `_dir` / `_retention_days` / `_max_mb`（改动归档段需重启） |
@@ -361,6 +361,11 @@ curl -X POST http://127.0.0.1:7867/v1/images/generations \
 - **凭证失效自动禁用**：任一链路（对话/生图、刷新 token、批量刷新积分、新手任务/礼包、补全手机号、打卡挑战等）
   遇到 401 凭证失效，或 403 `platform account unavailable`（账号被上游禁用），立即禁用本地账号；若账号有保存密码，
   后续密码登录/续期成功会自动重新启用。
+- **200109 风控锁**：上游对账号级临时限制（HTTP 429 + 业务码 `200109`，文案「检测到异常调用/非官方客户端」）。
+  它不是限流，重试会被记为新的异常调用并延长/加重风控；命中后该账号冷却 6 小时起、反复命中指数退避到 12 小时，
+  期间不再选中，余额刷新/保活/挑战概览等后台链路也会跳过它。出站身份对齐官方桌面端（Electron UA、
+  `X-Client-Device-ID`、`X-Request-Id`、`x-client-os-version`、`X-RACCOON-Session-ID`/`Turn-ID`/`Call-Kind`）。
+  另按单账号每分钟 token 吞吐做选号预算（`pool.max_tokens_per_min`），避免热点账号被打到风控线。
 - **非流式**：上游对 `stream:false` 回普通 JSON，网关把它摊成同形状的一帧再走同一套管道。
 - **不注入提示词**、不改消息序列。上游不认 `reasoning_effort` 档位；它自己回的 `reasoning_content` 会作为 thinking 内容下发。
 - 积分单价没有可信公开表，用量页只记 token，不编造金额。
