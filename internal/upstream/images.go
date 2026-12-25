@@ -80,8 +80,15 @@ func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType st
 		req.Header.Set("User-Agent", c.currentUA())
 	}
 
-	resp, err := c.imageHTTPClient().Do(req)
+	imgClient, proxyAddr := c.clientFor(a, true)
+	if proxyAddr == "" {
+		imgClient = c.imageHTTPClient()
+	}
+	resp, err := imgClient.Do(req)
 	if err != nil {
+		if r := c.ProxyRouter(); r != nil && proxyAddr != "" {
+			r.RecordFailure(proxyAddr, err)
+		}
 		if ctx.Err() != nil {
 			// 超时：生图可能已在上游开始执行（已扣积分），归 ErrGateway 让调用方决定。
 			return nil, &Error{Kind: ErrGateway, Status: http.StatusGatewayTimeout,

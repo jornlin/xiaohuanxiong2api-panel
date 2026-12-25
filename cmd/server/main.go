@@ -19,6 +19,7 @@ import (
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/panel"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/pool"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/proxy"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/reqlog"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/scheduler"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/server"
@@ -186,6 +187,21 @@ func main() {
 	up := upstream.New()
 	applyUpstream(up, cfg)
 
+	// 短效代理池：按配置构造（禁用时不启动任何拉取）。ProxyRouter 适配器把账号→IP 路由
+	// 注入 upstream（聊天/生图/短请求共用；短请求仍走账号所在出口）。
+	var proxyPool *proxy.Pool
+	proxyRouter := &proxyAdapter{}
+	if cfg.Proxy.Enabled && cfg.Proxy.Provider == "kuaidaili" {
+		kp := &proxy.KuaidailiProvider{
+			SecretID: cfg.Proxy.SecretID, SecretKey: cfg.Proxy.SecretKey, OrderID: cfg.Proxy.OrderID,
+			Username: cfg.Proxy.Username, Password: cfg.Proxy.Password,
+		}
+		proxyPool = proxy.NewPool(proxyConfigOf(cfg), kp, proxyStatePath(cfg), proxyLogPath(cfg))
+		proxyRouter.set(proxyPool)
+		up.SetProxyRouter(proxyRouter)
+		defer proxyPool.Close()
+	}
+
 	// 会话粘性：同一会话的多轮请求粘同一账号（上游 prompt 缓存命中）。
 	sess := session.New(session.Config{
 		Enabled:    cfg.SessionSticky.Enabled,
@@ -218,6 +234,7 @@ func main() {
 		Usage:             rec,
 		RequestLog:        rlog,
 		RequestClientInfo: cfg.Logging.RequestClientInfo,
+		ProxyPool:         proxyPool,
 	})
 	var pn *panel.Panel // 先声明：SaveConfig 闭包里要调 pn.ApplyAPIKey，赋值在这之后
 	pn = panel.New(panel.Config{
@@ -234,6 +251,7 @@ func main() {
 		Models:       h.Models,
 		Usage:        rec,
 		RequestLog:   rlog,
+		ProxyPool:    proxyPool,
 		ConfigPath:   *cfgPath,
 		LoadConfig: func() (any, error) {
 			cfgMu.Lock()
@@ -277,6 +295,9 @@ func main() {
 				next.BalanceRefreshInt != cfg.BalanceRefreshInt || paceOf(next) != paceOf(cfg))
 			pn.ApplyAPIKey(next.APIKey) // 面板自己也认新密钥，否则保存完就把自己挡在门外
 			applyUpstream(up, next)
+			if proxyPool != nil {
+				proxyPool.ApplyConfig(proxyConfigOf(next))
+			}
 			sess.Apply(session.Config{Enabled: next.SessionSticky.Enabled, TTL: next.SessionTTL})
 			// 来源记录开关是热项（每次请求现读）；归档段需重启，由 RestartFields 如实报出。
 			h.SetRequestClientInfo(next.Logging.RequestClientInfo)
@@ -320,4 +341,80 @@ func paceOf(c *Config) scheduler.Pace {
 	b := c.Schedule.BalanceRefresh
 	sec := func(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
 	return scheduler.Pace{Concurrency: b.Concurrency, GapMin: sec(b.GapMinSeconds), GapMax: sec(b.GapMaxSeconds)}.Normalize()
+}
+
+// proxyConfigOf 把配置翻成 proxy.Config。
+func proxyConfigOf(c *Config) proxy.Config {
+	return proxy.Config{
+		Enabled:                c.Proxy.Enabled,
+		DirectMaxConcurrency:   c.Proxy.DirectMaxConcurrency,
+		DirectMaxTokensPerMin:  c.Proxy.DirectMaxTokensPerMin,
+		IPCapacityConcurrency:  c.Proxy.IPCapacityConcurrency,
+		IPCapacityTokensPerMin: c.Proxy.IPCapacityTokensPerMin,
+		MaxIPs:                 c.Proxy.MaxIPs,
+		TTLSeconds:             c.Proxy.TTLSeconds,
+		CheckIntervalSeconds:   c.Proxy.CheckIntervalSeconds,
+		ProbeURL:               c.Proxy.ProbeURL,
+		AccountsPerIP:          c.Proxy.AccountsPerIP,
+		FallbackDirect:         c.Proxy.FallbackDirect,
+	}
+}
+
+func proxyStatePath(c *Config) string {
+	dir := filepath.Dir(c.StateFile)
+	if dir == "" || dir == "." {
+		return "./data/proxy.json"
+	}
+	return filepath.Join(dir, "proxy.json")
+}
+
+func proxyLogPath(c *Config) string {
+	dir := filepath.Dir(c.StateFile)
+	if dir == "" || dir == "." {
+		return "./data/proxy-events.jsonl"
+	}
+	return filepath.Join(dir, "proxy-events.jsonl")
+}
+
+// proxyAdapter 把 proxy.Pool 适配成 upstream.ProxyRouter。
+type proxyAdapter struct {
+	mu   sync.RWMutex
+	pool *proxy.Pool
+}
+
+func (a *proxyAdapter) set(p *proxy.Pool) {
+	a.mu.Lock()
+	a.pool = p
+	a.mu.Unlock()
+}
+func (a *proxyAdapter) get() *proxy.Pool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.pool
+}
+func (a *proxyAdapter) PickForAccount(uid string) *upstream.ProxyExit {
+	p := a.get()
+	if p == nil {
+		return nil
+	}
+	ip := p.PickForAccount(uid)
+	if ip == nil {
+		return nil
+	}
+	return &upstream.ProxyExit{Addr: ip.Addr, Username: ip.Username, Password: ip.Password}
+}
+func (a *proxyAdapter) RecordSuccess(addr string, tokens int64) {
+	if p := a.get(); p != nil {
+		p.RecordSuccess(addr, tokens)
+	}
+}
+func (a *proxyAdapter) RecordFailure(addr string, err error) {
+	if p := a.get(); p != nil {
+		p.RecordFailure(addr, err)
+	}
+}
+func (a *proxyAdapter) RecordRisk(addr string) {
+	if p := a.get(); p != nil {
+		p.RecordRisk(addr)
+	}
 }

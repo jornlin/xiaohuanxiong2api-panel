@@ -21,6 +21,7 @@ import (
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/httpauth"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/pool"
+	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/proxy"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/reqlog"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/scheduler"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/upstream"
@@ -48,6 +49,8 @@ type Config struct {
 	ConfigPath string
 	LoadConfig func() (any, error)
 	SaveConfig func(raw []byte) ([]string, error)
+	// ProxyPool 可选：短效代理池（面板「代理池」视图与运维接口用）。nil = 未启用。
+	ProxyPool *proxy.Pool
 }
 
 // Panel 挂在 /panel/ 下，pattern 使用完整路径。
@@ -140,6 +143,9 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/usage/save", p.withAuth(p.usageSave))
 	p.mux.HandleFunc("GET /panel/api/config", p.withAuth(p.getConfig))
 	p.mux.HandleFunc("POST /panel/api/config", p.withAuth(p.saveConfig))
+	// 短效代理池状态与最近生命周期事件（只读）。
+	p.mux.HandleFunc("GET /panel/api/proxy/status", p.withAuth(p.proxyStatus))
+	p.mux.HandleFunc("GET /panel/api/proxy/events", p.withAuth(p.proxyEvents))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
 	// 环回授权回调不带 Bearer：它是浏览器跳转过来的，不是面板前端发的请求（见 authCallback）。
 	p.mux.HandleFunc("GET /auth/callback", p.authCallback)

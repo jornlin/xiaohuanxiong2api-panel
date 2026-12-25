@@ -2287,11 +2287,25 @@ const CFG_MAP = {
   // 上游基址（留空 = 内置：推理 xiaohuanxiong.com/api/web/llm/v2 / 鉴权 …/auth/v1 / 积分 …/points/v1）
   llm_base: ['upstream', 'llm_base'], auth_base: ['upstream', 'auth_base'],
   points_base: ['upstream', 'points_base'], origin: ['upstream', 'origin'],
+  // 短效代理池
+  proxy_enabled: ['proxy', 'enabled'], proxy_provider: ['proxy', 'provider'],
+  proxy_secret_id: ['proxy', 'secret_id'], proxy_secret_key: ['proxy', 'secret_key'],
+  proxy_order_id: ['proxy', 'order_id'], proxy_username: ['proxy', 'username'],
+  proxy_password: ['proxy', 'password'],
+  proxy_direct_max_concurrency: ['proxy', 'direct_max_concurrency'],
+  proxy_direct_max_tokens_per_min: ['proxy', 'direct_max_tokens_per_min'],
+  proxy_ip_capacity_concurrency: ['proxy', 'ip_capacity_concurrency'],
+  proxy_ip_capacity_tokens_per_min: ['proxy', 'ip_capacity_tokens_per_min'],
+  proxy_max_ips: ['proxy', 'max_ips'], proxy_ttl_seconds: ['proxy', 'ttl_seconds'],
+  proxy_check_interval_seconds: ['proxy', 'check_interval_seconds'],
+  proxy_probe_url: ['proxy', 'probe_url'], proxy_accounts_per_ip: ['proxy', 'accounts_per_ip'],
+  proxy_fallback_direct: ['proxy', 'fallback_direct'],
 };
 // ARRAY_FIELDS 逗号分隔提交成 JSON 数组（后端是 []int）；BOOL_FIELDS 用 select 的
 // "true"/"false" 提交成 JSON 布尔——直接把字符串塞进 json 会让后端 Unmarshal 失败。
 const ARRAY_FIELDS = ['keepalive_hours'];
-const BOOL_FIELDS = ['keepalive_enabled', 'balance_refresh_enabled', 'session_sticky_enabled'];
+const BOOL_FIELDS = ['keepalive_enabled', 'balance_refresh_enabled', 'session_sticky_enabled',
+  'proxy_enabled', 'proxy_fallback_direct'];
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
   let o = obj;

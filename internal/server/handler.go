@@ -49,6 +49,9 @@ type Config struct {
 	// 是否填调用来源（IP/UA）——比 token 计数敏感，运营可自行决定是否落盘。
 	RequestLog        *reqlog.Recorder
 	RequestClientInfo bool
+	// ProxyPool 可选，短效代理池：按需记录在飞并发/token 吞吐（用于判断是否扩容 IP）。
+	// 实际出站路由由 upstream 的 ProxyRouter 完成，这里只喂负载采样。
+	ProxyPool ProxyLoadReporter
 	// 冷却/熔断/在途等池参数不在这里：它们在 pool.Limits（pool.ApplyLimits 热改），
 	// 由 pool 自己持有，避免"参数在 handler、执行在 pool"的两处漂移。
 }
@@ -74,6 +77,12 @@ func readCappedBody(r *http.Request) ([]byte, error) {
 }
 
 // Handler 主路由。
+// ProxyLoadReporter 代理池负载上报接口（nil 安全）。
+type ProxyLoadReporter interface {
+	BeginRequest()
+	EndRequest(tokens int64)
+}
+
 type Handler struct {
 	cfg  Config
 	mux  *http.ServeMux
@@ -455,6 +464,17 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	var peek chatRequest
 	_ = json.Unmarshal(body, &peek)
+	// 代理池按需扩容采样：请求开始/结束 + 本请求总 token（由 noteUsage 累加进 tr.TotalTokens）。
+	if h.cfg.ProxyPool != nil {
+		h.cfg.ProxyPool.BeginRequest()
+		defer func() {
+			var tok int64
+			if tr := traceFrom(r); tr != nil {
+				tok = tr.TotalTokens
+			}
+			h.cfg.ProxyPool.EndRequest(tok)
+		}()
+	}
 	// 声明数在开轮转之前定下来：换号重试沿用同一份入站 body，声明数不会变。
 	if tr := traceFrom(r); tr != nil {
 		tr.ToolsDeclared = len(peek.Tools)
@@ -856,6 +876,7 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 		ok := serr == nil && !streamErr
 		h.noteUsage(acct.UID, peek.Model, attemptStart, ok, usg, tr)
 		if ok {
+			h.noteProxySuccess(acct.UID, usg)
 			h.bindSession(sessKey, acct.UID)
 		} else if sessKey != "" && h.cfg.Session != nil {
 			h.cfg.Session.Unbind(sessKey)
@@ -887,9 +908,29 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 		tr.ToolCalls = toolCallCount(resp)
 	}
 	h.noteUsage(acct.UID, peek.Model, attemptStart, true, usageOf(resp), tr)
+	h.noteProxySuccess(acct.UID, usageOf(resp))
 	h.bindSession(sessKey, acct.UID)
 	writeJSON(w, http.StatusOK, resp)
 	return true, nil
+}
+
+// noteProxySuccess 记一次经代理成功（用于代理 IP 使用统计/日志）。
+func (h *Handler) noteProxySuccess(uid string, usg map[string]any) {
+	r := h.cfg.Upstream.ProxyRouter()
+	if r == nil {
+		return
+	}
+	addr := h.cfg.Upstream.ProxyAddrFor(uid)
+	if addr == "" {
+		return
+	}
+	var tok int64
+	if usg != nil {
+		if tt, has := numField(usg, "total_tokens"); has {
+			tok = int64(tt)
+		}
+	}
+	r.RecordSuccess(addr, tok)
 }
 
 // noteFailure 按错误类型记账（HTTP 级与流内错误共用这一张表）：

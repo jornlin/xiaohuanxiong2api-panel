@@ -1,0 +1,64 @@
+package panel
+
+import (
+	"net/http"
+	"os"
+	"strings"
+)
+
+// proxyStatus 代理池运行快照：GET /panel/api/proxy/status
+func (p *Panel) proxyStatus(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.ProxyPool == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false, "message": "代理池未启用（config.proxy.enabled=false）"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": true, "snapshot": p.cfg.ProxyPool.Snapshot()})
+}
+
+// proxyEvents 代理 IP 生命周期日志（JSONL 尾部）：GET /panel/api/proxy/events?lines=200
+func (p *Panel) proxyEvents(w http.ResponseWriter, r *http.Request) {
+	lines := 200
+	if v := r.URL.Query().Get("lines"); v != "" {
+		if n, err := atoiSafe(v); err == nil && n > 0 && n <= 2000 {
+			lines = n
+		}
+	}
+	path := p.proxyLogPath()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path, "events": []string{}})
+		return
+	}
+	all := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path, "events": all})
+}
+
+func (p *Panel) proxyLogPath() string {
+	if p.cfg.ProxyPool != nil {
+		return p.cfg.ProxyPool.LogPath()
+	}
+	return ""
+}
+
+func atoiSafe(s string) (int, error) {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, errBadNumber
+		}
+		n = n*10 + int(c-'0')
+	}
+	if n < 0 {
+		return 0, errBadNumber
+	}
+	return n, nil
+}
+
+type badNumberError struct{}
+
+func (badNumberError) Error() string { return "bad number" }
+
+var errBadNumber = badNumberError{}

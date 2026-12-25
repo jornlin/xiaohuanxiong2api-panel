@@ -50,9 +50,12 @@ type reqTrace struct {
 	PromptTokens     int64
 	CompletionTokens int64
 	TotalTokens      int64
-	CacheHitTokens   int64
-	Credit           float64
-	HasCredit        bool
+	// ProxyTokens 本请求经代理出站时消耗的 token（按代理 IP 统计用；同一请求可能换号，
+	// 由 addUsage 按当前代理地址分别记入 proxy.Pool）。
+	ProxyTokens    int64
+	CacheHitTokens int64
+	Credit         float64
+	HasCredit      bool
 	// CreditPending = 这次请求会产生扣费，但金额要等上游流水落账（面板稍后对账回填）。
 	CreditPending bool
 	// ToolsDeclared / ToolCalls 工具面观测量：声明数与实际调用数。声明了工具却一次没调用

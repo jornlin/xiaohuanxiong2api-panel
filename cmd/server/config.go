@@ -89,6 +89,32 @@ type Config struct {
 		CommunityBase string `json:"community_base"`
 	} `json:"upstream"`
 
+	// Proxy 短效代理池（按需弹性：低峰直连，并发/吞吐超阈值才取 IP）。
+	Proxy struct {
+		Enabled bool `json:"enabled"`
+		// Provider: kuaidaili（私密代理）| none
+		Provider string `json:"provider"`
+		// Kuaidaili 私密代理参数（secret_id / secret_key 从快代理控制台获取）。
+		SecretID  string `json:"secret_id"`
+		SecretKey string `json:"secret_key"`
+		OrderID   string `json:"order_id"`
+		// Username/Password 代理鉴权（私密代理默认用户名密码；也可留空用 IP 白名单）。
+		Username string `json:"username"`
+		Password string `json:"password"`
+		// DirectMaxConcurrency / DirectMaxTokensPerMin 原生直连容量：低于该值不取 IP。
+		DirectMaxConcurrency  int   `json:"direct_max_concurrency"`
+		DirectMaxTokensPerMin int64 `json:"direct_max_tokens_per_min"`
+		// IPCapacityConcurrency / IPCapacityTokensPerMin 单个代理 IP 承载能力。
+		IPCapacityConcurrency  int    `json:"ip_capacity_concurrency"`
+		IPCapacityTokensPerMin int64  `json:"ip_capacity_tokens_per_min"`
+		MaxIPs                 int    `json:"max_ips"`
+		TTLSeconds             int    `json:"ttl_seconds"`
+		CheckIntervalSeconds   int    `json:"check_interval_seconds"`
+		ProbeURL               string `json:"probe_url"`
+		AccountsPerIP          int    `json:"accounts_per_ip"`
+		FallbackDirect         bool   `json:"fallback_direct"`
+	} `json:"proxy"`
+
 	// Retry 上游失败后的本地换号重试策略：
 	//   - MaxRotate 普通错误（400/422/业务错误）最多尝试账号次数（含首次）；
 	//   - BusyRotate 上游繁忙/限流/5xx/额度/凭证失效时额外允许的换号次数；
@@ -219,6 +245,16 @@ func Default() *Config {
 	// 记录调用来源（IP/UA）缺省开：与同族的 workbuddy2api-panel 一致（那边也是显式 true）。
 	// 「显式 false 才关闭」靠这里赋值实现——JSON 里键缺席时字段保留本值，写 false 则覆盖。
 	c.Logging.RequestClientInfo = true
+	c.Proxy.Provider = "kuaidaili"
+	c.Proxy.DirectMaxConcurrency = 10
+	c.Proxy.DirectMaxTokensPerMin = 1_000_000
+	c.Proxy.IPCapacityConcurrency = 18
+	c.Proxy.IPCapacityTokensPerMin = 3_700_000
+	c.Proxy.MaxIPs = 8
+	c.Proxy.TTLSeconds = 7200
+	c.Proxy.CheckIntervalSeconds = 60
+	c.Proxy.AccountsPerIP = 40
+	c.Proxy.FallbackDirect = true
 	return c
 }
 
@@ -431,6 +467,30 @@ func loopbackCallbackBase(addr string) string {
 // 只有"未设置"才回落默认，避免静默改变行为。
 func (c *Config) normalize() error {
 	var err error
+	if c.Proxy.Provider == "" {
+		c.Proxy.Provider = "kuaidaili"
+	}
+	if c.Proxy.DirectMaxConcurrency < 0 {
+		c.Proxy.DirectMaxConcurrency = 0
+	}
+	if c.Proxy.DirectMaxTokensPerMin < 0 {
+		c.Proxy.DirectMaxTokensPerMin = 0
+	}
+	if c.Proxy.IPCapacityConcurrency <= 0 {
+		c.Proxy.IPCapacityConcurrency = 18
+	}
+	if c.Proxy.IPCapacityTokensPerMin <= 0 {
+		c.Proxy.IPCapacityTokensPerMin = 3_700_000
+	}
+	if c.Proxy.TTLSeconds <= 0 {
+		c.Proxy.TTLSeconds = 7200
+	}
+	if c.Proxy.MaxIPs < 0 {
+		c.Proxy.MaxIPs = 0
+	}
+	if c.Proxy.AccountsPerIP < 0 {
+		c.Proxy.AccountsPerIP = 0
+	}
 	if c.PlanCreditDur, err = time.ParseDuration(c.Cooldown.PlanCredit); err != nil {
 		return fmt.Errorf("cooldown.plan_credit: %w", err)
 	}

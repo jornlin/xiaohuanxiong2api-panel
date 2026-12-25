@@ -55,6 +55,25 @@
     "daily_tail_points": 0,
     "max_tokens_per_min": 150000
   },
+  "proxy": {
+    "enabled": false,
+    "provider": "kuaidaili",
+    "secret_id": "",
+    "secret_key": "",
+    "order_id": "",
+    "username": "",
+    "password": "",
+    "direct_max_concurrency": 10,
+    "direct_max_tokens_per_min": 1000000,
+    "ip_capacity_concurrency": 18,
+    "ip_capacity_tokens_per_min": 3700000,
+    "max_ips": 8,
+    "ttl_seconds": 7200,
+    "check_interval_seconds": 60,
+    "probe_url": "",
+    "accounts_per_ip": 40,
+    "fallback_direct": true
+  },
   "session_sticky": {
     "enabled": true,
     "ttl": "30m",

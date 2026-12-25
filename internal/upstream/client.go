@@ -362,6 +362,10 @@ type Client struct {
 	// imageMu/imageHTTP 生图专用 client（见 imageHTTPClient）。
 	imageMu   sync.Mutex
 	imageHTTP *http.Client
+	// proxyRouter/proxyClients：按账号出口代理路由与每出口 client 缓存（见 proxy.go）。
+	proxyMu      sync.RWMutex
+	proxyRouter  ProxyRouter
+	proxyClients map[string]*http.Client
 
 	// settingBlockedUntil setting_info 也 403 后的短熔断（10 分钟）：两个余额接口
 	// 同时被网关拦时，全池逐号重打只是继续喂风控。
@@ -962,15 +966,19 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
+	client, proxyAddr := c.clientFor(a, true)
 	c.timeoutMu.RLock()
-	resp, err := c.streamClient().Do(req)
+	resp, err := client.Do(req)
 	c.timeoutMu.RUnlock()
 	if err != nil {
 		uid := ""
 		if a != nil {
 			uid = a.UID
 		}
-		log.Printf("[upstream] chat 连接失败 uid=%s: %v", uid, err)
+		if r := c.ProxyRouter(); r != nil && proxyAddr != "" {
+			r.RecordFailure(proxyAddr, err)
+		}
+		log.Printf("[upstream] chat 连接失败 uid=%s proxy=%s: %v", uid, proxyAddr, err)
 		return nil, 502, nil, &Error{Kind: ErrServer, Status: 502, Msg: "无法连接小浣熊，请检查网络或代理设置"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -985,6 +993,13 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 		throttled := c.noteChatReject(resp.StatusCode, uid, xtt, raw)
 		_ = resp.Body.Close()
 		kind := Classify(resp.StatusCode, string(raw))
+		if r := c.ProxyRouter(); r != nil && proxyAddr != "" {
+			if kind == ErrRiskLock || kind == ErrAccountRestricted || kind == ErrAccountDisabled {
+				r.RecordRisk(proxyAddr)
+			} else if resp.StatusCode >= 500 {
+				r.RecordFailure(proxyAddr, fmt.Errorf("upstream HTTP %d", resp.StatusCode))
+			}
+		}
 		// X-TT-System-Error 是网关级限流标记，正文可能不含任何关键字；
 		// Classify 只看得到正文，这里用头上的信号把 403/429 归为可等待的忙。
 		if xtt != "" && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) &&
