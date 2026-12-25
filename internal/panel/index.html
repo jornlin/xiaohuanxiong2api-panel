@@ -1731,9 +1731,6 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <label class="fld"><span class="lb">直连容量 · 并发上限</span>
                 <input name="proxy_direct_max_concurrency" type="number" min="0" placeholder="10">
                 <span class="hint">当前在飞并发 ≤ 该值时全部直连</span></label>
-              <label class="fld"><span class="lb">直连容量 · token/分钟</span>
-                <input name="proxy_direct_max_tokens_per_min" type="number" min="0" placeholder="1000000">
-                <span class="hint">近 60s token 吞吐 ≤ 该值时全部直连</span></label>
               <label class="fld"><span class="lb">最大 IP 数</span>
                 <input name="proxy_max_ips" type="number" min="0" placeholder="8">
                 <span class="hint">同时在线的代理 IP 上限（0 = 不限，受供应商配额约束）</span></label>
@@ -1743,9 +1740,6 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <label class="fld"><span class="lb">单 IP 并发承载</span>
                 <input name="proxy_ip_capacity_concurrency" type="number" min="1" placeholder="18">
                 <span class="hint">按快代理 20 req/s 留余量取 18</span></label>
-              <label class="fld"><span class="lb">单 IP token/分钟承载</span>
-                <input name="proxy_ip_capacity_tokens_per_min" type="number" min="1" placeholder="3700000">
-                <span class="hint">2Mbps ≈ 15MB/分钟 ≈ 3.7M token</span></label>
               <label class="fld"><span class="lb">每 IP 绑定账号数</span>
                 <input name="proxy_accounts_per_ip" type="number" min="0" placeholder="40">
                 <span class="hint">账号—IP 固定分组，同组整批换 IP；0 = 纯哈希分配</span></label>

@@ -1887,15 +1887,14 @@ function proxyCalcHint() {
   const f = $('proxyForm');
   if (!f) return;
   const v = n => { const el = f.elements[n]; if (!el) return 0; const x = Number(el.value); return isFinite(x) ? x : 0; };
-  const dc = v('proxy_direct_max_concurrency'), dt = v('proxy_direct_max_tokens_per_min');
-  const ic = v('proxy_ip_capacity_concurrency') || 18, it = v('proxy_ip_capacity_tokens_per_min') || 3700000;
+  const dc = v('proxy_direct_max_concurrency');
+  const ic = v('proxy_ip_capacity_concurrency') || 18;
   const max = v('proxy_max_ips');
-  // 示例：并发 40 / token 5M 时需要的 IP 数
+  // 示例：并发 40 时需要的 IP 数（只看并发，token 不再作为扩容阈值）
   const exC = Math.max(0, Math.ceil((40 - dc) / ic));
-  const exT = Math.max(0, Math.ceil((5000000 - dt) / it));
-  const ex = Math.min(max > 0 ? max : 99, Math.max(exC, exT));
+  const ex = Math.min(max > 0 ? max : 99, exC);
   const note = $('proxyCalcNote');
-  if (note) note.textContent = '示例：并发 40 / 5M token·min 时约需 ' + ex + ' 个 IP（上限 ' + (max || '不限') + '）';
+  if (note) note.textContent = '示例：并发 40 时约需 ' + ex + ' 个 IP（上限 ' + (max || '不限') + '）';
   // 开关与「启用」字段保持一致由表单统一；这里不联动改表单值。
 }
 async function loadProxy() {
@@ -2454,9 +2453,7 @@ const PROXY_MAP = {
   proxy_order_id: 'order_id', proxy_username: 'username',
   proxy_password: 'password',
   proxy_direct_max_concurrency: 'direct_max_concurrency',
-  proxy_direct_max_tokens_per_min: 'direct_max_tokens_per_min',
   proxy_ip_capacity_concurrency: 'ip_capacity_concurrency',
-  proxy_ip_capacity_tokens_per_min: 'ip_capacity_tokens_per_min',
   proxy_max_ips: 'max_ips', proxy_ttl_seconds: 'ttl_seconds',
   proxy_check_interval_seconds: 'check_interval_seconds',
   proxy_probe_url: 'probe_url', proxy_accounts_per_ip: 'accounts_per_ip',

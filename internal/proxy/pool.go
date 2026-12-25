@@ -19,8 +19,8 @@ import (
 // Pool 短效代理池管理器（Provider 无关）。
 //
 // 生命周期：
-//   - 按需弹性：每 10s 采样近 60s 的在飞并发与 token 吞吐，超过「原生直连容量」的差额
-//     才换算成需要的 IP 数；需要时一次性向 Provider 取差量 IP；TTL 用满不主动释放，
+//   - 按需弹性：每 10s 采样当前在飞并发（及近 60s token），并发超过「原生直连容量」的差额
+//     才换算成需要的 IP 数（token 只作展示统计，不作扩容阈值）；需要时一次性向 Provider 取差量 IP；TTL 用满不主动释放，
 //     到期前 10 分钟预取新 IP 做替换；
 //   - 主动验活：每 CheckInterval 调 Provider.CheckAlive（不支持时本地探测 ProbeURL），
 //     失效立即标记 invalid 不再分给请求；
@@ -203,26 +203,15 @@ func (p *Pool) neededIPs() int {
 	if !cfg.Enabled {
 		return 0
 	}
-	conc, tok := p.SnapshotLoad()
+	conc, _ := p.SnapshotLoad()
 	ipConc := cfg.IPCapacityConcurrency
 	if ipConc <= 0 {
 		ipConc = 18
-	}
-	ipTok := cfg.IPCapacityTokensPerMin
-	if ipTok <= 0 {
-		ipTok = 3_700_000
 	}
 	need := 0
 	if cfg.DirectMaxConcurrency >= 0 && conc > cfg.DirectMaxConcurrency {
 		over := conc - cfg.DirectMaxConcurrency
 		need = (over + ipConc - 1) / ipConc
-	}
-	if cfg.DirectMaxTokensPerMin >= 0 && tok > cfg.DirectMaxTokensPerMin {
-		over := tok - cfg.DirectMaxTokensPerMin
-		n := int((over + ipTok - 1) / ipTok)
-		if n > need {
-			need = n
-		}
 	}
 	if need < 0 {
 		need = 0

@@ -60,12 +60,13 @@ type Provider interface {
 // Config 代理池运行参数（热改）。
 type Config struct {
 	Enabled bool `json:"enabled"`
-	// DirectMaxConcurrency / DirectMaxTokensPerMin 原生直连容量：并发/吞吐低于该值时不取 IP。
+	// DirectMaxConcurrency 原生直连容量：在飞并发低于该值时不取 IP。
+	// DirectMaxTokensPerMin 保留兼容（不再参与扩容判定，仅配置兼容）。
 	DirectMaxConcurrency  int   `json:"direct_max_concurrency"`
-	DirectMaxTokensPerMin int64 `json:"direct_max_tokens_per_min"`
-	// IPCapacityConcurrency / IPCapacityTokensPerMin 单个代理 IP 的承载能力（用于算需要几个 IP）。
+	DirectMaxTokensPerMin int64 `json:"direct_max_tokens_per_min,omitempty"`
+	// IPCapacityConcurrency 单个代理 IP 的并发承载能力（用于算需要几个 IP）。
 	IPCapacityConcurrency  int   `json:"ip_capacity_concurrency"`
-	IPCapacityTokensPerMin int64 `json:"ip_capacity_tokens_per_min"`
+	IPCapacityTokensPerMin int64 `json:"ip_capacity_tokens_per_min,omitempty"`
 	// MaxIPs 同时在线的最大 IP 数（0 = 不限制，但供应商配额兜底）。
 	MaxIPs int `json:"max_ips"`
 	// TTLSeconds 单个 IP 预期寿命（未拿到真实到期时间时的兜底）；到 TTL-10m 预取新 IP。

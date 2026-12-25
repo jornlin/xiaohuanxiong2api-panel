@@ -85,15 +85,13 @@ func TestNeededIPsLowLoadZero(t *testing.T) {
 	}
 }
 
-// 超过直连容量：按差额计算 IP 数（并发与 token 取更大者），并受 MaxIPs 上限约束。
+// 超过直连容量：仅按并发差额计算 IP 数，并受 MaxIPs 上限约束（token 不再参与扩容）。
 func TestNeededIPsAboveDirect(t *testing.T) {
 	prov := &fakeProvider{}
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.DirectMaxConcurrency = 10
 	cfg.IPCapacityConcurrency = 18
-	cfg.DirectMaxTokensPerMin = 1_000_000
-	cfg.IPCapacityTokensPerMin = 3_700_000
 	cfg.MaxIPs = 8
 	p := newTestPool(t, cfg, prov)
 	// 并发 47：超出 37，37/18 → 3 个 IP
@@ -103,13 +101,21 @@ func TestNeededIPsAboveDirect(t *testing.T) {
 	if n := p.neededIPs(); n != 3 {
 		t.Fatalf("并发 47 应需 3 个 IP，得到 %d", n)
 	}
-	// 并发全结束，token 8M：超出 7M，7/3.7 → 2 个 IP
-	for i := 0; i < 47; i++ {
+	// 并发回落到 20：超出 10，10/18 → 1 个 IP
+	for i := 0; i < 27; i++ {
 		p.EndRequest(0)
 	}
+	if n := p.neededIPs(); n != 1 {
+		t.Fatalf("并发 20 应需 1 个 IP，得到 %d", n)
+	}
+	// 仅 token 很高、并发不高时不应扩容
+	for i := 0; i < 20; i++ {
+		p.EndRequest(0)
+	}
+	p.BeginRequest()
 	p.EndRequest(8_000_000)
-	if n := p.neededIPs(); n != 2 {
-		t.Fatalf("token 8M 应需 2 个 IP，得到 %d", n)
+	if n := p.neededIPs(); n != 0 {
+		t.Fatalf("低并发高 token 不应需要 IP，得到 %d", n)
 	}
 }
 
@@ -124,11 +130,11 @@ func TestPoolAcquireCheckAndReap(t *testing.T) {
 	cfg.IPCapacityTokensPerMin = 1
 	cfg.MaxIPs = 3
 	p := newTestPool(t, cfg, prov)
-	// 触发需要 2 个 IP
+	// 触发需要 2 个 IP（保持并发在途）
 	p.BeginRequest()
 	p.BeginRequest()
-	p.EndRequest(2)
 	p.ensureCapacity()
+	p.EndRequest(2)
 	// 等待异步 refreshValidTimes 完成（无操作）
 	time.Sleep(50 * time.Millisecond)
 	snap := p.Snapshot()
@@ -168,8 +174,8 @@ func TestCheckAliveRemovesDead(t *testing.T) {
 	cfg.IPCapacityTokensPerMin = 1
 	p := newTestPool(t, cfg, prov)
 	p.BeginRequest()
-	p.EndRequest(1)
 	p.ensureCapacity()
+	p.EndRequest(1)
 	time.Sleep(100 * time.Millisecond)
 	p.checkAlive()
 	p.mu.Lock()
@@ -241,8 +247,8 @@ func TestLifecycleLog(t *testing.T) {
 	p := NewPool(cfg, prov, dir+"/proxy.json", logPath)
 	defer p.Close()
 	p.BeginRequest()
-	p.EndRequest(1)
 	p.ensureCapacity()
+	p.EndRequest(1)
 	time.Sleep(50 * time.Millisecond)
 	p.mu.Lock()
 	addr := p.ips[0].Addr
