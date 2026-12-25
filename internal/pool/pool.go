@@ -165,7 +165,7 @@ type entry struct {
 	degradeCount  int
 	breakerStreak int
 	softStreak    int // 软限流退避档位（429/404）
-	riskStreak    int // 风控锁退避档位（200109，6h 起、封顶 12h）
+	riskStreak    int // 风控锁退避档位（200109/200114，1m 起逐级递增到 12h）
 	// deviceUntrusted 上游 trusted_device.device_bind_state=suspicious：会话绑在
 	// 另一台设备上，无自愈（bind/heartbeat 恒 400），选号直接避开，只能重登换票。
 	deviceUntrusted bool
@@ -1298,15 +1298,42 @@ func (p *Pool) CooldownSoft(uid, reason string, retryAfter time.Duration) {
 	p.saveLocked()
 }
 
-// 账号级风控锁（200109）的冷却：实测上游限制约 7 小时自动解除（文案「几小时后」），
-// 期间重试不仅无效，还会被记为新的异常调用并延长/加重风控。
-// 基数 6h（覆盖绝大部分锁期，首次命中后不会在锁期内再撞一次），反复命中指数退避到 12h。
-const (
-	riskCooldownBase = 6 * time.Hour
-	riskCooldownMax  = 12 * time.Hour
-)
+// 账号级风控锁（200109/200114）的递增冷却阶梯：首次命中只短暂隔离，避免一次
+// 上游抖动就把整池账号打进 6 小时冷却导致全池不可用；只有**连续**命中（期间没有
+// 一次成功）才逐级升级，直到 6~12h 覆盖上游较长的限制窗口。
+// 规则：同一冷却窗口内重复命中不叠加档位；冷却到期后有一次成功即由 NoteSuccess
+// 把 riskStreak 清零重新从 1 分钟起算。
+var riskCooldownLadder = []time.Duration{
+	time.Minute,      // 第 1 次
+	3 * time.Minute,  // 第 2 次
+	5 * time.Minute,  // 第 3 次
+	10 * time.Minute, // 第 4 次
+	30 * time.Minute, // 第 5 次
+	time.Hour,        // 第 6 次
+	3 * time.Hour,    // 第 7 次
+	6 * time.Hour,    // 第 8 次
+	12 * time.Hour,   // 第 9 次及以后（封顶）
+}
 
-// CooldownRisk 记录一次 200109 风控锁：长冷却，不与其他冷却叠加（取更长者）。
+func riskCooldownFor(streak int) time.Duration {
+	if streak < 1 {
+		streak = 1
+	}
+	if streak > len(riskCooldownLadder) {
+		streak = len(riskCooldownLadder)
+	}
+	return riskCooldownLadder[streak-1]
+}
+
+// RiskCooldownSteps 暴露递增冷却阶梯（面板文案/日志/测试引用）。
+func RiskCooldownSteps() []time.Duration {
+	out := make([]time.Duration, len(riskCooldownLadder))
+	copy(out, riskCooldownLadder)
+	return out
+}
+
+// CooldownRisk 记录一次风控锁（200109/200114）：按连续命中次数取递增冷却时长，
+// 不与其他冷却叠加（取更长者）。同一冷却窗口内并发/重复命中不升档。
 func (p *Pool) CooldownRisk(uid string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1315,15 +1342,12 @@ func (p *Pool) CooldownRisk(uid string) {
 		return
 	}
 	// 同一风控窗口内的并发/重复命中不叠加退避档位：一个请求换号重试或并发在途
-	// 可能在几秒内对同一个号报多次 200109，每次都 +1 会把 6h 直接推到 12h。
+	// 可能在几秒内对同一个号报多次 200109，每次都 +1 会瞬间推到最高档。
 	if time.Now().Before(e.until) && e.reason == "risk_lock" {
 		return
 	}
 	e.riskStreak++
-	d := riskCooldownBase << (e.riskStreak - 1)
-	if d <= 0 || d > riskCooldownMax {
-		d = riskCooldownMax
-	}
+	d := riskCooldownFor(e.riskStreak)
 	e.setCooldownLocked(time.Now().Add(d), "risk_lock")
 	e.errCount = 0
 	p.saveLocked()
@@ -1350,7 +1374,7 @@ func (p *Pool) NoteSuccess(uid string) {
 		persisted := e.degradeCount != 0 || e.breakerStreak != 0 || e.softStreak != 0
 		e.errCount, e.degradeCount, e.breakerStreak, e.softStreak = 0, 0, 0, 0
 		// 风控锁冷却期内并发在途的另一次成功不能把 riskStreak 清零（否则下次命中
-		// 永远只冷却 6h）；只有冷却已过期的正常成功才清档位。
+		// 永远从最低档开始）；只有冷却已过期的正常成功才清档位。
 		if e.riskStreak != 0 && (e.until.IsZero() || !time.Now().Before(e.until)) {
 			e.riskStreak = 0
 			persisted = true
@@ -1474,6 +1498,17 @@ func (p *Pool) load() {
 		if s.CreditsKnown != nil {
 			creditsKnown = *s.CreditsKnown
 		}
+		// 旧版风控冷却首次命中就是固定 6h（且可能 12h），升级到递增阶梯后把存量
+		// risk_lock 截止时刻钳到当前档位上限，避免旧状态继续把整池锁到数小时后。
+		until, riskStreak := s.Until, s.Risk
+		if s.Reason == "risk_lock" {
+			if riskStreak < 1 {
+				riskStreak = 1
+			}
+			if target := time.Now().Add(riskCooldownFor(riskStreak)); until.After(target) {
+				until = target
+			}
+		}
 		p.byUID[uid] = &entry{
 			a:                  &auth.Auth{Data: auth.Data{UID: uid}}, // placeholder，Add 时会换成完整凭证
 			credits:            s.Credits,
@@ -1485,10 +1520,10 @@ func (p *Pool) load() {
 			deviceUntrusted:    s.DeviceUntrusted,
 			preferred:          s.Preferred,
 			reason:             s.Reason,
-			until:              s.Until,
+			until:              until,
 			breakerStreak:      s.Breaker,
 			softStreak:         s.Soft,
-			riskStreak:         s.Risk,
+			riskStreak:         riskStreak,
 			degradeCount:       s.Degrade,
 			sessionDeadFails:   s.SessDead,
 			unit:               s.Unit,

@@ -1,42 +1,56 @@
 package pool
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 )
 
-// 200109 风控锁：首次冷却 6h，窗口内重复命中不叠加，过期后再次命中升到 12h 封顶。
+// 200109/200114 风控锁：递增冷却 1m→3m→5m→10m→30m→1h→3h→6h→12h，
+// 同一窗口内重复命中不叠加，连续命中才升档，成功清空档位。
 func TestCooldownRisk(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{Data: auth.Data{UID: "u-1"}})
 	uid := "u-1"
-	p.CooldownRisk(uid)
-	st, ok := p.Status(uid)
-	if !ok || !st.Cooling || st.Reason != "risk_lock" {
-		t.Fatalf("风控冷却未生效：%+v", st)
+	want := []time.Duration{time.Minute, 3 * time.Minute, 5 * time.Minute, 10 * time.Minute,
+		30 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 12 * time.Hour}
+	if steps := RiskCooldownSteps(); len(steps) != 9 || steps[0] != time.Minute || steps[8] != 12*time.Hour {
+		t.Fatalf("冷却阶梯不符：%v", steps)
 	}
-	left := time.Until(st.Until)
-	if left < 5*time.Hour || left > 6*time.Hour+time.Minute {
-		t.Fatalf("首次风控冷却应约 6h，实际剩余 %s", left)
+	for i, d := range want {
+		p.CooldownRisk(uid)
+		st, ok := p.Status(uid)
+		if !ok || !st.Cooling || st.Reason != "risk_lock" {
+			t.Fatalf("第 %d 次风控冷却未生效：%+v", i+1, st)
+		}
+		left := time.Until(st.Until)
+		if left < d-time.Minute || left > d+time.Minute {
+			t.Fatalf("第 %d 次风控冷却应约 %s，实际剩余 %s", i+1, d, left)
+		}
+		// 同一窗口内再次命中：不改到期时间、不升档。
+		until := st.Until
+		p.CooldownRisk(uid)
+		st, _ = p.Status(uid)
+		if !st.Until.Equal(until) {
+			t.Fatalf("第 %d 档窗口内重复命中不应延长冷却：%v → %v", i+1, until, st.Until)
+		}
+		// 模拟冷却过期后再次命中，进入下一档。
+		p.mu.Lock()
+		p.byUID[uid].until = time.Now().Add(-time.Second)
+		p.mu.Unlock()
 	}
-	// 同一窗口内再次命中：不改到期时间、不升档。
-	until := st.Until
-	p.CooldownRisk(uid)
-	st, _ = p.Status(uid)
-	if !st.Until.Equal(until) {
-		t.Fatalf("同一风控窗口内重复命中不应延长冷却：%v → %v", until, st.Until)
+	// 到期后一次成功：档位清零，下次重新从 1m 开始。
+	p.NoteSuccess(uid)
+	if st, _ := p.Status(uid); st.Cooling {
+		t.Fatalf("成功后不应仍在冷却：%+v", st)
 	}
-	// 模拟冷却过期后再次命中：退避到 12h 封顶。
-	p.mu.Lock()
-	p.byUID[uid].until = time.Now().Add(-time.Second)
-	p.mu.Unlock()
 	p.CooldownRisk(uid)
-	st, _ = p.Status(uid)
-	left = time.Until(st.Until)
-	if left < 11*time.Hour || left > 12*time.Hour+time.Minute {
-		t.Fatalf("第二次风控冷却应约 12h，实际剩余 %s", left)
+	st, _ := p.Status(uid)
+	if left := time.Until(st.Until); left > time.Minute+time.Minute || left < 30*time.Second {
+		t.Fatalf("成功后再次命中应回到 1m，实际剩余 %s", left)
 	}
 }
 
@@ -99,5 +113,25 @@ func TestDeviceUntrustedSkipped(t *testing.T) {
 	p.SetDeviceUntrusted("u-1", false)
 	if !p.HasHealthy("") {
 		t.Fatal("清除标记后应恢复可用")
+	}
+}
+
+// 旧版存量 risk_lock 冷却（6h 起）在启动加载时按新阶梯钳到档位上限，
+// 避免升级后旧状态继续把整池锁到数小时后。
+func TestLoadClampsLegacyRiskCooldown(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "state.json")
+	until := time.Now().Add(6 * time.Hour).Format(time.RFC3339Nano)
+	raw := `{"accounts":{"u-1":{"disabled":false,"reason":"risk_lock","until":"` + until + `","risk_streak":1,"credits":1}}}`
+	if err := os.WriteFile(fp, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := New(fp)
+	st, ok := p.Status("u-1")
+	if !ok || !st.Cooling || st.Reason != "risk_lock" {
+		t.Fatalf("加载后状态不对：%+v", st)
+	}
+	if left := time.Until(st.Until); left > 2*time.Minute || left < 30*time.Second {
+		t.Fatalf("旧 6h 冷却应钳到第 1 档(1m)，实际剩余 %s", left)
 	}
 }
