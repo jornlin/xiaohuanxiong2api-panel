@@ -1737,7 +1737,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             代理设置
           </button>
         </div>
-        <p class="proxy-desc" id="proxyDesc">低峰直连，在飞并发超过直连容量时自动提取短效 IP；到期前自动补充，失效 IP 立即摘除。</p>
+        <p class="proxy-desc" id="proxyDesc">低峰直连，在飞并发超过直连容量时自动提取短效 IP；到期淘汰后按需补新，失效 IP 立即摘除。</p>
         <div class="proxy-policy" id="proxyPolicy"></div>
         <div class="kpis k4" id="proxyStats"></div>
       </div>
@@ -2211,7 +2211,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
         </div>
 
         <div class="ps-sec">
-          <div class="ps-sec-h"><h4>生命周期与回退</h4><span class="hint">IP 到期前自动补充，用满 TTL 不提前释放</span></div>
+          <div class="ps-sec-h"><h4>生命周期与回退</h4><span class="hint">用满 TTL 不提前释放，到期淘汰后按需补新</span></div>
           <div class="grid2">
             <label class="fld"><span class="lb">IP TTL（秒）</span>
               <input name="proxy_ttl_seconds" type="number" min="60" placeholder="7200">
@@ -2220,11 +2220,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <input name="proxy_check_interval_seconds" type="number" min="0" placeholder="60">
               <span class="hint" id="proxyCheckHint">60 秒主动验活一次；0 = 关闭</span></label>
             <label class="fld"><span class="lb">代理全失效时</span>
-              <select name="proxy_fallback_direct">
-                <option value="true">回退原生直连（保可用）</option>
-                <option value="false">不回退（宁可失败也不暴露本机 IP）</option>
-              </select>
-              <span class="hint">代理暂不可用时的兜底策略</span></label>
+              <span class="hint" style="display:block;padding:7px 0">自动回退原生直连，保证请求可用</span></label>
           </div>
         </div>
       </form>

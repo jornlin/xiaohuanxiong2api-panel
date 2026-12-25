@@ -1964,7 +1964,6 @@ function renderProxyPolicy(cfg) {
     'TTL <b>' + (ttl > 0 ? fmtSec(ttl) : '默认') + '</b>',
     chk > 0 ? ('验活 <b>' + fmtSec(chk) + '</b>') : '验活 <b>关闭</b>',
     acc > 0 ? ('每 IP <b>' + acc + '</b> 账号') : '账号 <b>哈希分配</b>',
-    px.fallback_direct === false ? '失效 <b>不回退</b>' : '失效 <b>回退直连</b>',
   ];
   box.innerHTML = chips.map(c => '<span class="pchip">' + c + '</span>').join('');
 }
@@ -1988,7 +1987,7 @@ async function loadProxy() {
       tag.textContent = enabled ? '运行中' : (px.enabled ? '未生效' : '未启用');
     }
     if ($('proxyDesc')) $('proxyDesc').textContent = enabled
-      ? '低峰直连，在飞并发超过直连容量时自动提取短效 IP；到期前自动补充，失效 IP 立即摘除。'
+      ? '低峰直连，在飞并发超过直连容量时自动提取短效 IP；到期淘汰后按需补新，失效 IP 立即摘除。'
       : '未启用：全部请求走原生直连。点击右上角「代理设置」开启并填写快代理凭据。';
     const box = $('proxyStats');
     const tb = $('proxyBody');
@@ -2143,6 +2142,9 @@ async function saveProxyConfig() {
     const next = Object.assign({}, cfg, { proxy: Object.assign({}, cfg.proxy || {}, collectProxyConfig()) });
     const r = await api('config', { method: 'POST', body: JSON.stringify(next) });
     proxyConfigLoaded = false;
+    proxyCfg = next;
+    renderProxyPolicy(proxyCfg);
+    fillProxyForm(proxyCfg);
     const restart = (r.restart_required || []).filter(x => String(x).startsWith('proxy'));
     if ($('proxyCfgNote')) {
       $('proxyCfgNote').textContent = restart.length
@@ -2577,7 +2579,7 @@ const CFG_MAP = {
 // "true"/"false" 提交成 JSON 布尔——直接把字符串塞进 json 会让后端 Unmarshal 失败。
 const ARRAY_FIELDS = ['keepalive_hours'];
 const BOOL_FIELDS = ['keepalive_enabled', 'balance_refresh_enabled', 'session_sticky_enabled',
-  'proxy_enabled', 'proxy_fallback_direct'];
+  'proxy_enabled'];
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
   let o = obj;
@@ -2660,7 +2662,6 @@ const PROXY_MAP = {
   proxy_max_ips: 'max_ips', proxy_ttl_seconds: 'ttl_seconds',
   proxy_check_interval_seconds: 'check_interval_seconds',
   proxy_probe_url: 'probe_url', proxy_accounts_per_ip: 'accounts_per_ip',
-  proxy_fallback_direct: 'fallback_direct',
 };
 
 /* ── 添加账号（浏览器授权：官方页把 code 打到面板 /auth/callback，轮询收号）───── */

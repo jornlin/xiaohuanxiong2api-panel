@@ -358,17 +358,14 @@ func paceOf(c *Config) scheduler.Pace {
 // proxyConfigOf 把配置翻成 proxy.Config。
 func proxyConfigOf(c *Config) proxy.Config {
 	return proxy.Config{
-		Enabled:                c.Proxy.Enabled,
-		DirectMaxConcurrency:   c.Proxy.DirectMaxConcurrency,
-		DirectMaxTokensPerMin:  c.Proxy.DirectMaxTokensPerMin,
-		IPCapacityConcurrency:  c.Proxy.IPCapacityConcurrency,
-		IPCapacityTokensPerMin: c.Proxy.IPCapacityTokensPerMin,
-		MaxIPs:                 c.Proxy.MaxIPs,
-		TTLSeconds:             c.Proxy.TTLSeconds,
-		CheckIntervalSeconds:   c.Proxy.CheckIntervalSeconds,
-		ProbeURL:               c.Proxy.ProbeURL,
-		AccountsPerIP:          c.Proxy.AccountsPerIP,
-		FallbackDirect:         c.Proxy.FallbackDirect,
+		Enabled:               c.Proxy.Enabled,
+		DirectMaxConcurrency:  c.Proxy.DirectMaxConcurrency,
+		IPCapacityConcurrency: c.Proxy.IPCapacityConcurrency,
+		MaxIPs:                c.Proxy.MaxIPs,
+		TTLSeconds:            c.Proxy.TTLSeconds,
+		CheckIntervalSeconds:  c.Proxy.CheckIntervalSeconds,
+		ProbeURL:              c.Proxy.ProbeURL,
+		AccountsPerIP:         c.Proxy.AccountsPerIP,
 	}
 }
 

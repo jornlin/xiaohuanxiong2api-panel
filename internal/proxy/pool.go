@@ -19,9 +19,9 @@ import (
 // Pool 短效代理池管理器（Provider 无关）。
 //
 // 生命周期：
-//   - 按需弹性：每 10s 采样当前在飞并发（及近 60s token），并发超过「原生直连容量」的差额
-//     才换算成需要的 IP 数（token 只作展示统计，不作扩容阈值）；需要时一次性向 Provider 取差量 IP；TTL 用满不主动释放，
-//     到期前 10 分钟预取新 IP 做替换；
+//   - 按需弹性：并发超过「原生直连容量」的差额才换算成需要的 IP 数（只按并发判定，
+//     token 只作面板展示统计）；请求热路径跨阈值时立即异步扩容，后台每 10s 兜底复查；
+//     需要时一次性向 Provider 取差量 IP；TTL 用满不主动释放，到期后自然淘汰再按需补新；
 //   - 主动验活：每 CheckInterval 调 Provider.CheckAlive（不支持时本地探测 ProbeURL），
 //     失效立即标记 invalid 不再分给请求；
 //   - 被动兜底：请求经代理失败/风控（200109/200114）时 RecordFailure/RecordRisk 累计，
@@ -44,10 +44,16 @@ type Pool struct {
 	inflight     int
 	recentTokens []tokSample
 
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	now       func() time.Time
+	stopCh chan struct{}
+	doneCh chan struct{}
+	now    func() time.Time
+	// lastCheck 主动验活上次执行时刻（实例级，避免多实例共享全局节流）。
 	lastCheck time.Time
+	// ensureMu 串行化扩容拉取，避免 tick 与请求热路径同时触发重复取 IP。
+	ensureMu sync.Mutex
+	// ensureThrottle/lastEnsure 热路径扩容触发节流。
+	ensureThrottle sync.Mutex
+	lastEnsure     time.Time
 }
 
 type tokSample struct {
@@ -122,14 +128,13 @@ func (p *Pool) tick() {
 	if cfg.CheckIntervalSeconds > 0 && p.shouldCheck() {
 		p.checkAlive()
 	}
+
 	// 余额刷新（低频：每 10 个 tick 一次）。
 	if p.now().Unix()%100 < 10 {
 		p.refreshBalance()
 	}
 	p.save()
 }
-
-var lastCheck time.Time
 
 func (p *Pool) shouldCheck() bool {
 	p.mu.Lock()
@@ -138,10 +143,11 @@ func (p *Pool) shouldCheck() bool {
 	if cfg.CheckIntervalSeconds <= 0 || len(p.ips) == 0 {
 		return false
 	}
-	if time.Since(lastCheck) < time.Duration(cfg.CheckIntervalSeconds)*time.Second {
+	now := p.now()
+	if !p.lastCheck.IsZero() && now.Sub(p.lastCheck) < time.Duration(cfg.CheckIntervalSeconds)*time.Second {
 		return false
 	}
-	lastCheck = time.Now()
+	p.lastCheck = now
 	return true
 }
 
@@ -154,7 +160,34 @@ func (p *Pool) BeginRequest() {
 	}
 	p.loadMu.Lock()
 	p.inflight++
+	inflight := p.inflight
 	p.loadMu.Unlock()
+	// 请求热路径：并发跨过直连阈值时异步触发扩容，不必等下一轮 10s tick。
+	// ensureCapacity 内部有互斥与额度判断，重复触发无副作用；用轻量节流避免每请求都起 goroutine。
+	if inflight > p.directThreshold() && p.tryEnsure() {
+		go p.ensureCapacity()
+	}
+}
+
+// directThreshold 返回触发扩容的并发阈值（读配置副本）。
+func (p *Pool) directThreshold() int {
+	cfg := p.Config()
+	if !cfg.Enabled {
+		return 1 << 30
+	}
+	return cfg.DirectMaxConcurrency
+}
+
+// tryEnsure 对热路径扩容做 1 秒节流，返回是否允许本次触发。
+func (p *Pool) tryEnsure() bool {
+	p.ensureThrottle.Lock()
+	defer p.ensureThrottle.Unlock()
+	now := time.Now()
+	if !p.lastEnsure.IsZero() && now.Sub(p.lastEnsure) < time.Second {
+		return false
+	}
+	p.lastEnsure = now
+	return true
 }
 
 // EndRequest 记一次请求结束 + 实际 token（用于吞吐统计）。
@@ -234,9 +267,11 @@ func (p *Pool) activeCountLocked() int {
 
 func (p *Pool) ensureCapacity() {
 	cfg := p.Config()
-	if p.provider == nil {
+	if p.provider == nil || !cfg.Enabled {
 		return
 	}
+	p.ensureMu.Lock()
+	defer p.ensureMu.Unlock()
 	need := p.neededIPs()
 	p.mu.Lock()
 	have := p.activeCountLocked()
@@ -283,6 +318,7 @@ func (p *Pool) ensureCapacity() {
 	}
 	p.stats.LastAcquireAt = now
 	p.stats.LastError = ""
+	p.trimHistoryLocked()
 	p.mu.Unlock()
 	// 用供应商的真实剩余有效期修正 ExpiresAt（异步，避免阻塞）。
 	go p.refreshValidTimes(list)
@@ -358,9 +394,18 @@ func (p *Pool) checkAlive() {
 	if p.provider != nil {
 		alive, err = p.provider.CheckAlive(ctx, addrs)
 	}
-	if err != nil || alive == nil {
-		// Provider 不支持验活或失败：走本地探测兜底（ProbeURL）。
+	if err != nil {
+		// Provider 验活接口失败（网络/限频）：本轮没有可信判据，跳过摘除，
+		// 避免把整池 IP 在供应商抖动时全部误判为失效。
+		log.Printf("[proxy] 验活接口失败，跳过本轮: %v", err)
+		return
+	}
+	if alive == nil {
+		// Provider 不支持官方验活（返回 nil, nil）：走本地探测兜底（ProbeURL）。
 		alive = p.localProbe(ctx, addrs)
+		if alive == nil {
+			return
+		}
 	}
 	aliveSet := map[string]bool{}
 	for _, a := range alive {
@@ -586,6 +631,36 @@ func (p *Pool) Snapshot() map[string]any {
 		"config": p.cfg,
 		"load":   map[string]any{"concurrency": conc, "needed_ips": needed},
 	}
+}
+
+// maxHistoryIPs 限制非活跃 IP 的保留条数（生命周期日志已落盘，内存/状态无需无限增长）。
+const maxHistoryIPs = 64
+
+// trimHistoryLocked 清理最旧的已结束 IP，保留活跃 IP 与最近 maxHistoryIPs 条历史（调用方持锁）。
+func (p *Pool) trimHistoryLocked() {
+	var dead []*ProxyIP
+	for _, ip := range p.ips {
+		if ip.State != "active" || !p.now().Before(ip.ExpiresAt) {
+			dead = append(dead, ip)
+		}
+	}
+	if len(dead) <= maxHistoryIPs {
+		return
+	}
+	// 按到期时间升序，删除最旧的部分。
+	sort.Slice(dead, func(i, j int) bool { return dead[i].ExpiresAt.Before(dead[j].ExpiresAt) })
+	drop := make(map[string]bool, len(dead)-maxHistoryIPs)
+	for _, ip := range dead[:len(dead)-maxHistoryIPs] {
+		drop[ip.Addr] = true
+		delete(p.byAddr, ip.Addr)
+	}
+	kept := p.ips[:0]
+	for _, ip := range p.ips {
+		if !drop[ip.Addr] {
+			kept = append(kept, ip)
+		}
+	}
+	p.ips = kept
 }
 
 func summarizeAddrs(list []ProxyIP) string {

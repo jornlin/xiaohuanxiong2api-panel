@@ -2,9 +2,9 @@
 //
 // 设计目标（独立包，可直接迁移到其它项目）：
 //   - Provider：负责「取 IP / 验活 / 余额」的供应商适配（内置快代理私密代理实现）；
-//   - Pool：按需弹性获取 IP（并发/吞吐超阈值才取、TTL 用满不主动释放、到期前预取、
+//   - Pool：按需弹性获取 IP（并发超直连阈值才取、TTL 用满不主动释放、到期后按需补新、
 //     主动验活 + 请求失败被动摘除）、账号—IP 固定分组、详细生命周期日志与统计；
-//   - Manager：对外暴露账号路由决策（账号→代理 URL）与回退直连。
+//     无可用 IP 时返回 nil，由调用方自然走直连。
 package proxy
 
 import (
@@ -61,40 +61,32 @@ type Provider interface {
 type Config struct {
 	Enabled bool `json:"enabled"`
 	// DirectMaxConcurrency 原生直连容量：在飞并发低于该值时不取 IP。
-	// DirectMaxTokensPerMin 保留兼容（不再参与扩容判定，仅配置兼容）。
-	DirectMaxConcurrency  int   `json:"direct_max_concurrency"`
-	DirectMaxTokensPerMin int64 `json:"direct_max_tokens_per_min,omitempty"`
+	DirectMaxConcurrency int `json:"direct_max_concurrency"`
 	// IPCapacityConcurrency 单个代理 IP 的并发承载能力（用于算需要几个 IP）。
-	IPCapacityConcurrency  int   `json:"ip_capacity_concurrency"`
-	IPCapacityTokensPerMin int64 `json:"ip_capacity_tokens_per_min,omitempty"`
+	IPCapacityConcurrency int `json:"ip_capacity_concurrency"`
 	// MaxIPs 同时在线的最大 IP 数（0 = 不限制，但供应商配额兜底）。
 	MaxIPs int `json:"max_ips"`
-	// TTLSeconds 单个 IP 预期寿命（未拿到真实到期时间时的兜底）；到 TTL-10m 预取新 IP。
+	// TTLSeconds 单个 IP 预期寿命（未拿到真实到期时间时的兜底）；到期后淘汰，按需再取新 IP。
 	TTLSeconds int `json:"ttl_seconds"`
 	// CheckIntervalSeconds 主动验活间隔（0 = 关闭主动验活）。
 	CheckIntervalSeconds int `json:"check_interval_seconds"`
 	// ProbeURL 本地验活探测地址（供应商无验活接口时兜底）；空 = 不探测。
 	ProbeURL string `json:"probe_url"`
-	// AccountsPerIP 每个 IP 绑定的账号数（账号—IP 固定分组大小；0 = 不分组，按需分配）。
+	// AccountsPerIP 账号—IP 固定分组开关（>0 启用稳定分组；0 = 按账号哈希直接选 IP）。
 	AccountsPerIP int `json:"accounts_per_ip"`
-	// FallbackDirect 代理全失效时是否回退原生直连。
-	FallbackDirect bool `json:"fallback_direct"`
 }
 
-// DefaultConfig 经济模式默认：低峰直连（≤10 并发 / 1M token/min），超阈值才取 IP，
-// 单 IP 按 18 并发 / 3.7M token 估算，最多 8 个 IP，TTL 2h，每 60s 验活，40 号/IP。
+// DefaultConfig 经济模式默认：低峰直连（≤10 并发），超阈值才取 IP，
+// 单 IP 按 18 并发估算，最多 8 个 IP，TTL 2h，每 60s 验活，40 号/IP。
 func DefaultConfig() Config {
 	return Config{
-		Enabled:                false,
-		DirectMaxConcurrency:   10,
-		DirectMaxTokensPerMin:  1_000_000,
-		IPCapacityConcurrency:  18,
-		IPCapacityTokensPerMin: 3_700_000,
-		MaxIPs:                 8,
-		TTLSeconds:             7200,
-		CheckIntervalSeconds:   60,
-		AccountsPerIP:          40,
-		FallbackDirect:         true,
+		Enabled:               false,
+		DirectMaxConcurrency:  10,
+		IPCapacityConcurrency: 18,
+		MaxIPs:                8,
+		TTLSeconds:            7200,
+		CheckIntervalSeconds:  60,
+		AccountsPerIP:         40,
 	}
 }
 

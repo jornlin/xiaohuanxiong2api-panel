@@ -178,7 +178,7 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | `upstream.points_base` / `origin` / `community_base` | 内置常量 | 积分 / 主站（手机端首登奖励）/ 社区活动域（打卡挑战） |
 | `upstream.timeout_seconds` / `header_timeout_seconds` / `idle_timeout_seconds` | `120/120/300` | 短请求总超时 / 首字节超时 / 流内空闲 |
 | `upstream.user_agent` / `client_version` | 内置 | 出站 UA / `x-client-version` 指纹头（默认对齐官方桌面端 `v1.3.7`，自动带 `X-Request-Id` / `x-client-os-version`；**不发 `X-Client-Device-ID`**：本地 device_id 与上游绑定值不一致会被判 device_session_mismatch → 403 200114） |
-| `proxy.*` | 见示例 | 短效代理池（按需弹性）：`enabled`、`provider`（`kuaidaili`）、`secret_id`/`secret_key`/`order_id`、代理鉴权 `username`/`password`、直连容量 `direct_max_concurrency`、单 IP 承载 `ip_capacity_concurrency`（按并发扩容；旧 `direct_max_tokens_per_min`/`ip_capacity_tokens_per_min` 字段仅保留配置兼容、不再参与扩容）、`max_ips`、`ttl_seconds`、`check_interval_seconds`、`probe_url`、`accounts_per_ip`、`fallback_direct`。低峰走直连，超阈值才取 IP；TTL 用满不主动释放；主动验活 + 请求失败被动摘除。面板「代理池」页右上角「代理设置」打开配置弹层，保存后热生效 |
+| `proxy.*` | 见示例 | 短效代理池（按需弹性）：`enabled`、`provider`（`kuaidaili`）、`secret_id`/`secret_key`/`order_id`、代理鉴权 `username`/`password`、直连容量 `direct_max_concurrency`、单 IP 承载 `ip_capacity_concurrency`（按并发动态扩容）、`max_ips`、`ttl_seconds`、`check_interval_seconds`、`probe_url`、`accounts_per_ip`。仅按并发扩容；TTL 用满不主动释放；主动验活 + 请求失败被动摘除；无可用 IP 自动回退直连。面板「代理池」页右上角「代理设置」打开配置弹层，除切换供应商外保存后热生效 |
 | `cooldown.plan_credit` / `soft_rate` / `soft_rate_max` | `12h/10s/60s` | 额度、限流冷却与退避封顶（429 由全局闸门限速，账号冷却只做短隔离） |
 | `retry.max_rotate` / `busy_rotate` | `3` / `6` | 换号重试预算：普通错误（400/422/业务）最多尝试账号数；上游繁忙/5xx/额度/凭证失效额外换号次数 |
 | `retry.delay_ms` / `max_delay_ms` | `250` / `2000` | 换号前短退避基数与单次上限（指数增长 + ±50% 抖动） |

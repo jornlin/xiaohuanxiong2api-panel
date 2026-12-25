@@ -815,6 +815,9 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 	if title := raccoonTitle(body); title != "" {
 		chatHeaders["X-RACCOON-Title"] = title
 	}
+	// 在出站前固化本次使用的代理地址：请求途中 IP 若被风控摘除/换组，成功/失败记账
+	// 仍要落在实际出网的那个 IP 上，不能在事后重新 Pick 落到另一个 IP。
+	proxyAddr := h.cfg.Upstream.ProxyAddrFor(acct.UID)
 	rc, status, respBody, terr := h.cfg.Upstream.ChatStreamWithHeaders(acct, body, "", chatHeaders)
 	if terr != nil {
 		// 出站失败也要分类：排队/额度不是账号故障，无脑 NoteError 会把好号推进熔断
@@ -876,7 +879,7 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 		ok := serr == nil && !streamErr
 		h.noteUsage(acct.UID, peek.Model, attemptStart, ok, usg, tr)
 		if ok {
-			h.noteProxySuccess(acct.UID, usg)
+			h.noteProxySuccess(proxyAddr, usg)
 			h.bindSession(sessKey, acct.UID)
 		} else if sessKey != "" && h.cfg.Session != nil {
 			h.cfg.Session.Unbind(sessKey)
@@ -908,22 +911,20 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 		tr.ToolCalls = toolCallCount(resp)
 	}
 	h.noteUsage(acct.UID, peek.Model, attemptStart, true, usageOf(resp), tr)
-	h.noteProxySuccess(acct.UID, usageOf(resp))
+	h.noteProxySuccess(proxyAddr, usageOf(resp))
 	h.bindSession(sessKey, acct.UID)
 	writeJSON(w, http.StatusOK, resp)
 	return true, nil
 }
 
 // noteProxySuccess 记一次经代理成功（用于代理 IP 使用统计/日志）。
-func (h *Handler) noteProxySuccess(uid string, usg map[string]any) {
+// proxyAddr 是出站前固化的实际出口；空 = 本次直连，不记任何代理统计。
+func (h *Handler) noteProxySuccess(proxyAddr string, usg map[string]any) {
 	r := h.cfg.Upstream.ProxyRouter()
-	if r == nil {
+	if r == nil || proxyAddr == "" {
 		return
 	}
-	addr := h.cfg.Upstream.ProxyAddrFor(uid)
-	if addr == "" {
-		return
-	}
+	addr := proxyAddr
 	var tok int64
 	if usg != nil {
 		if tt, has := numField(usg, "total_tokens"); has {

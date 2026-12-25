@@ -40,7 +40,8 @@ func (f *fakeProvider) Fetch(ctx context.Context, n int) ([]ProxyIP, error) {
 func (f *fakeProvider) CheckAlive(ctx context.Context, addrs []string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []string
+	// 空集合以「非 nil 空切片」表达：Pool 用 nil 区分「Provider 不支持验活」。
+	out := make([]string, 0, len(addrs))
 	for _, a := range addrs {
 		if f.alive == nil || f.alive[a] {
 			out = append(out, a)
@@ -127,8 +128,6 @@ func TestPoolAcquireCheckAndReap(t *testing.T) {
 	cfg.Enabled = true
 	cfg.DirectMaxConcurrency = 0
 	cfg.IPCapacityConcurrency = 1
-	cfg.DirectMaxTokensPerMin = 0
-	cfg.IPCapacityTokensPerMin = 1
 	cfg.MaxIPs = 3
 	p := newTestPool(t, cfg, prov)
 	// 触发需要 2 个 IP（保持并发在途）
@@ -171,8 +170,6 @@ func TestCheckAliveRemovesDead(t *testing.T) {
 	cfg.Enabled = true
 	cfg.DirectMaxConcurrency = 0
 	cfg.IPCapacityConcurrency = 1
-	cfg.DirectMaxTokensPerMin = 0
-	cfg.IPCapacityTokensPerMin = 1
 	p := newTestPool(t, cfg, prov)
 	p.BeginRequest()
 	p.ensureCapacity()
@@ -181,6 +178,9 @@ func TestCheckAliveRemovesDead(t *testing.T) {
 	p.checkAlive()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(p.ips) == 0 {
+		t.Fatal("应存在已获取 IP")
+	}
 	for _, ip := range p.ips {
 		if ip.State == "active" {
 			t.Fatalf("验活失败仍 active: %s", ip.Addr)
@@ -243,8 +243,6 @@ func TestLifecycleLog(t *testing.T) {
 	cfg.Enabled = true
 	cfg.DirectMaxConcurrency = 0
 	cfg.IPCapacityConcurrency = 1
-	cfg.DirectMaxTokensPerMin = 0
-	cfg.IPCapacityTokensPerMin = 1
 	p := NewPool(cfg, prov, dir+"/proxy.json", logPath)
 	defer p.Close()
 	p.BeginRequest()

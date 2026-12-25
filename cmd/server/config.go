@@ -101,18 +101,15 @@ type Config struct {
 		// Username/Password 代理鉴权（私密代理默认用户名密码；也可留空用 IP 白名单）。
 		Username string `json:"username"`
 		Password string `json:"password"`
-		// DirectMaxConcurrency / DirectMaxTokensPerMin 原生直连容量：低于该值不取 IP。
-		DirectMaxConcurrency  int   `json:"direct_max_concurrency"`
-		DirectMaxTokensPerMin int64 `json:"direct_max_tokens_per_min"`
-		// IPCapacityConcurrency / IPCapacityTokensPerMin 单个代理 IP 承载能力。
-		IPCapacityConcurrency  int    `json:"ip_capacity_concurrency"`
-		IPCapacityTokensPerMin int64  `json:"ip_capacity_tokens_per_min"`
-		MaxIPs                 int    `json:"max_ips"`
-		TTLSeconds             int    `json:"ttl_seconds"`
-		CheckIntervalSeconds   int    `json:"check_interval_seconds"`
-		ProbeURL               string `json:"probe_url"`
-		AccountsPerIP          int    `json:"accounts_per_ip"`
-		FallbackDirect         bool   `json:"fallback_direct"`
+		// DirectMaxConcurrency 原生直连容量：在飞并发低于该值时不取 IP。
+		DirectMaxConcurrency int `json:"direct_max_concurrency"`
+		// IPCapacityConcurrency 单个代理 IP 承载能力。
+		IPCapacityConcurrency int    `json:"ip_capacity_concurrency"`
+		MaxIPs                int    `json:"max_ips"`
+		TTLSeconds            int    `json:"ttl_seconds"`
+		CheckIntervalSeconds  int    `json:"check_interval_seconds"`
+		ProbeURL              string `json:"probe_url"`
+		AccountsPerIP         int    `json:"accounts_per_ip"`
 	} `json:"proxy"`
 
 	// Retry 上游失败后的本地换号重试策略：
@@ -247,14 +244,11 @@ func Default() *Config {
 	c.Logging.RequestClientInfo = true
 	c.Proxy.Provider = "kuaidaili"
 	c.Proxy.DirectMaxConcurrency = 10
-	c.Proxy.DirectMaxTokensPerMin = 1_000_000
 	c.Proxy.IPCapacityConcurrency = 18
-	c.Proxy.IPCapacityTokensPerMin = 3_700_000
 	c.Proxy.MaxIPs = 8
 	c.Proxy.TTLSeconds = 7200
 	c.Proxy.CheckIntervalSeconds = 60
 	c.Proxy.AccountsPerIP = 40
-	c.Proxy.FallbackDirect = true
 	return c
 }
 
@@ -473,14 +467,8 @@ func (c *Config) normalize() error {
 	if c.Proxy.DirectMaxConcurrency < 0 {
 		c.Proxy.DirectMaxConcurrency = 0
 	}
-	if c.Proxy.DirectMaxTokensPerMin < 0 {
-		c.Proxy.DirectMaxTokensPerMin = 0
-	}
 	if c.Proxy.IPCapacityConcurrency <= 0 {
 		c.Proxy.IPCapacityConcurrency = 18
-	}
-	if c.Proxy.IPCapacityTokensPerMin <= 0 {
-		c.Proxy.IPCapacityTokensPerMin = 3_700_000
 	}
 	if c.Proxy.TTLSeconds <= 0 {
 		c.Proxy.TTLSeconds = 7200

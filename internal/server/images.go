@@ -99,6 +99,10 @@ func (h *Handler) imagesEdits(w http.ResponseWriter, r *http.Request) {
 
 // runImage 是两条入口共用的轮转主体：选号 → 出站 → 分类记账 → 写响应。
 func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byte, model, contentType string) {
+	if h.cfg.ProxyPool != nil {
+		h.cfg.ProxyPool.BeginRequest()
+		defer h.cfg.ProxyPool.EndRequest(0)
+	}
 	tried := map[string]bool{}
 	var lastErr error
 	// 请求记录（面板运行日志 / 请求表）与 chat 同一套 reqTrace：模型名写进 trace，
@@ -132,6 +136,7 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 
 		// 出站、记账、释放都在这个闭包里完成：release 用 defer，panic 也不会漏在途名额
 		// （与 chat 的 attempt 同一写法——顺序 release 遇到 panic 会把名额永久占住）。
+		proxyAddr := h.cfg.Upstream.ProxyAddrFor(acct.UID)
 		var out []byte
 		var err error
 		func() {
@@ -171,6 +176,7 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 		}
 		tr.finishAttempt(nil)
 		h.cfg.Pool.NoteSuccess(acct.UID)
+		h.noteProxySuccess(proxyAddr, nil)
 		h.noteImageUsage(acct.UID, model, started, true, out)
 		if tr != nil {
 			if tr.TTFBMs == 0 {
