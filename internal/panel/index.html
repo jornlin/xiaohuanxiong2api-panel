@@ -1573,63 +1573,6 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
         </div>
 
         <div class="box">
-          <header><h3>短效代理池（按需弹性）</h3></header>
-          <div class="pad">
-            <div class="grid3">
-              <label class="fld"><span class="lb">启用代理池</span>
-                <select name="proxy_enabled"><option value="true">开</option><option value="false">关</option></select>
-                <span class="hint">低峰直连；并发/吞吐超阈值才向供应商取 IP</span></label>
-              <label class="fld"><span class="lb">供应商</span>
-                <select name="proxy_provider"><option value="kuaidaili">快代理私密代理</option><option value="none">无</option></select></label>
-              <label class="fld"><span class="lb">每 IP 绑定账号数</span>
-                <input name="proxy_accounts_per_ip" type="number" min="0" placeholder="40">
-                <span class="hint">账号—IP 固定分组，同组整批换 IP；0 = 按哈希分配</span></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">快代理 secret_id</span>
-                <input name="proxy_secret_id" autocomplete="off"></label>
-              <label class="fld"><span class="lb">secret_key</span>
-                <input name="proxy_secret_key" type="password" autocomplete="off"></label>
-              <label class="fld"><span class="lb">订单号（可选）</span>
-                <input name="proxy_order_id" autocomplete="off"></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">代理用户名</span>
-                <input name="proxy_username" autocomplete="off"></label>
-              <label class="fld"><span class="lb">代理密码</span>
-                <input name="proxy_password" type="password" autocomplete="off"></label>
-              <label class="fld"><span class="lb">探测地址（无官方验活时兜底）</span>
-                <input name="proxy_probe_url" placeholder="https://xiaohuanxiong.com/api/web/llm/v2/model_catalog"></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">直连容量·并发</span>
-                <input name="proxy_direct_max_concurrency" type="number" min="0" placeholder="10">
-                <span class="hint">在飞并发 ≤ 该值时不取 IP</span></label>
-              <label class="fld"><span class="lb">直连容量·token/分钟</span>
-                <input name="proxy_direct_max_tokens_per_min" type="number" min="0" placeholder="1000000"></label>
-              <label class="fld"><span class="lb">单 IP 承载·并发</span>
-                <input name="proxy_ip_capacity_concurrency" type="number" min="1" placeholder="18"></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">单 IP 承载·token/分钟</span>
-                <input name="proxy_ip_capacity_tokens_per_min" type="number" min="1" placeholder="3700000"></label>
-              <label class="fld"><span class="lb">最大 IP 数</span>
-                <input name="proxy_max_ips" type="number" min="0" placeholder="8"></label>
-              <label class="fld"><span class="lb">IP TTL（秒）</span>
-                <input name="proxy_ttl_seconds" type="number" min="60" placeholder="7200">
-                <span class="hint">用满不提前释放；到期前 10 分钟补新 IP</span></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">主动验活间隔（秒）</span>
-                <input name="proxy_check_interval_seconds" type="number" min="0" placeholder="60">
-                <span class="hint">0 = 关闭主动验活</span></label>
-              <label class="fld"><span class="lb">代理全失效回退直连</span>
-                <select name="proxy_fallback_direct"><option value="true">是</option><option value="false">否</option></select></label>
-            </div>
-          </div>
-        </div>
-
-        <div class="box">
           <header><h3>日志</h3></header>
           <div class="pad">
             <div class="switch"><span class="lb">记录调用来源（客户端 IP / User-Agent）</span>
@@ -1721,6 +1664,65 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 
     <!-- 日志 -->
     <section class="view" id="view-proxy" hidden>
+              <form id="proxyForm">
+        <div class="box">
+          <header><h3>短效代理池配置（按需弹性）</h3><span class="grow"></span><span class="note" id="proxyCfgNote"></span><button type="submit" class="xs" id="btnProxySave">保存配置</button></header>
+          <div class="pad">
+            <div class="grid3">
+              <label class="fld"><span class="lb">启用代理池</span>
+                <select name="proxy_enabled"><option value="true">开</option><option value="false">关</option></select>
+                <span class="hint">低峰直连；并发/吞吐超阈值才向供应商取 IP</span></label>
+              <label class="fld"><span class="lb">供应商</span>
+                <select name="proxy_provider"><option value="kuaidaili">快代理私密代理</option><option value="none">无</option></select></label>
+              <label class="fld"><span class="lb">每 IP 绑定账号数</span>
+                <input name="proxy_accounts_per_ip" type="number" min="0" placeholder="40">
+                <span class="hint">账号—IP 固定分组，同组整批换 IP；0 = 按哈希分配</span></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">快代理 secret_id</span>
+                <input name="proxy_secret_id" autocomplete="off"></label>
+              <label class="fld"><span class="lb">secret_key</span>
+                <input name="proxy_secret_key" type="password" autocomplete="off"></label>
+              <label class="fld"><span class="lb">订单号（可选）</span>
+                <input name="proxy_order_id" autocomplete="off"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">代理用户名</span>
+                <input name="proxy_username" autocomplete="off"></label>
+              <label class="fld"><span class="lb">代理密码</span>
+                <input name="proxy_password" type="password" autocomplete="off"></label>
+              <label class="fld"><span class="lb">探测地址（无官方验活时兜底）</span>
+                <input name="proxy_probe_url" placeholder="https://xiaohuanxiong.com/api/web/llm/v2/model_catalog"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">直连容量·并发</span>
+                <input name="proxy_direct_max_concurrency" type="number" min="0" placeholder="10">
+                <span class="hint">在飞并发 ≤ 该值时不取 IP</span></label>
+              <label class="fld"><span class="lb">直连容量·token/分钟</span>
+                <input name="proxy_direct_max_tokens_per_min" type="number" min="0" placeholder="1000000"></label>
+              <label class="fld"><span class="lb">单 IP 承载·并发</span>
+                <input name="proxy_ip_capacity_concurrency" type="number" min="1" placeholder="18"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">单 IP 承载·token/分钟</span>
+                <input name="proxy_ip_capacity_tokens_per_min" type="number" min="1" placeholder="3700000"></label>
+              <label class="fld"><span class="lb">最大 IP 数</span>
+                <input name="proxy_max_ips" type="number" min="0" placeholder="8"></label>
+              <label class="fld"><span class="lb">IP TTL（秒）</span>
+                <input name="proxy_ttl_seconds" type="number" min="60" placeholder="7200">
+                <span class="hint">用满不提前释放；到期前 10 分钟补新 IP</span></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">主动验活间隔（秒）</span>
+                <input name="proxy_check_interval_seconds" type="number" min="0" placeholder="60">
+                <span class="hint">0 = 关闭主动验活</span></label>
+              <label class="fld"><span class="lb">代理全失效回退直连</span>
+                <select name="proxy_fallback_direct"><option value="true">是</option><option value="false">否</option></select></label>
+            </div>
+          </div>
+              </div>
+      </form>
+
       <div class="box">
         <header><h3>代理池状态</h3><span class="grow"></span><span class="note" id="proxyNote">—</span>
           <button class="xs" id="btnProxyReload">刷新</button></header>

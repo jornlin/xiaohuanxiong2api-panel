@@ -1873,14 +1873,20 @@ let logsBusy = false;
 let logsTick = 0;
 // loadLogs(withRequests=false) 只刷运行日志文本，不碰请求记录。
 // 后台轮询走这条：请求记录是归档全量读，没必要每 5 秒拉一次。
+let proxyConfigLoaded = false;
 async function loadProxy() {
   try {
+    if (!proxyConfigLoaded) {
+      const cd = await api('config');
+      fillProxyForm(cd.config || {});
+      proxyConfigLoaded = true;
+    }
     const d = await api('proxy/status');
     const box = $('proxyStats');
     const tb = $('proxyBody');
     if (!d.enabled) {
       if (box) box.innerHTML = '';
-      if (tb) tb.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="big">代理池未启用</div>在「配置 → 短效代理池」中开启并填写快代理参数后保存即可</div></td></tr>';
+      if (tb) tb.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="big">代理池未启用</div>在上方「短效代理池配置」开启并填写快代理参数后保存即可</div></td></tr>';
       if ($('proxyNote')) $('proxyNote').textContent = '未启用';
       return;
     }
@@ -2331,19 +2337,6 @@ const CFG_MAP = {
   // 上游基址（留空 = 内置：推理 xiaohuanxiong.com/api/web/llm/v2 / 鉴权 …/auth/v1 / 积分 …/points/v1）
   llm_base: ['upstream', 'llm_base'], auth_base: ['upstream', 'auth_base'],
   points_base: ['upstream', 'points_base'], origin: ['upstream', 'origin'],
-  // 短效代理池
-  proxy_enabled: ['proxy', 'enabled'], proxy_provider: ['proxy', 'provider'],
-  proxy_secret_id: ['proxy', 'secret_id'], proxy_secret_key: ['proxy', 'secret_key'],
-  proxy_order_id: ['proxy', 'order_id'], proxy_username: ['proxy', 'username'],
-  proxy_password: ['proxy', 'password'],
-  proxy_direct_max_concurrency: ['proxy', 'direct_max_concurrency'],
-  proxy_direct_max_tokens_per_min: ['proxy', 'direct_max_tokens_per_min'],
-  proxy_ip_capacity_concurrency: ['proxy', 'ip_capacity_concurrency'],
-  proxy_ip_capacity_tokens_per_min: ['proxy', 'ip_capacity_tokens_per_min'],
-  proxy_max_ips: ['proxy', 'max_ips'], proxy_ttl_seconds: ['proxy', 'ttl_seconds'],
-  proxy_check_interval_seconds: ['proxy', 'check_interval_seconds'],
-  proxy_probe_url: ['proxy', 'probe_url'], proxy_accounts_per_ip: ['proxy', 'accounts_per_ip'],
-  proxy_fallback_direct: ['proxy', 'fallback_direct'],
 };
 // ARRAY_FIELDS 逗号分隔提交成 JSON 数组（后端是 []int）；BOOL_FIELDS 用 select 的
 // "true"/"false" 提交成 JSON 布尔——直接把字符串塞进 json 会让后端 Unmarshal 失败。
@@ -2419,6 +2412,67 @@ function collectConfig() {
     }
   }
   return cfgLoaded;
+}
+
+// 代理池配置字段（在「代理池」页独立保存，只合并 proxy 段，不碰其它配置）
+const PROXY_MAP = {
+  proxy_enabled: 'enabled', proxy_provider: 'provider',
+  proxy_secret_id: 'secret_id', proxy_secret_key: 'secret_key',
+  proxy_order_id: 'order_id', proxy_username: 'username',
+  proxy_password: 'password',
+  proxy_direct_max_concurrency: 'direct_max_concurrency',
+  proxy_direct_max_tokens_per_min: 'direct_max_tokens_per_min',
+  proxy_ip_capacity_concurrency: 'ip_capacity_concurrency',
+  proxy_ip_capacity_tokens_per_min: 'ip_capacity_tokens_per_min',
+  proxy_max_ips: 'max_ips', proxy_ttl_seconds: 'ttl_seconds',
+  proxy_check_interval_seconds: 'check_interval_seconds',
+  proxy_probe_url: 'probe_url', proxy_accounts_per_ip: 'accounts_per_ip',
+  proxy_fallback_direct: 'fallback_direct',
+};
+
+// 代理池配置表单：从 config.proxy 填充 / 回填提交对象（只动 proxy 段）。
+function fillProxyForm(cfg) {
+  const f = $('proxyForm');
+  if (!f) return;
+  const px = (cfg && cfg.proxy) || {};
+  for (const [name, prop] of Object.entries(PROXY_MAP)) {
+    const el = f.elements[name];
+    if (!el) continue;
+    const v = px[prop];
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (BOOL_FIELDS.includes(name)) el.value = v ? 'true' : 'false';
+    else el.value = v == null ? '' : v;
+  }
+}
+function collectProxyConfig() {
+  const f = $('proxyForm');
+  const out = {};
+  for (const [name, prop] of Object.entries(PROXY_MAP)) {
+    const el = f.elements[name];
+    if (!el) continue;
+    if (el.type === 'checkbox') { out[prop] = !!el.checked; continue; }
+    const raw = el.value.trim();
+    if (raw === '') { out[prop] = ''; continue; }
+    if (BOOL_FIELDS.includes(name)) out[prop] = raw === 'true';
+    else if (el.type === 'number') out[prop] = Number(raw);
+    else out[prop] = raw;
+  }
+  return out;
+}
+async function saveProxyConfig() {
+  const btn = $('btnProxySave');
+  if (btn) btn.disabled = true;
+  try {
+    const d = await api('config');
+    const cfg = d.config || {};
+    const next = Object.assign({}, cfg, { proxy: Object.assign({}, cfg.proxy || {}, collectProxyConfig()) });
+    const r = await api('config', { method: 'POST', body: JSON.stringify(next) });
+    if ($('proxyCfgNote')) $('proxyCfgNote').textContent = (r.restart_required && r.restart_required.length)
+      ? ('已保存（需重启：' + r.restart_required.join('、') + '）') : '已保存，热生效';
+    toast('代理池配置已保存', 'ok');
+    loadProxy();
+  } catch (e) { toast('保存失败：' + e.message, 'err'); }
+  finally { if (btn) btn.disabled = false; }
 }
 
 /* ── 添加账号（浏览器授权：官方页把 code 打到面板 /auth/callback，轮询收号）───── */
@@ -4526,6 +4580,7 @@ function grantsMsg(gs) {
   });
   $('btnCfgReload').onclick = loadConfig;
   const prb = $('btnProxyReload'); if (prb) prb.onclick = loadProxy;
+  const pf = $('proxyForm'); if (pf) pf.addEventListener('submit', ev => { ev.preventDefault(); saveProxyConfig(); });
   $('cfgForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     if (DURATION_FIELDS.some(n => $('cfgForm').elements[n].classList.contains('invalid'))) {
