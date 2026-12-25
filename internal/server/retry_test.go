@@ -267,4 +267,8 @@ func TestRaccoonChatHeaders(t *testing.T) {
 	if title := raccoonTitle(b); title != "你好 请介绍一下" {
 		t.Fatalf("title = %q", title)
 	}
+	// 多行/控制字符必须被压成空格：HTTP 头值含 \r\n 会让 http.Client 直接报错。
+	if title := raccoonTitle([]byte(`{"messages":[{"role":"user","content":"第一行\n第二行\t\u0000 结束"}]}`)); title != "第一行 第二行 结束" {
+		t.Fatalf("换行标题未清洗: %q", title)
+	}
 }

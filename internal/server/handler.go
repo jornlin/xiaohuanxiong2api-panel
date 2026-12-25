@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/auth"
 	"github.com/misakano7545/xiaohuanxiong2api-panel/internal/httpauth"
@@ -983,6 +984,8 @@ func raccoonTurnID(uid, sessKey string, body []byte) string {
 }
 
 // raccoonTitle 会话标题：取首条 user 消息截断 40 字符（官方是会话名）。
+// 必须清洗控制字符/换行：HTTP 头值不能含 \r\n 等控制字符，否则 Go 的 http.Client
+// 直接报 invalid header field value，整条请求 9 次尝试全部 502。
 func raccoonTitle(body []byte) string {
 	var obj struct {
 		Messages []struct {
@@ -998,14 +1001,28 @@ func raccoonTitle(body []byte) string {
 			continue
 		}
 		var s string
-		if json.Unmarshal(m.Content, &s) == nil {
-			s = strings.TrimSpace(s)
-			r := []rune(s)
-			if len(r) > 40 {
-				r = r[:40]
-			}
-			return strings.TrimSpace(string(r))
+		if json.Unmarshal(m.Content, &s) != nil {
+			continue
 		}
+		var b strings.Builder
+		space := false
+		n := 0
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+				space = true
+				continue
+			}
+			if space && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			space = false
+			b.WriteRune(r)
+			n++
+			if n >= 40 {
+				break
+			}
+		}
+		return strings.TrimSpace(b.String())
 	}
 	return ""
 }
