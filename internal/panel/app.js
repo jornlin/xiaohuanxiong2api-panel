@@ -485,6 +485,43 @@ function ago(t) {
   return h < 24 ? h + ' 小时前' : Math.floor(h / 24) + ' 天前';
 }
 
+// leftDur 把剩余毫秒格式化成「1 小时 12 分 / 8 分 / 42 秒」；<=0 返回空串。
+function leftDur(ms) {
+  if (!ms || ms <= 0) return '';
+  const s = Math.ceil(ms / 1000);
+  if (s < 60) return s + ' 秒';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + ' 分' + (s % 60 ? ' ' + (s % 60) + ' 秒' : '');
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return h + ' 小时' + (rm ? ' ' + rm + ' 分' : '');
+}
+// coolUntilText 冷却截止时刻的本地时间「HH:MM」（当天不写日期，否则写 MM-DD HH:MM）。
+function coolUntilText(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return '';
+  const now = new Date();
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return hm;
+  return String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + hm;
+}
+// coolInfo 把帐号冷却信息拼成一行：原因 + 剩余时长 + 解除时刻 + 连续风控档位。
+function coolInfo(a) {
+  if (!a.cooling) return '';
+  const parts = [];
+  if (a.reason) parts.push(a.reason);
+  const ms = a.until ? (new Date(a.until).getTime() - Date.now()) : 0;
+  if (ms > 0) {
+    parts.push('剩余 ' + leftDur(ms));
+    parts.push(coolUntilText(a.until) + ' 解除');
+  }
+  if (typeof a.risk_streak === 'number' && a.risk_streak > 0 && a.reason === 'risk_lock') {
+    parts.push('连续风控第 ' + a.risk_streak + ' 档');
+  }
+  return parts.join(' · ');
+}
+
 // uid → 任务状态。只在用户点「新手任务」后填充（只读 GET，零额度消耗）。
 let taskState = {};
 
@@ -658,7 +695,12 @@ function renderAccounts(list) {
     const st = [];
     if (a.disabled) st.push(tag('bad', '已禁用', a.reason || ''));
     else if (a.device_untrusted) st.push(tag('bad', '设备异常', '上游 trusted_device=suspicious（device_session_mismatch），需网页端重新登录后重新导入'));
-    else if (a.cooling) st.push(tag('warn', '冷却中', a.reason));
+    else if (a.cooling) {
+      const left = leftDur(a.until ? new Date(a.until).getTime() - Date.now() : 0);
+      const ended = a.until && new Date(a.until).getTime() <= Date.now();
+      st.push(tag('warn', (left ? '冷却 ' + left : (ended ? '冷却到期' : '冷却中')), coolInfo(a)));
+      if (a.until && !ended) st.push(tag('mute', coolUntilText(a.until) + ' 解除', coolInfo(a)));
+    }
     else st.push(tag('ok', '可用'));
     if (a.preferred) st.push(tag('accent', '优先消耗', '已标记「优先消耗」：新请求优先打到这些账号，直到它们不可用或积分耗尽'));
     // 今日每日积分领取状态：来自 setting_info.daily_point_claim（余额刷新时更新，claims_at 当天有效）。

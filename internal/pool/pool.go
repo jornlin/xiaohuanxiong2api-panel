@@ -105,6 +105,8 @@ type Status struct {
 	Disabled      bool      `json:"disabled"`
 	// DeviceUntrusted 上游 trusted_device=suspicious（device_session_mismatch，无自愈）：选号跳过。
 	DeviceUntrusted bool `json:"device_untrusted,omitempty"`
+	// RiskStreak 连续风控命中档位（200109/200114 递增冷却第几档，0 = 无）。
+	RiskStreak int `json:"risk_streak,omitempty"`
 	// Preferred 手动把该号标成「优先消耗」：始终优先于每日积分/快过期/权重策略被选中，
 	// 用于尽快把指定账号的积分花完。持久化在 state.json；优先级最高（禁/冷却/在途满仍然跳过），
 	// 且压过会话粘性（见 handler.acquireAccount）。
@@ -1465,6 +1467,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Reason:             e.reason,
 		Disabled:           e.disabled,
 		DeviceUntrusted:    e.deviceUntrusted,
+		RiskStreak:         e.riskStreak,
 		Preferred:          e.preferred,
 		ErrCount:           e.errCount,
 		Degraded:           e.degradeCount,
