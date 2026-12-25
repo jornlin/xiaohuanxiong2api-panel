@@ -2230,6 +2230,7 @@ const CFG_MAP = {
   max_in_flight: ['pool', 'max_in_flight'], idle_weight_per_hour: ['pool', 'idle_weight_per_hour'],
   idle_weight_max: ['pool', 'idle_weight_max'], expiring_soon: ['pool', 'expiring_soon'],
   prefer_daily_quota: ['pool', 'prefer_daily_quota'], daily_tail_points: ['pool', 'daily_tail_points'],
+  max_tokens_per_min: ['pool', 'max_tokens_per_min'],
   // 日志
   request_client_info: ['logging', 'request_client_info'],
   // 会话粘性 / 提示词 / 上游

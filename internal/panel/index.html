@@ -1481,6 +1481,9 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <label class="fld"><span class="lb">快过期优先窗口</span>
                 <input name="expiring_soon" placeholder="168h">
                 <span class="hint">窗口内到期的积分优先消耗；留空 = 禁用</span></label>
+              <label class="fld"><span class="lb">单号 token 预算（每分钟）</span>
+                <input name="max_tokens_per_min" type="number" min="0" placeholder="150000">
+                <span class="hint">单账号每分钟 token 吞吐上限，超预算的号暂时不参选（全池超预算软回退）；0 = 关闭。用于降低 200109 风控</span></label>
             </div>
             <div class="grid3" style="margin-top:10px">
               <label class="fld"><span class="lb">每日赠送积分优先</span>
@@ -1546,9 +1549,9 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
                 <input name="idle_timeout_seconds" type="number" min="1" placeholder="300">
                 <span class="hint">上游既不吐数据也不断连时掐掉</span></label>
               <label class="fld"><span class="lb">User-Agent 覆盖</span>
-                <input name="user_agent" placeholder="（留空用 xhx2api-panel）"></label>
+                <input name="user_agent" placeholder="（留空用 AsyncOpenAI/Python 2.8.0）"></label>
               <label class="fld"><span class="lb">客户端版本覆盖</span>
-                <input name="client_version" placeholder="（留空用 v1.1.0）">
+                <input name="client_version" placeholder="（留空用 v1.3.7）">
                 <span class="hint">出站 x-client-version 指纹头；官方升版本后改这里即可</span></label>
             </div>
             <div class="grid3">
