@@ -53,6 +53,9 @@ func (f *fakeProvider) ValidSeconds(ctx context.Context, addrs []string) (map[st
 	return nil, nil
 }
 func (f *fakeProvider) Balance(ctx context.Context) (int, error) { return f.balance, nil }
+func (f *fakeProvider) BalanceDetail(ctx context.Context) (BalanceInfo, error) {
+	return BalanceInfo{Remain: f.balance, Fetch: f.balance}, nil
+}
 
 func itoa(n int) string {
 	if n == 0 {
@@ -207,7 +210,7 @@ func TestKuaidailiProvider(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":0,"msg":"","data":{"1.2.3.4:1001":5400}}`))
 	})
 	mux.HandleFunc("/api/getipbalance", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"code":0,"msg":"","data":{"balance":88}}`))
+		_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"balance":88,"fetch_balance":120}}`))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -231,6 +234,10 @@ func TestKuaidailiProvider(t *testing.T) {
 	bal, err := kp.Balance(context.Background())
 	if err != nil || bal != 88 {
 		t.Fatalf("Balance = %d, %v", bal, err)
+	}
+	bi, err := kp.BalanceDetail(context.Background())
+	if err != nil || bi.Remain != 88 || bi.Fetch != 120 {
+		t.Fatalf("BalanceDetail = %+v, %v", bi, err)
 	}
 }
 

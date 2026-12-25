@@ -305,17 +305,30 @@ func (p *KuaidailiProvider) ValidSeconds(ctx context.Context, addrs []string) (m
 
 // Balance 按量付费订单剩余可提取 IP 数：GET /api/getipbalance。
 func (p *KuaidailiProvider) Balance(ctx context.Context) (int, error) {
+	b, err := p.BalanceDetail(ctx)
+	if err != nil {
+		return -1, err
+	}
+	return b.Remain, nil
+}
+
+// BalanceDetail 快代理 getipbalance 完整响应：
+// balance = 剩余去重量（按量付费为当前剩余，集中提取型为今日剩余）；
+// fetch_balance = 剩余提取量（重复 IP 只计提取量，两个余额任一耗尽即不能继续提取）。
+// 字段缺失时对应值返回 -1（表示供应商未返回，不是 0）。
+func (p *KuaidailiProvider) BalanceDetail(ctx context.Context) (BalanceInfo, error) {
+	info := BalanceInfo{Remain: -1, Fetch: -1}
 	q := url.Values{}
 	if err := p.authParams(ctx, q); err != nil {
-		return -1, err
+		return info, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.endpoint()+"/api/getipbalance?"+q.Encode(), nil)
 	if err != nil {
-		return -1, err
+		return info, err
 	}
 	resp, err := p.client().Do(req)
 	if err != nil {
-		return -1, err
+		return info, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -323,23 +336,32 @@ func (p *KuaidailiProvider) Balance(ctx context.Context) (int, error) {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 		Data struct {
-			Balance any `json:"balance"`
+			Balance      any `json:"balance"`
+			FetchBalance any `json:"fetch_balance"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return -1, err
+		return info, err
 	}
 	if out.Code != 0 {
-		return -1, fmt.Errorf("kuaidaili getipbalance 失败 code=%d: %s", out.Code, out.Msg)
+		return info, fmt.Errorf("kuaidaili getipbalance 失败 code=%d: %s", out.Code, out.Msg)
 	}
-	switch x := out.Data.Balance.(type) {
+	info.Remain = intAny(out.Data.Balance, -1)
+	info.Fetch = intAny(out.Data.FetchBalance, -1)
+	return info, nil
+}
+
+// intAny 兼容快代理把数值返回成 number 或 string 两种形态。
+func intAny(v any, fallback int) int {
+	switch x := v.(type) {
 	case float64:
-		return int(x), nil
+		return int(x)
 	case string:
-		n, _ := strconv.Atoi(x)
-		return n, nil
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
+			return n
+		}
 	}
-	return -1, nil
+	return fallback
 }
 
 func truncate(s string, n int) string {

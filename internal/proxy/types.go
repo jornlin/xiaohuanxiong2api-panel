@@ -42,6 +42,13 @@ type ProxyIP struct {
 	OrderLeft int `json:"order_left,omitempty"`
 }
 
+// BalanceInfo 供应商余额快照（按量付费订单）。
+// Remain 剩余去重量，Fetch 剩余提取量；任一耗尽都不能继续提取（不支持时为 -1）。
+type BalanceInfo struct {
+	Remain int `json:"remain"`
+	Fetch  int `json:"fetch"`
+}
+
 // Provider 代理供应商适配接口。实现必须并发安全。
 type Provider interface {
 	// Name 供应商名（kuaidaili / generic ...）。
@@ -55,6 +62,8 @@ type Provider interface {
 	ValidSeconds(ctx context.Context, addrs []string) (map[string]int64, error)
 	// Balance 剩余可提取 IP 数（按量付费）；不支持返回 -1, nil。
 	Balance(ctx context.Context) (int, error)
+	// BalanceDetail 完整余额（去重量 + 提取量）；不支持返回 -1 字段。
+	BalanceDetail(ctx context.Context) (BalanceInfo, error)
 }
 
 // Config 代理池运行参数（热改）。
@@ -100,5 +109,8 @@ type Stats struct {
 	TotalRisk     int64     `json:"total_risk_locks"`
 	LastAcquireAt time.Time `json:"last_acquire_at,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
-	Balance       int       `json:"balance"` // -1 = 未知
+	Balance       int       `json:"balance"`       // 剩余去重量，-1 = 未知
+	FetchBalance  int       `json:"fetch_balance"` // 剩余提取量，-1 = 未知
+	BalanceAt     time.Time `json:"balance_at,omitempty"`
+	BalanceError  string    `json:"balance_error,omitempty"`
 }

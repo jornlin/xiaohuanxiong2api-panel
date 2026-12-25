@@ -70,6 +70,7 @@ func NewPool(cfg Config, provider Provider, stateFp, logPath string) *Pool {
 		now: time.Now,
 	}
 	p.stats.Balance = -1
+	p.stats.FetchBalance = -1
 	p.load()
 	go p.loop()
 	return p
@@ -88,9 +89,14 @@ func (p *Pool) Close() {
 
 // ApplyConfig 热改配置（Enabled / 阈值 / TTL 等）。
 func (p *Pool) ApplyConfig(cfg Config) {
+	wasEnabled := p.Config().Enabled
 	p.mu.Lock()
 	p.cfg = cfg
 	p.mu.Unlock()
+	// 刚启用时立即拉一次余额，面板打开即可看到订单余量。
+	if cfg.Enabled && !wasEnabled && p.provider != nil {
+		go p.refreshBalance()
+	}
 }
 
 // LogPath 生命周期日志文件路径（空 = 未启用）。
@@ -129,7 +135,7 @@ func (p *Pool) tick() {
 		p.checkAlive()
 	}
 
-	// 余额刷新（低频：每 10 个 tick 一次）。
+	// 余额刷新（低频：约每分钟一次；面板也可手动点「刷新余额」立即拉取）。
 	if p.now().Unix()%100 < 10 {
 		p.refreshBalance()
 	}
@@ -349,17 +355,34 @@ func (p *Pool) refreshValidTimes(list []ProxyIP) {
 	p.mu.Unlock()
 }
 
-func (p *Pool) refreshBalance() {
+// RefreshBalance 主动拉取供应商余额（面板「刷新余额」按钮 / 后台低频轮询共用）。
+func (p *Pool) RefreshBalance() error {
 	if p.provider == nil {
-		return
+		return fmt.Errorf("未配置代理供应商")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if n, err := p.provider.Balance(ctx); err == nil {
-		p.mu.Lock()
-		p.stats.Balance = n
-		p.mu.Unlock()
+	info, err := p.provider.BalanceDetail(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stats.BalanceAt = p.now()
+	if err != nil {
+		p.stats.BalanceError = err.Error()
+		return err
 	}
+	if info.Remain >= 0 {
+		p.stats.Balance = info.Remain
+	}
+	if info.Fetch >= 0 {
+		p.stats.FetchBalance = info.Fetch
+	}
+	p.stats.BalanceError = ""
+	return nil
+}
+
+// refreshBalance 后台低频刷新余额：失败只记错误，不清掉上次成功值。
+func (p *Pool) refreshBalance() {
+	_ = p.RefreshBalance()
 }
 
 func (p *Pool) reapExpired() {

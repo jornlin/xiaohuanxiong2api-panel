@@ -16,6 +16,22 @@ func (p *Panel) proxyStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": p.cfg.ProxyPool.Config().Enabled, "snapshot": snap})
 }
 
+// proxyRefreshBalance 立即向供应商拉取余额/剩余提取量：POST /panel/api/proxy/balance
+func (p *Panel) proxyRefreshBalance(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.ProxyPool == nil {
+		writeErr(w, http.StatusBadRequest, "代理池未启用（请先在「代理设置」填写供应商凭据并启用）")
+		return
+	}
+	if err := p.cfg.ProxyPool.RefreshBalance(); err != nil {
+		// 失败也回快照，面板能同时看到上次成功值与错误原因。
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "error": err.Error(), "snapshot": p.cfg.ProxyPool.Snapshot(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "snapshot": p.cfg.ProxyPool.Snapshot()})
+}
+
 // proxyEvents 代理 IP 生命周期日志（JSONL 尾部）：GET /panel/api/proxy/events?lines=200
 func (p *Panel) proxyEvents(w http.ResponseWriter, r *http.Request) {
 	lines := 200

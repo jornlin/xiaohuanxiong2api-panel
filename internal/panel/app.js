@@ -1967,6 +1967,20 @@ function renderProxyPolicy(cfg) {
   ];
   box.innerHTML = chips.map(c => '<span class="pchip">' + c + '</span>').join('');
 }
+async function refreshProxyBalance() {
+  const btn = $('btnProxyBalance');
+  if (btn) btn.disabled = true;
+  try {
+    const d = await api('proxy/balance', { method: 'POST', body: '{}' });
+    if (d.ok) toast('余额已刷新', 'ok');
+    else toast('余额刷新失败：' + (d.error || '未知错误'), 'err');
+    if (d.snapshot) {
+      // 不重新拉一整页，直接复用渲染前把 snapshot 交给 loadProxy 正常路径。
+      await loadProxy();
+    }
+  } catch (e) { toast('余额刷新失败：' + e.message, 'err'); }
+  finally { if (btn) btn.disabled = false; }
+}
 async function loadProxy() {
   try {
     if (!proxyConfigLoaded) {
@@ -2003,14 +2017,16 @@ async function loadProxy() {
       const load = snap.load || {};
       const conc = Number(load.concurrency) || 0;
       const needed = Number(load.needed_ips) || 0;
-      if ($('proxyStatusNote')) $('proxyStatusNote').textContent = ips.length
-        ? (ips.length + ' 个活跃 IP · 当前并发 ' + conc + ' · 需要 ' + needed + ' 个')
-        : ('低峰直连中 · 当前并发 ' + conc + (st.last_error ? ' · 最近错误：' + st.last_error : ''));
+      const balNote = st.balance_error ? (' · 余额查询失败：' + st.balance_error) : '';
+      if ($('proxyStatusNote')) $('proxyStatusNote').textContent =
+        (ips.length
+          ? (ips.length + ' 个活跃 IP · 当前并发 ' + conc + ' · 需要 ' + needed + ' 个')
+          : ('低峰直连中 · 当前并发 ' + conc + (st.last_error ? ' · 最近错误：' + st.last_error : ''))) + balNote;
       if (box) {
         const kpis = [
           { k: '活跃 IP', v: st.active_ips || 0, s: '当前需要 ' + needed + ' 个', c: 'c-accent' },
           { k: '当前并发', v: conc, s: '直连阈值 ' + (Number(px.direct_max_concurrency) || 0), c: 'c-soft' },
-          { k: '累计获取', v: st.total_acquired || 0, s: st.balance >= 0 ? ('剩余可提取 ' + st.balance) : '剩余可提取 —', c: 'c-soft' },
+          { k: '累计获取', v: st.total_acquired || 0, s: '余额 ' + (st.balance >= 0 ? st.balance : '—') + ' · 提取量 ' + (st.fetch_balance >= 0 ? st.fetch_balance : '—'), c: 'c-soft' },
           { k: '请求 / 失败', v: (st.total_requests || 0) + ' / ' + (st.total_fail || 0), s: '风控命中 ' + (st.total_risk_locks || 0), c: (st.total_fail > 0 || st.total_risk_locks > 0) ? 'c-warn' : 'c-ok' },
         ];
         box.innerHTML = kpis.map(x => '<div class="kpi ' + x.c + '"><div class="k">' + esc(x.k) + '</div><div class="v">' + esc(String(x.v)) + '</div><div class="s">' + esc(x.s) + '</div></div>').join('');
@@ -4770,6 +4786,7 @@ function grantsMsg(gs) {
   });
   $('btnCfgReload').onclick = loadConfig;
   const prb = $('btnProxyReload'); if (prb) prb.onclick = loadProxy;
+  if ($('btnProxyBalance')) $('btnProxyBalance').onclick = refreshProxyBalance;
   if ($('btnProxySettings')) $('btnProxySettings').onclick = openProxySettings;
   if ($('btnProxySettingsClose')) $('btnProxySettingsClose').onclick = () => closeProxySettings();
   if ($('btnProxyCancel')) $('btnProxyCancel').onclick = () => closeProxySettings();
