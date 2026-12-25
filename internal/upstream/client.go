@@ -432,7 +432,7 @@ func (c *Client) SetIdentity(userAgent, clientVersion string) {
 	c.uaMu.Unlock()
 }
 
-// currentVersion 返回 x-client-version 头取值：配置覆盖优先，否则内置 DefaultClientVersion（当前 v1.1.0）。
+// currentVersion 返回 x-client-version 头取值：配置覆盖优先，否则内置 DefaultClientVersion（当前 v1.3.7）。
 func (c *Client) currentVersion() string {
 	c.uaMu.RLock()
 	defer c.uaMu.RUnlock()
@@ -536,10 +536,10 @@ func (c *Client) currentUA() string {
 	if ver == "" {
 		ver = DefaultClientVersion
 	}
-	// 官方桌面端（Electron）UA：旧默认值 "xhx2api-panel" 是自报家门的第三方 UA，
-	// 直接对应 200109 风控文案「非官方客户端访问」（2026-12-16 复盘）。
-	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/" +
-		strings.TrimPrefix(ver, "v") + " Chrome/146.7680.72 Electron/41.0.1 Safari/537.36"
+	// 官方 1.3.x 桌面端的对话由内嵌 Python Agent（openai-python 2.8.0 + httpx）
+	// 发出，UA 是 AsyncOpenAI/Python 2.8.0；旧值 "xhx2api-panel" 是自报家门的
+	// 第三方 UA，对应 200109「非官方客户端访问」。
+	return "AsyncOpenAI/Python 2.8.0"
 }
 
 type apiResponse struct {
@@ -808,6 +808,100 @@ func (c *Client) GetUserInfo(a *auth.Auth) (uid, nickname, enterpriseID string, 
 // ---------------------------------------------------------------------------
 // 推理
 
+// ChatFieldOrder 是官方桌面端（box_agent/openai_client.py）构造请求体的字段顺序。
+// 请求体按这个顺序序列化，形态上对齐官方抓包（未知字段排在后面，保持原顺序）。
+var ChatFieldOrder = []string{
+	"messages", "max_tokens", "model", "tools", "reasoning_effort", "thinking", "enable_thinking",
+	"stream", "stream_options", "tool_choice", "temperature", "top_p", "n", "stop",
+}
+
+// NormalizeChatBody 把上游请求体整理成官方客户端形态：未知顶层字段剔除（上游对未知
+// 字段直接 500 Unexpected keyword argument）、max_tokens 补官方默认值（80000，受模型
+// 目录 max_output 约束）、thinking/enable_thinking 从 extra_body 提到顶层、并按
+// ChatFieldOrder 顺序输出。
+func NormalizeChatBody(body []byte, modelID string, maxOutput int64) []byte {
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return body
+	}
+	// extra_body 是 SDK 专用信封，不会出现在 wire 上：把 thinking 提到顶层。
+	if eb, ok := obj["extra_body"].(map[string]any); ok {
+		delete(obj, "extra_body")
+		for _, k := range []string{"thinking", "enable_thinking"} {
+			if v, has := eb[k]; has {
+				if _, exists := obj[k]; !exists {
+					obj[k] = v
+				}
+			}
+		}
+	}
+	for k := range obj {
+		if !chatFieldAllowlist[k] {
+			delete(obj, k)
+		}
+	}
+	if modelID != "" {
+		obj["model"] = modelID
+	}
+	if _, ok := obj["max_tokens"]; !ok {
+		limit := int64(80000)
+		if maxOutput > 0 && maxOutput < limit {
+			limit = maxOutput
+		}
+		obj["max_tokens"] = limit
+	} else if maxOutput > 0 {
+		if v, ok := obj["max_tokens"].(float64); ok && int64(v) > maxOutput {
+			obj["max_tokens"] = maxOutput
+		}
+	}
+	// 按官方顺序重排，保持字段值的原始结构。
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	written := map[string]bool{}
+	writeKV := func(k string, v any) {
+		key, _ := json.Marshal(k)
+		val, err := json.Marshal(v)
+		if err != nil {
+			return
+		}
+		if buf.Len() > 1 {
+			buf.WriteByte(',')
+		}
+		buf.Write(key)
+		buf.WriteByte(':')
+		buf.Write(val)
+	}
+	for _, k := range ChatFieldOrder {
+		if v, ok := obj[k]; ok {
+			writeKV(k, v)
+			written[k] = true
+		}
+	}
+	for k, v := range obj {
+		if !written[k] {
+			writeKV(k, v)
+		}
+	}
+	buf.WriteByte('}')
+	if !json.Valid(buf.Bytes()) {
+		return body
+	}
+	return buf.Bytes()
+}
+
+// chatFieldAllowlist 是上游网关接受的顶层字段（未知字段回 500 Unexpected keyword argument）。
+var chatFieldAllowlist = map[string]bool{
+	"messages": true, "model": true, "stream": true, "stream_options": true,
+	"max_tokens": true, "max_completion_tokens": true, "temperature": true, "top_p": true,
+	"n": true, "stop": true, "presence_penalty": true, "frequency_penalty": true,
+	"logit_bias": true, "logprobs": true, "top_logprobs": true, "user": true, "seed": true,
+	"response_format": true, "tools": true, "tool_choice": true, "parallel_tool_calls": true,
+	"service_tier": true, "store": true, "metadata": true, "modalities": true, "audio": true,
+	"prediction": true, "reasoning_effort": true, "reasoning": true, "web_search_options": true,
+	"functions": true, "function_call": true, "thinking": true, "enable_thinking": true,
+	"verbosity": true, "prompt_cache_key": true, "conversationId": true,
+}
+
 // ChatStream 把 OpenAI 请求体发给小浣熊的 chat/completions。
 //
 // 上游就是 OpenAI 形状：body 原样转发（model 已由 handler 定成规范 id），
@@ -840,9 +934,19 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 	// → 403 200114，且 suspicious 无自愈通道。X-Request-Id 无设备语义，保留。
 	req.Header.Set("X-Request-Id", newRequestID())
 	req.Header.Set("User-Agent", c.currentUA())
-	// 官方桌面端对话请求都带 X-RACCOON-Call-Kind: main；会话/轮次关联头由调用方
-	// 按官方形态传入（sess-0-<8hex> / UUIDv4），缺了它们请求形态就不像官方客户端。
-	req.Header.Set("X-RACCOON-Call-Kind", "main")
+	// 官方 1.3.x 对话是内嵌 Python Agent（openai-python 2.8.0）发出：补齐 SDK
+	// 指纹头，与 UA / x-client-platform 自洽。单独只改 UA 是「半套指纹」，比完整
+	// 一套更容易被归到低配额/异常客户端档位。
+	req.Header.Set("X-Stainless-Lang", "python")
+	req.Header.Set("X-Stainless-Package-Version", "2.8.0")
+	req.Header.Set("X-Stainless-OS", "Windows")
+	req.Header.Set("X-Stainless-Arch", "x64")
+	req.Header.Set("X-Stainless-Runtime", "CPython")
+	req.Header.Set("X-Stainless-Runtime-Version", "3.12.13")
+	req.Header.Set("X-Stainless-Retry-Count", "0")
+	req.Header.Set("X-Stainless-Read-Timeout", "1200.0")
+	// 不主动发 X-RACCOON-Call-Kind：官方主回合不带（只有 context_summary/title/
+	// follow_up_suggestions 子调用才带）；会话/轮次关联头由调用方按官方形态传入。
 	// 标题用于积分对账：上游把它拼进扣费流水的 event_name（「任务消耗 · <title>」）。
 	// 头名沿用抓包里的写法（官方客户端发 X-RACCOON-Title），空标题就不发。
 	if title := strings.TrimSpace(turnTitle); title != "" {

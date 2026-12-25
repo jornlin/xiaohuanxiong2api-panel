@@ -726,6 +726,10 @@ type Profile struct {
 	// InvitedBy 注册时绑定的邀请码（registration_attribution.invite_code）。
 	// 注册后无法补绑，这里只做事实记录。
 	InvitedBy string
+	// TrustedState 上游会话设备状态（trusted_device.device_bind_state）：
+	// bound / unbound / suspicious；空 = 上游未给（老版本/读取失败）。
+	// suspicious（device_session_mismatch）无自愈通道，选号时应避开。
+	TrustedState string
 }
 
 // FetchProfile 拉一次用户资料（只读、一次请求）。
@@ -745,12 +749,17 @@ func (c *Client) FetchProfile(a *auth.Auth) (Profile, error) {
 	if attr, ok := data["registration_attribution"].(map[string]any); ok {
 		invited = text(attr, "invite_code")
 	}
+	trusted := ""
+	if td, ok := data["trusted_device"].(map[string]any); ok {
+		trusted = text(td, "device_bind_state")
+	}
 	return Profile{
-		UID:        text(data, "id", "user_id", "uid"),
-		Nickname:   text(data, "name", "nickname"),
-		Phone:      text(data, "phone"),
-		NationCode: text(data, "nation_code"),
-		InvitedBy:  invited,
+		UID:          text(data, "id", "user_id", "uid"),
+		Nickname:     text(data, "name", "nickname"),
+		Phone:        text(data, "phone"),
+		NationCode:   text(data, "nation_code"),
+		InvitedBy:    invited,
+		TrustedState: trusted,
 	}, nil
 }
 

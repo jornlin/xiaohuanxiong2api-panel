@@ -192,6 +192,7 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device", p.withAuth(p.accountDevice))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/device", p.withAuth(p.accountDeviceSet))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/device/rotate", p.withAuth(p.accountDeviceRotate))
+	p.mux.HandleFunc("POST /panel/api/accounts/device-audit", p.withAuth(p.accountsDeviceAudit))
 	p.mux.HandleFunc("POST /panel/api/accounts/import", p.withAuth(p.accountImport))
 	// 导出 JSON 批量导入（2026-12-20）：客户端导出的账号 JSON / 数组 / {"accounts":[…]}，
 	// 原样落盘全部有用字段（密码/设备/注册资料/邀请归因/积分快照/原始导出）并直接入池。
@@ -589,9 +590,10 @@ const reqIDMarker = "req-"
 // reconcileCredits 用上游扣费流水回填请求记录的积分。
 //
 // 小浣熊不按次回报扣了多少分（token_usage 帧里只有 token），但每笔扣费都会落一条
-// 积分流水：biz_type=desktop、points<0、event_name 里带着我们出站时的 X-RACCOON-Title
-// （「任务消耗 · req-xxxxxxxxxxxxxxxx」）。所以对账是 1:1 精确匹配，不是估算：
-// 从 event_name 取出 rid → 找对应的请求记录 → 写入真实分值。
+// 积分流水：biz_type=desktop、points<0、老版本 event_name 里带着我们出站时的
+// X-RACCOON-Title（「任务消耗 · req-xxxxxxxxxxxxxxxx」）。历史上的行仍按 rid 回填；
+// 新版本 X-RACCOON-Title 对齐官方会话标题（不再含 req-），这些行取不到 rid，保持
+// 「—」不估算（准确性优先）。
 //
 // 只在面板打开「请求记录」时跑一次（每账号一次只读流水请求），不做后台轮询：
 // 流水本身滞后 1~3 分钟，用户看的时候对一次就够了。
@@ -1036,6 +1038,43 @@ func (p *Panel) preferredList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uids": p.cfg.Pool.PreferredUIDs()})
 }
 
+// accountsDeviceAudit 全池设备信任体检：逐号调 user_info 读 trusted_device，
+// suspicious 的标 device_untrusted（选号跳过），bound/unbound 的清掉标记。
+// 只读接口，号间 300ms；供面板「设备体检」或巡检触发。
+func (p *Panel) accountsDeviceAudit(w http.ResponseWriter, r *http.Request) {
+	type row struct {
+		UID    string `json:"uid"`
+		State  string `json:"state"`
+		Reason string `json:"reason,omitempty"`
+		Error  string `json:"error,omitempty"`
+	}
+	rows := make([]row, 0, 32)
+	suspicious := 0
+	for _, st := range p.cfg.Pool.List() {
+		if st.Disabled {
+			continue
+		}
+		a := p.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			continue
+		}
+		pr, err := p.cfg.Upstream.FetchProfile(a)
+		if err != nil {
+			p.noteAuthFailureMaybe(st.UID, err)
+			rows = append(rows, row{UID: st.UID, Error: publicErr(err)})
+			continue
+		}
+		untrusted := pr.TrustedState == "suspicious"
+		p.cfg.Pool.SetDeviceUntrusted(st.UID, untrusted)
+		if untrusted {
+			suspicious++
+		}
+		rows = append(rows, row{UID: st.UID, State: pr.TrustedState, Reason: pr.TrustedState})
+	}
+	log.Printf("panel: 设备体检完成 共 %d 个，suspicious %d", len(rows), suspicious)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "suspicious": suspicious, "accounts": rows})
+}
+
 func (p *Panel) accountClear(w http.ResponseWriter, r *http.Request) {
 	uid, ok := p.uidFrom(w, r)
 	if !ok {
@@ -1048,6 +1087,10 @@ func (p *Panel) accountClear(w http.ResponseWriter, r *http.Request) {
 	}
 	if st.Disabled {
 		writeErr(w, http.StatusConflict, "account disabled")
+		return
+	}
+	if st.DeviceUntrusted {
+		writeErr(w, http.StatusConflict, "该账号设备状态 suspicious（device_session_mismatch），需网页端重新登录后重新导入，无法通过解除冷却恢复")
 		return
 	}
 	if !p.cfg.Pool.ClearCooldown(uid) {

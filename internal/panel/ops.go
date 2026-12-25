@@ -564,6 +564,9 @@ func (p *Panel) profilesSync(w http.ResponseWriter, r *http.Request) {
 					report(uid, label, 0, 1, 0, msg)
 					continue
 				}
+				// 设备信任状态随 user_info 一起回来：suspicious（device_session_mismatch）
+				// 无自愈通道，选号直接避开，避免再撞 403 200114。
+				p.cfg.Pool.SetDeviceUntrusted(uid, pr.TrustedState == "suspicious")
 				if pr.Phone == "" && pr.InvitedBy == "" {
 					rows = append(rows, row{UID: uid, Error: "上游未返回手机号/邀请归因"})
 					report(uid, label, 0, 1, 0, "上游未返回手机号/邀请归因")

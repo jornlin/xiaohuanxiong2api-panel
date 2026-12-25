@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -131,8 +130,14 @@ func TestChatHeadersMatchDesktopIdentity(t *testing.T) {
 	if got.Get("x-client-os-version") != "10.0.19045" {
 		t.Errorf("x-client-os-version = %q", got.Get("x-client-os-version"))
 	}
-	if ua := got.Get("User-Agent"); !strings.HasPrefix(ua, "Mozilla/5.0") || !strings.Contains(ua, "raccoon-work/") {
-		t.Errorf("User-Agent = %q，期望官方 Electron UA", ua)
+	if ua := got.Get("User-Agent"); ua != "AsyncOpenAI/Python 2.8.0" {
+		t.Errorf("User-Agent = %q，期望官方 Python Agent UA", ua)
+	}
+	if got.Get("X-Stainless-Lang") != "python" || got.Get("X-Stainless-Package-Version") != "2.8.0" {
+		t.Errorf("缺 X-Stainless 指纹头: %v", got)
+	}
+	if got.Get("X-RACCOON-Call-Kind") != "" {
+		t.Errorf("主回合不应发 X-RACCOON-Call-Kind，得到 %q", got.Get("X-RACCOON-Call-Kind"))
 	}
 	if got.Get("x-client-version") != DefaultClientVersion {
 		t.Errorf("x-client-version = %q，期望 %s", got.Get("x-client-version"), DefaultClientVersion)

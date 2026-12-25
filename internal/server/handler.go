@@ -509,6 +509,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 真正生效的是 extra_body.thinking；思考 token 也算在 max_tokens 里，
 	// 小额度会让正文回空。三条协议（chat/messages/responses）最后都汇到这里。
 	body = prepareChatBody(body, configName)
+	maxOut := int64(0)
+	if mi, ok := h.cfg.Upstream.ResolveModel(configName, realm); ok {
+		maxOut = mi.MaxOutput
+	}
+	body = upstream.NormalizeChatBody(body, configName, maxOut)
 
 	tried := map[string]bool{}
 	var lastErr error
@@ -775,22 +780,21 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 	}
 
 	attemptStart := time.Now()
-	// 标题带本请求的 rid：上游把它写进扣费流水（「任务消耗 · req-xxxx」），
-	// 面板据此把真实扣分对回这一行（upstream.RecentBills → panel.reconcileCredits）。
-	turnTitle := ""
-	if tr != nil {
-		turnTitle = tr.ID
-	}
+	// X-RACCOON-Title 用会话标题（官方是会话名，不是请求 id）；积分对账不再
+	// 依赖 title 里的 req- 前缀（老流水仍兼容）。
 	// 官方桌面端对话请求带 X-RACCOON-Session-ID / Turn-ID 关联头：同一会话跨轮
-	// 稳定、每轮 Turn 新生成，与官方形态一致（降低「陌生会话」风控概率）。
+	// 稳定；Turn-ID 在会话内按轮次单调（同一会话第 N 条 user 消息 = turn-N）。
 	chatHeaders := map[string]string{}
 	if sid := raccoonSessionID(acct.UID, sessKey); sid != "" {
 		chatHeaders["X-RACCOON-Session-ID"] = sid
 	}
-	if tid, err := auth.NewDeviceID(); err == nil {
+	if tid := raccoonTurnID(acct.UID, sessKey, body); tid != "" {
 		chatHeaders["X-RACCOON-Turn-ID"] = tid
 	}
-	rc, status, respBody, terr := h.cfg.Upstream.ChatStreamWithHeaders(acct, body, turnTitle, chatHeaders)
+	if title := raccoonTitle(body); title != "" {
+		chatHeaders["X-RACCOON-Title"] = title
+	}
+	rc, status, respBody, terr := h.cfg.Upstream.ChatStreamWithHeaders(acct, body, "", chatHeaders)
 	if terr != nil {
 		// 出站失败也要分类：排队/额度不是账号故障，无脑 NoteError 会把好号推进熔断
 		// （实测：上游一整天 p3 排队，账号被自己的排队记成 breaker）。
@@ -949,6 +953,61 @@ func raccoonSessionID(uid, sessKey string) string {
 	}
 	sum := sha256.Sum256([]byte("raccoon-session-v1\x00" + uid + "\x00" + sessKey))
 	return "sess-0-" + hex.EncodeToString(sum[:4])
+}
+
+// raccoonTurnID 官方 runtime 的轮次标识：同会话内按用户消息条数单调递增
+// （<session>-turn-<n>）；无会话键退回空（不随机，避免每请求随机被判异常）。
+func raccoonTurnID(uid, sessKey string, body []byte) string {
+	sid := raccoonSessionID(uid, sessKey)
+	if sid == "" {
+		return ""
+	}
+	var obj struct {
+		Messages []struct {
+			Role string `json:"role"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &obj) != nil {
+		return ""
+	}
+	n := 0
+	for _, m := range obj.Messages {
+		if m.Role == "user" {
+			n++
+		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	return fmt.Sprintf("%s-turn-%d", sid, n)
+}
+
+// raccoonTitle 会话标题：取首条 user 消息截断 40 字符（官方是会话名）。
+func raccoonTitle(body []byte) string {
+	var obj struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &obj) != nil {
+		return ""
+	}
+	for _, m := range obj.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		var s string
+		if json.Unmarshal(m.Content, &s) == nil {
+			s = strings.TrimSpace(s)
+			r := []rune(s)
+			if len(r) > 40 {
+				r = r[:40]
+			}
+			return strings.TrimSpace(string(r))
+		}
+	}
+	return ""
 }
 
 // bindSession 会话粘性绑定：只有真的产出回复才绑，失败继续留在池里轮换。

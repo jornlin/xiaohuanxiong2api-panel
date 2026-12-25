@@ -243,3 +243,28 @@ func TestRetriedFilter(t *testing.T) {
 
 // 编译期保证 JSON 形状与测试桩一致。
 var _ = json.Valid
+
+// 官方对话关联头：同会话 session stable，turn-id 按 user 消息数量单调，title 取首条 user。
+func TestRaccoonChatHeaders(t *testing.T) {
+	b := []byte(`{"messages":[{"role":"user","content":"  你好 请介绍一下  "}]}`)
+	sid := raccoonSessionID("u-1", "sess-key")
+	if sid == "" || len(sid) != len("sess-0-")+8 {
+		t.Fatalf("session id = %q", sid)
+	}
+	if sid2 := raccoonSessionID("u-1", "sess-key"); sid2 != sid {
+		t.Fatalf("同会话两次应一致: %q vs %q", sid, sid2)
+	}
+	if sid3 := raccoonSessionID("u-1", "another"); sid3 == sid {
+		t.Fatalf("不同会话不应相同: %q", sid3)
+	}
+	if tid := raccoonTurnID("u-1", "sess-key", b); tid != sid+"-turn-1" {
+		t.Fatalf("turn id = %q，期望 %s-turn-1", tid, sid)
+	}
+	b2 := []byte(`{"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"},{"role":"user","content":"c"}]}`)
+	if tid := raccoonTurnID("u-1", "sess-key", b2); tid != sid+"-turn-2" {
+		t.Fatalf("第二轮 turn id = %q，期望 %s-turn-2", tid, sid)
+	}
+	if title := raccoonTitle(b); title != "你好 请介绍一下" {
+		t.Fatalf("title = %q", title)
+	}
+}

@@ -103,6 +103,8 @@ type Status struct {
 	Until         time.Time `json:"until,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
 	Disabled      bool      `json:"disabled"`
+	// DeviceUntrusted 上游 trusted_device=suspicious（device_session_mismatch，无自愈）：选号跳过。
+	DeviceUntrusted bool `json:"device_untrusted,omitempty"`
 	// Preferred 手动把该号标成「优先消耗」：始终优先于每日积分/快过期/权重策略被选中，
 	// 用于尽快把指定账号的积分花完。持久化在 state.json；优先级最高（禁/冷却/在途满仍然跳过），
 	// 且压过会话粘性（见 handler.acquireAccount）。
@@ -164,6 +166,9 @@ type entry struct {
 	breakerStreak int
 	softStreak    int // 软限流退避档位（429/404）
 	riskStreak    int // 风控锁退避档位（200109，6h 起、封顶 12h）
+	// deviceUntrusted 上游 trusted_device.device_bind_state=suspicious：会话绑在
+	// 另一台设备上，无自愈（bind/heartbeat 恒 400），选号直接避开，只能重登换票。
+	deviceUntrusted bool
 	// sessionDeadFails 连续 session 失效计数（持久化：重启不该给故障号免费重试）。
 	// 上游偶发 401 不代表号真死，连续 sessionDeadThreshold 次才禁用，见 NoteSessionDead。
 	sessionDeadFails int
@@ -231,7 +236,7 @@ func DefaultLimits() Limits {
 }
 
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled {
+	if e.disabled || e.deviceUntrusted {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -253,11 +258,12 @@ type stateAccount struct {
 	Expire       int64 `json:"expire,omitempty"`
 	// ExpireCredits 到期那批的积分额（见 Status.ExpireCredits）。要持久化：
 	// 重启后只恢复 expire 而没有金额，卡片就只能拿总额凑，又变成假数。
-	ExpireCredits int64     `json:"expire_credits,omitempty"`
-	Disabled      bool      `json:"disabled"`
-	Preferred     bool      `json:"preferred,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
-	Until         time.Time `json:"until,omitempty"`
+	ExpireCredits   int64     `json:"expire_credits,omitempty"`
+	Disabled        bool      `json:"disabled"`
+	DeviceUntrusted bool      `json:"device_untrusted,omitempty"`
+	Preferred       bool      `json:"preferred,omitempty"`
+	Reason          string    `json:"reason,omitempty"`
+	Until           time.Time `json:"until,omitempty"`
 	// 连败/退避档位要持久化：重启丢掉退避档位等于每次重启都给故障号一次免费重试。
 	Breaker  int `json:"breaker_streak,omitempty"`
 	Soft     int `json:"soft_streak,omitempty"`
@@ -1120,6 +1126,16 @@ func (p *Pool) ClearSessionDead(uid string) {
 	p.saveLocked()
 }
 
+// SetDeviceUntrusted 记录上游会话设备状态是否 suspicious（选号跳过未信任设备）。
+func (p *Pool) SetDeviceUntrusted(uid string, untrusted bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e, ok := p.byUID[uid]; ok && e.deviceUntrusted != untrusted {
+		e.deviceUntrusted = untrusted
+		p.saveLocked()
+	}
+}
+
 // Enable 重新启用被禁用的账号：清禁用标记、连续失效计数与冷却，让它下一轮就能被选中。
 // 没有它，被误判禁用的号只能「移除 + 重登」（Add 对已知 uid 保留旧状态，不会自己解禁）。
 func (p *Pool) Enable(uid string) bool {
@@ -1424,6 +1440,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Until:              e.until,
 		Reason:             e.reason,
 		Disabled:           e.disabled,
+		DeviceUntrusted:    e.deviceUntrusted,
 		Preferred:          e.preferred,
 		ErrCount:           e.errCount,
 		Degraded:           e.degradeCount,
@@ -1465,6 +1482,7 @@ func (p *Pool) load() {
 			expire:             s.Expire,
 			expireCredits:      s.ExpireCredits,
 			disabled:           s.Disabled,
+			deviceUntrusted:    s.DeviceUntrusted,
 			preferred:          s.Preferred,
 			reason:             s.Reason,
 			until:              s.Until,
@@ -1511,6 +1529,7 @@ func (p *Pool) saveLocked() {
 			Expire:             e.expire,
 			ExpireCredits:      e.expireCredits,
 			Disabled:           e.disabled,
+			DeviceUntrusted:    e.deviceUntrusted,
 			Preferred:          e.preferred,
 			Reason:             e.reason,
 			Until:              e.until,

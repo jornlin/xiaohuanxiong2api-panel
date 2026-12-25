@@ -77,3 +77,27 @@ func TestTokenBudgetSpreadsLoad(t *testing.T) {
 	}
 	p.Release(a.UID)
 }
+
+// suspicious 设备（device_session_mismatch）账号不可被选中，也不计入 HasHealthy。
+func TestDeviceUntrustedSkipped(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{Data: auth.Data{UID: "u-1"}})
+	p.Add(&auth.Auth{Data: auth.Data{UID: "u-2"}})
+	p.SetDeviceUntrusted("u-1", true)
+	if a := p.PickExcluding(nil); a == nil || a.UID != "u-2" {
+		t.Fatalf("应只选中 u-2，得到 %+v", a)
+	} else {
+		p.Release(a.UID)
+	}
+	if _, ok := p.AcquireIfHealthy("u-1"); ok {
+		t.Fatal("suspicious 账号不应被 AcquireIfHealthy 接受")
+	}
+	p.SetDeviceUntrusted("u-2", true)
+	if p.HasHealthy("") {
+		t.Fatal("全部 suspicious 时 HasHealthy 应为 false")
+	}
+	p.SetDeviceUntrusted("u-1", false)
+	if !p.HasHealthy("") {
+		t.Fatal("清除标记后应恢复可用")
+	}
+}

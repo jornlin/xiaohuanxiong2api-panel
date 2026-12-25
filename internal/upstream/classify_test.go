@@ -1,6 +1,10 @@
 package upstream
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // 分类判据必须「宁可漏判，不可误伤」：误判的代价是给一个好号写 12 小时计划冷却、
 // 或者把它记成登录态失效直到自动禁用。
@@ -187,5 +191,36 @@ func TestClassifyAccountRestricted(t *testing.T) {
 	}
 	if got := classifyErrorText(body); got != ErrAccountRestricted {
 		t.Errorf("classifyErrorText(200114) = %v，期望 ErrAccountRestricted", got)
+	}
+}
+
+// NormalizeChatBody 对齐官方请求体：剔除未知字段、补 max_tokens 默认值、
+// extra_body.thinking 提到顶层、按官方字段顺序输出。
+func TestNormalizeChatBody(t *testing.T) {
+	body := `{"temperature":0.5,"model":"x","messages":[{"role":"user","content":"hi"}],"extra_body":{"thinking":{"type":"enabled"}},"bogus":1}`
+	got := NormalizeChatBody([]byte(body), "sn-deepseek-v4-1-flash-1214", 64000)
+	var obj map[string]any
+	if err := json.Unmarshal(got, &obj); err != nil {
+		t.Fatalf("输出不是合法 JSON: %v", err)
+	}
+	if _, ok := obj["bogus"]; ok {
+		t.Error("未知字段 bogus 应被剔除")
+	}
+	if _, ok := obj["extra_body"]; ok {
+		t.Error("extra_body 应被展开")
+	}
+	if _, ok := obj["thinking"]; !ok {
+		t.Error("thinking 应提到顶层")
+	}
+	if obj["model"] != "sn-deepseek-v4-1-flash-1214" {
+		t.Errorf("model = %v", obj["model"])
+	}
+	if mt, ok := obj["max_tokens"].(float64); !ok || mt != 64000 {
+		t.Errorf("max_tokens = %v，期望按模型上限 64000", obj["max_tokens"])
+	}
+	// 字段顺序：messages 在 model 前，model 在 temperature 前
+	s := string(got)
+	if !(strings.Index(s, `"messages"`) < strings.Index(s, `"model"`) && strings.Index(s, `"model"`) < strings.Index(s, `"temperature"`)) {
+		t.Errorf("字段顺序不符官方形态: %s", s)
 	}
 }
