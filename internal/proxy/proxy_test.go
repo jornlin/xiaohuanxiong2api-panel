@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -561,5 +562,53 @@ func TestReapExpiredVerifiesBeforeRelease(t *testing.T) {
 	}
 	if deadIP.State != "expired" {
 		t.Fatalf("到期验活失败应标记过期: %+v", deadIP)
+	}
+}
+
+// 代理传输层错误触发定向验活：验活确认不可用（连续 2 次）才释放；验活可用则保持 active。
+func TestProxyTransportErrorTriggersProbe(t *testing.T) {
+	prov := &fakeProvider{alive: map[string]bool{"1.1.1.1:1": false}}
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	p := newTestPool(t, cfg, prov)
+	now := time.Now()
+	p.mu.Lock()
+	ip := &ProxyIP{Addr: "1.1.1.1:1", State: "active", Healthy: true, AcquiredAt: now, ExpiresAt: now.Add(time.Hour)}
+	p.ips = append(p.ips, ip)
+	p.byAddr[ip.Addr] = ip
+	p.mu.Unlock()
+	// 同一 IP 1 分钟内节流：直接调用 probeOne 两次模拟两次验活。
+	p.probeOne(ip.Addr)
+	p.mu.Lock()
+	if ip.State != "active" || ip.HealthFailStreak != 1 {
+		p.mu.Unlock()
+		t.Fatalf("首次验活失败应仅标记不健康: %+v", ip)
+	}
+	p.lastProbe = map[string]time.Time{}
+	p.mu.Unlock()
+	p.probeOne(ip.Addr)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ip.State != "released" {
+		t.Fatalf("连续 2 次验活确认不可用应自动释放: %+v", ip)
+	}
+}
+
+// 请求失败（非代理传输层错误）不触发验活、不释放。
+func TestNonProxyFailureDoesNotProbe(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	p := newTestPool(t, cfg, nil)
+	now := time.Now()
+	p.mu.Lock()
+	ip := &ProxyIP{Addr: "2.2.2.2:2", State: "active", Healthy: true, AcquiredAt: now, ExpiresAt: now.Add(time.Hour)}
+	p.ips = append(p.ips, ip)
+	p.byAddr[ip.Addr] = ip
+	p.mu.Unlock()
+	p.RecordFailure(ip.Addr, errors.New("upstream HTTP 500"))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ip.State != "active" || ip.HealthFailStreak != 0 {
+		t.Fatalf("普通请求失败不应触发验活/释放: %+v", ip)
 	}
 }

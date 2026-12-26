@@ -63,6 +63,10 @@ type Pool struct {
 	slotCond *sync.Cond
 	// lastValidRefresh 上次批量刷新剩余有效期的时间（每 5 分钟一次）。
 	lastValidRefresh time.Time
+	// probeMu 串行化请求失败触发的定向验活，避免多个请求同时探测同一 IP。
+	probeMu sync.Mutex
+	// lastProbe map addr -> 上次请求失败触发验活时间（1 分钟内不重复探测）。
+	lastProbe map[string]time.Time
 }
 
 type tokSample struct {
@@ -83,8 +87,9 @@ func NewPool(cfg Config, provider Provider, stateFp, logPath string) *Pool {
 		cfg: cfg, provider: provider, stateFp: stateFp, logPath: logPath,
 		byAddr: map[string]*ProxyIP{},
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
-		now:    time.Now,
-		lastIP: map[string]string{},
+		now:       time.Now,
+		lastIP:    map[string]string{},
+		lastProbe: map[string]time.Time{},
 	}
 	p.slotCond = sync.NewCond(&p.mu)
 	p.stats.Balance = -1
@@ -866,6 +871,74 @@ func (p *Pool) RecordFailure(addr string, err error) {
 	p.stats.TotalFail++
 	if err != nil {
 		p.stats.LastError = err.Error()
+		// 代理传输层错误（Proxy Failed / Proxy Authentication Required / 连接失败）：
+		// 立即对该 IP 做一次实际验活；请求失败本身只作为触发信号，不直接释放，
+		// 只有实际验活确认不可用（连续失败达到阈值）才释放。
+		if isProxyTransportError(err.Error()) {
+			p.triggerProxyProbe(addr)
+		}
+	}
+}
+
+// isProxyTransportError 判断是否为代理出口本身的传输层错误（不是上游 4xx/5xx 业务错误）。
+func isProxyTransportError(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, s := range []string{"proxy failed", "proxy authentication required", "proxyconnect", "proxy error", "407"} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// triggerProxyProbe 异步对指定 IP 做一次实际验活（1 分钟内同一 IP 不重复探测）。
+func (p *Pool) triggerProxyProbe(addr string) {
+	p.probeMu.Lock()
+	if p.lastProbe == nil {
+		p.lastProbe = map[string]time.Time{}
+	}
+	if t, ok := p.lastProbe[addr]; ok && p.now().Sub(t) < time.Minute {
+		p.probeMu.Unlock()
+		return
+	}
+	p.lastProbe[addr] = p.now()
+	p.probeMu.Unlock()
+	go p.probeOne(addr)
+}
+
+// probeOne 对单个 IP 做实际验活并更新健康/自动释放状态。
+func (p *Pool) probeOne(addr string) {
+	p.mu.Lock()
+	if ip, ok := p.byAddr[addr]; !ok || ip.State != "active" {
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	aliveSet, checked, unsupported := p.probeAddrsAlive(ctx, []string{addr})
+	now := p.now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ip := p.byAddr[addr]
+	if ip == nil || ip.State != "active" {
+		return
+	}
+	ip.LastCheckAt = now
+	switch {
+	case checked && aliveSet[addr]:
+		ip.Healthy = true
+		ip.HealthFailStreak = 0
+	case unsupported:
+		// 没有验活手段：仅按请求失败统计，不释放。
+	case checked:
+		ip.Healthy = false
+		ip.HealthFailStreak++
+		p.logEventLocked("unhealthy", ip)
+		log.Printf("[proxy] 请求失败后验活失败（连续 %d 次）: %s", ip.HealthFailStreak, addr)
+		if ip.HealthFailStreak >= autoReleaseHealthFailThreshold {
+			p.autoReleaseLocked(ip, "验活确认不可用")
+		}
 	}
 }
 
