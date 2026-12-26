@@ -281,6 +281,7 @@ const (
 	batchKindChange    = "change"    // 批量改密码（change-all-passwords）
 	batchKindProfiles  = "profiles"  // 补全手机号
 	batchKindTasks     = "tasks"     // 新手任务查询
+	batchKindProbe     = "probe"     // 冷却账号批量测活
 )
 
 // batchGap 随机等待 [lo, hi]。
@@ -365,7 +366,10 @@ func (p *Panel) noteAuthFailureMaybe(uid string, err error) {
 		p.cfg.Pool.CooldownRisk(uid)
 		log.Printf("[panel] %s: 200109 账号级风控锁 — 长冷却", uid)
 	case upstream.ErrAccountRestricted:
-		p.cfg.Pool.CooldownRisk(uid)
-		log.Printf("[panel] %s: 200114 无权访问模型服务 — 长冷却", uid)
+		if p.cfg.Pool.CooldownModelRestricted(uid) {
+			log.Printf("[panel] %s: 200114 连续受限 — 已自动禁用", uid)
+		} else {
+			log.Printf("[panel] %s: 200114 无权访问模型服务 — 冷却 6h", uid)
+		}
 	}
 }

@@ -515,8 +515,9 @@ function coolUntilText(iso) {
 // coolInfo 把帐号冷却信息拼成一行：原因 + 剩余时长 + 解除时刻 + 连续风控档位。
 function coolInfo(a) {
   if (!a.cooling) return '';
+  const REASON_LABEL = { risk_lock: '风控冷却', model_restricted: '模型服务受限' };
   const parts = [];
-  if (a.reason) parts.push(a.reason);
+  if (a.reason) parts.push(REASON_LABEL[a.reason] || a.reason);
   const ms = a.until ? (new Date(a.until).getTime() - Date.now()) : 0;
   if (ms > 0) {
     parts.push('剩余 ' + leftDur(ms));
@@ -524,6 +525,9 @@ function coolInfo(a) {
   }
   if (typeof a.risk_streak === 'number' && a.risk_streak > 0 && a.reason === 'risk_lock') {
     parts.push('连续风控第 ' + a.risk_streak + ' 档');
+  }
+  if (typeof a.restricted_streak === 'number' && a.restricted_streak > 0 && a.reason === 'model_restricted') {
+    parts.push('连续受限第 ' + a.restricted_streak + ' 次');
   }
   return parts.join(' · ');
 }
@@ -830,6 +834,7 @@ const BATCH_ZONES = {
   change:     { label: '批量改密码', hint: '已保存密码的号用旧密码改成新随机密码并立即续期（未保存密码的号需先设密码）' },
   profiles:   { label: '补全手机号', hint: '缺手机号/邀请归因的号逐个查 user_info' },
   tasks:      { label: '新手任务查询', hint: '逐号只读查新手任务进度（零额度消耗）' },
+  probe:      { label: '批量测活', hint: '对冷却中的账号发最小探活请求，判断是否恢复' },
   grants:     { label: '领新手礼包', hint: '逐号领一次性新手礼包（桌面端 + 移动端各 3000）' },
 };
 
@@ -873,7 +878,7 @@ function batchRenderAll() {
   }
   box.hidden = false;
   // 重建容器（按固定顺序），再逐条填状态。重建只为结构正确，状态填充见下。
-  const order = ['keepalive','renew','change','profiles','tasks','grants'];
+  const order = ['keepalive','renew','change','profiles','tasks','grants','probe'];
   const sorted = show.slice().sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
@@ -4419,6 +4424,12 @@ function grantsMsg(gs) {
   // 「刷新积分」= 串行队列（服务端一个一个刷、号间 1~2s 随机间隔）。
   // 进度在账号表上方而不在弹窗里：它要跑几分钟，而用户此刻正在看这张表。
   $('btnBalanceAll').onclick = () => startBalanceAll();
+  if ($('btnProbeCooling')) $('btnProbeCooling').onclick = () => startBatch('probe', 'accounts/probe', '{}',
+    j => '批量测活开始（逐号探活，间隔 1.5~2.5 秒，进度见账号表上方）',
+    '批量测活：对当前冷却中的风控/模型受限账号逐个发一次最小请求。\n' +
+    '200109 风控号会消耗极少量积分，提前探测可能加重上游风控，建议接近冷却到期时使用；\n' +
+    '200114 用模型目录接口探测，不消耗积分。\n' +
+    '恢复则解除冷却；仍被风控（200109）继续冷却；仍受限（200114）冷却到期后再命中将自动禁用。继续？');
   // 每日积分需在官网手动领取（阿里云人机验证无法自动化），这里给个直达入口。
   if ($('btnOpenClaimSite')) $('btnOpenClaimSite').onclick = () => window.open('https://xiaohuanxiong.com/account/usage?lang=zh', '_blank', 'noopener');
   // 通用批量进度条的「中止」按钮（#batchBars 内，动态生成 → 事件委托）。

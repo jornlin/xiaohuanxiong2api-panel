@@ -225,6 +225,7 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/draw", p.withAuth(p.accountChallengeDraw))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/claim-rewards", p.withAuth(p.accountChallengeClaimRewards))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/checkin", p.withAuth(p.accountChallengeCheckin))
+	p.mux.HandleFunc("POST /panel/api/accounts/probe", p.withAuth(p.accountsProbe))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/makeup", p.withAuth(p.accountChallengeMakeup))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/challenge/records", p.withAuth(p.accountChallengeRecords))
 	// 批量打卡 / 批量抽奖（后台串行任务 + 进度轮询 + 中止）
@@ -564,7 +565,7 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 			out = append(out, it)
 			continue
 		}
-		if st.Cooling && st.Reason == "risk_lock" {
+		if st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted") {
 			it.Error = "风控冷却中"
 			out = append(out, it)
 			continue
@@ -631,7 +632,7 @@ func (p *Panel) reconcileCredits() int {
 	}
 	filled := 0
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
+		if st.Disabled || (st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted")) {
 			continue
 		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
@@ -864,7 +865,7 @@ func (p *Panel) keepaliveAll(w http.ResponseWriter, r *http.Request) {
 			skipped++
 			continue
 		}
-		if st.Cooling && st.Reason == "risk_lock" {
+		if st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted") {
 			skipped++
 			continue
 		}

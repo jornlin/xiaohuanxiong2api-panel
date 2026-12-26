@@ -189,7 +189,7 @@ func (p *Panel) grantsAll(w http.ResponseWriter, r *http.Request) {
 	uids := make([]string, 0, 16)
 	skipped := 0
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
+		if st.Disabled || (st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted")) {
 			skipped++
 			continue
 		}
@@ -330,7 +330,7 @@ func (p *Panel) invites(w http.ResponseWriter, r *http.Request) {
 	for i := range accounts {
 		st := accounts[i]
 		a := p.cfg.Pool.AuthByUID(st.UID)
-		if a == nil || st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
+		if a == nil || st.Disabled || (st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted")) {
 			skipped[i] = true
 			continue
 		}
@@ -460,7 +460,7 @@ func (p *Panel) tasksStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	uids := make([]string, 0, 16)
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
+		if st.Disabled || (st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted")) {
 			continue
 		}
 		if p.cfg.Pool.AuthByUID(st.UID) != nil {
@@ -521,7 +521,7 @@ func (p *Panel) profilesSync(w http.ResponseWriter, r *http.Request) {
 	uids := make([]string, 0, 16)
 	skipped := 0
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
+		if st.Disabled || (st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted")) {
 			skipped++
 			continue
 		}

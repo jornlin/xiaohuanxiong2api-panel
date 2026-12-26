@@ -105,8 +105,10 @@ type Status struct {
 	Disabled      bool      `json:"disabled"`
 	// DeviceUntrusted 上游 trusted_device=suspicious（device_session_mismatch，无自愈）：选号跳过。
 	DeviceUntrusted bool `json:"device_untrusted,omitempty"`
-	// RiskStreak 连续风控命中档位（200109/200114 递增冷却第几档，0 = 无）。
+	// RiskStreak 连续 200109 风控锁命中档位（递增冷却第几档，0 = 无）。
 	RiskStreak int `json:"risk_streak,omitempty"`
+	// RestrictedStreak 连续 200114 模型服务受限命中次数（达到阈值自动禁用）。
+	RestrictedStreak int `json:"restricted_streak,omitempty"`
 	// Preferred 手动把该号标成「优先消耗」：始终优先于每日积分/快过期/权重策略被选中，
 	// 用于尽快把指定账号的积分花完。持久化在 state.json；优先级最高（禁/冷却/在途满仍然跳过），
 	// 且压过会话粘性（见 handler.acquireAccount）。
@@ -164,10 +166,11 @@ type entry struct {
 	until     time.Time
 	errCount  int // 熔断计数（连败达阈出池）
 	// degradeCount 降权计数（不罚号失败）；breakerStreak 熔断已触发次数，用于指数退避。
-	degradeCount  int
-	breakerStreak int
-	softStreak    int // 软限流退避档位（429/404）
-	riskStreak    int // 风控锁退避档位（200109/200114，1m 起逐级递增到 12h）
+	degradeCount     int
+	breakerStreak    int
+	softStreak       int // 软限流退避档位（429/404）
+	riskStreak       int // 200109 风控锁退避档位（3h→6h→12h）
+	restrictedStreak int // 200114 模型服务受限连续命中次数（第 2 次自动禁用）
 	// deviceUntrusted 上游 trusted_device.device_bind_state=suspicious：会话绑在
 	// 另一台设备上，无自愈（bind/heartbeat 恒 400），选号直接避开，只能重登换票。
 	deviceUntrusted bool
@@ -267,11 +270,12 @@ type stateAccount struct {
 	Reason          string    `json:"reason,omitempty"`
 	Until           time.Time `json:"until,omitempty"`
 	// 连败/退避档位要持久化：重启丢掉退避档位等于每次重启都给故障号一次免费重试。
-	Breaker  int `json:"breaker_streak,omitempty"`
-	Soft     int `json:"soft_streak,omitempty"`
-	Risk     int `json:"risk_streak,omitempty"`
-	Degrade  int `json:"degrade_count,omitempty"`
-	SessDead int `json:"session_dead_fails,omitempty"`
+	Breaker    int `json:"breaker_streak,omitempty"`
+	Soft       int `json:"soft_streak,omitempty"`
+	Risk       int `json:"risk_streak,omitempty"`
+	Restricted int `json:"restricted_streak,omitempty"`
+	Degrade    int `json:"degrade_count,omitempty"`
+	SessDead   int `json:"session_dead_fails,omitempty"`
 	// 额度口径与美元余额也要持久化：国际版额度是美元，重启后凭 0 积分什么都恢复不出来，
 	// 面板会退回「无额度」。omitempty 让国内号（unit=credit）写出来的文件与以前一致。
 	Unit     string  `json:"credit_unit,omitempty"`
@@ -1155,6 +1159,7 @@ func (p *Pool) Enable(uid string) bool {
 	e.breakerStreak = 0
 	e.softStreak = 0
 	e.riskStreak = 0
+	e.restrictedStreak = 0
 	e.sessionDeadFails = 0
 	p.saveLocked()
 	return true
@@ -1204,6 +1209,7 @@ func (p *Pool) ClearCooldown(uid string) bool {
 	e.breakerStreak = 0
 	e.softStreak = 0
 	e.riskStreak = 0
+	e.restrictedStreak = 0
 	p.saveLocked()
 	return true
 }
@@ -1300,22 +1306,26 @@ func (p *Pool) CooldownSoft(uid, reason string, retryAfter time.Duration) {
 	p.saveLocked()
 }
 
-// 账号级风控锁（200109/200114）的递增冷却阶梯：首次命中只短暂隔离，避免一次
-// 上游抖动就把整池账号打进 6 小时冷却导致全池不可用；只有**连续**命中（期间没有
-// 一次成功）才逐级升级，直到 6~12h 覆盖上游较长的限制窗口。
-// 规则：同一冷却窗口内重复命中不叠加档位；冷却到期后有一次成功即由 NoteSuccess
-// 把 riskStreak 清零重新从 1 分钟起算。
+// 200109 风控锁的递增冷却阶梯。
+//
+// 实测（2026-12-25/26 请求归档）：修复出站指纹后，200109 锁定到恢复的间隔中位约
+// 2.5h、p90 约 2.7h、最长约 7.4h。旧阶梯从 1m 起步，在锁定期内反复探测会持续命中
+// 200109 并把档位推到 12h（状态里 83 个号到第 9 档），同时重试本身还会加重风控。
+// 因此第一档直接给 3h（覆盖多数号），仍锁定再 6h（累计 9h，覆盖最长观察值），
+// 第三次起 12h 封顶；期间成功一次即清零。
 var riskCooldownLadder = []time.Duration{
-	time.Minute,      // 第 1 次
-	3 * time.Minute,  // 第 2 次
-	5 * time.Minute,  // 第 3 次
-	10 * time.Minute, // 第 4 次
-	30 * time.Minute, // 第 5 次
-	time.Hour,        // 第 6 次
-	3 * time.Hour,    // 第 7 次
-	6 * time.Hour,    // 第 8 次
-	12 * time.Hour,   // 第 9 次及以后（封顶）
+	3 * time.Hour,  // 第 1 次
+	6 * time.Hour,  // 第 2 次
+	12 * time.Hour, // 第 3 次及以后（封顶）
 }
+
+// 200114「当前请求无权访问模型服务」是账号级模型服务限制：实测 49 个命中账号在
+// 两天归档里 0 个自行恢复，属于近似终态。首次给 6h 冷却；冷却到期后再次命中
+// （连续第 2 次）直接自动禁用，避免每个周期都拿它去撞一次 403。
+const (
+	modelRestrictedCooldown     = 6 * time.Hour
+	modelRestrictedDisableAfter = 2
+)
 
 func riskCooldownFor(streak int) time.Duration {
 	if streak < 1 {
@@ -1334,25 +1344,104 @@ func RiskCooldownSteps() []time.Duration {
 	return out
 }
 
-// CooldownRisk 记录一次风控锁（200109/200114）：按连续命中次数取递增冷却时长，
+// CooldownRisk 记录一次 200109 风控锁：按连续命中次数取递增冷却时长，
 // 不与其他冷却叠加（取更长者）。同一冷却窗口内并发/重复命中不升档。
 func (p *Pool) CooldownRisk(uid string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	e, ok := p.byUID[uid]
-	if !ok {
-		return
+	if e, ok := p.byUID[uid]; ok {
+		p.cooldownRiskLocked(e, false)
 	}
+}
+
+// cooldownRiskLocked force=true 用于主动测活：即使当前仍在冷却窗口内也按新命中升档。
+func (p *Pool) cooldownRiskLocked(e *entry, force bool) {
 	// 同一风控窗口内的并发/重复命中不叠加退避档位：一个请求换号重试或并发在途
 	// 可能在几秒内对同一个号报多次 200109，每次都 +1 会瞬间推到最高档。
-	if time.Now().Before(e.until) && e.reason == "risk_lock" {
+	if !force && time.Now().Before(e.until) && e.reason == "risk_lock" {
 		return
 	}
 	e.riskStreak++
+	if e.riskStreak > len(riskCooldownLadder) {
+		e.riskStreak = len(riskCooldownLadder)
+	}
 	d := riskCooldownFor(e.riskStreak)
 	e.setCooldownLocked(time.Now().Add(d), "risk_lock")
 	e.errCount = 0
 	p.saveLocked()
+}
+
+// CooldownModelRestricted 记录一次 200114 模型服务受限：首次冷却 6h；连续第 2 次
+// 自动禁用（返回 true），避免持续拿终态账号撞 403。
+func (p *Pool) CooldownModelRestricted(uid string) (disabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	return p.cooldownModelRestrictedLocked(e, false)
+}
+
+func (p *Pool) cooldownModelRestrictedLocked(e *entry, force bool) (disabled bool) {
+	if !force && time.Now().Before(e.until) && e.reason == "model_restricted" {
+		return e.disabled
+	}
+	e.restrictedStreak++
+	if e.restrictedStreak >= modelRestrictedDisableAfter {
+		e.disabled = true
+		e.until = time.Time{}
+		e.reason = "200114 无权访问模型服务（自动禁用）"
+		e.riskStreak = 0
+		e.errCount = 0
+		log.Printf("[pool] %s 连续 %d 次 200114 模型服务受限，自动禁用", e.a.UID, e.restrictedStreak)
+		p.saveLocked()
+		return true
+	}
+	e.setCooldownLocked(time.Now().Add(modelRestrictedCooldown), "model_restricted")
+	e.riskStreak = 0
+	e.errCount = 0
+	p.saveLocked()
+	return false
+}
+
+// ApplyProbeResult 根据一次主动测活的结果更新账号状态。
+// kind: ok | risk_lock | model_restricted | disabled | session_dead | other。
+// 返回是否触发禁用（用于调用方日志/汇报）。
+//
+// 注意：冷却期内主动测活仍失败时不额外升档（保持原冷却），避免用户点一次「测活」
+// 就把账号又推高一档；冷却到期后的正常请求/测活失败才按阶梯升档。
+func (p *Pool) ApplyProbeResult(uid, kind string) (disabled bool) {
+	switch kind {
+	case "ok":
+		p.ClearCooldown(uid)
+	case "risk_lock":
+		p.mu.Lock()
+		if e, ok := p.byUID[uid]; ok {
+			if time.Now().Before(e.until) && e.reason == "risk_lock" {
+				// 仍在冷却窗口内：保持原冷却，不额外升档。
+			} else {
+				p.cooldownRiskLocked(e, false)
+			}
+		}
+		p.mu.Unlock()
+	case "model_restricted":
+		p.mu.Lock()
+		if e, ok := p.byUID[uid]; ok {
+			if time.Now().Before(e.until) && e.reason == "model_restricted" {
+				// 仍在冷却窗口内：保持原冷却。
+			} else {
+				disabled = p.cooldownModelRestrictedLocked(e, false)
+			}
+		}
+		p.mu.Unlock()
+	case "disabled":
+		p.Disable(uid, "platform account unavailable")
+		return true
+	case "session_dead":
+		return p.NoteSessionDead(uid)
+	}
+	return disabled
 }
 
 // CooldownPlan 1005 权益不足的硬冷却（plan_credit，固定时长不叠加）。
@@ -1373,12 +1462,16 @@ func (p *Pool) NoteSuccess(uid string) {
 		// breakerStreak/softStreak/degradeCount 持久化在 state.json（errCount 只在内存）：
 		// 清了持久字段就必须落盘，否则崩在下次落盘前会带着虚高退避档位回来（下次一次 429
 		// 跳到高档位）。成功是热路径，所以只在真清了持久字段时才写一次。
-		persisted := e.degradeCount != 0 || e.breakerStreak != 0 || e.softStreak != 0
+		persisted := e.degradeCount != 0 || e.breakerStreak != 0 || e.softStreak != 0 || e.restrictedStreak != 0
 		e.errCount, e.degradeCount, e.breakerStreak, e.softStreak = 0, 0, 0, 0
 		// 风控锁冷却期内并发在途的另一次成功不能把 riskStreak 清零（否则下次命中
 		// 永远从最低档开始）；只有冷却已过期的正常成功才清档位。
 		if e.riskStreak != 0 && (e.until.IsZero() || !time.Now().Before(e.until)) {
 			e.riskStreak = 0
+			persisted = true
+		}
+		if e.restrictedStreak != 0 && (e.until.IsZero() || !time.Now().Before(e.until)) {
+			e.restrictedStreak = 0
 			persisted = true
 		}
 		if persisted {
@@ -1468,6 +1561,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Disabled:           e.disabled,
 		DeviceUntrusted:    e.deviceUntrusted,
 		RiskStreak:         e.riskStreak,
+		RestrictedStreak:   e.restrictedStreak,
 		Preferred:          e.preferred,
 		ErrCount:           e.errCount,
 		Degraded:           e.degradeCount,
@@ -1505,7 +1599,9 @@ func (p *Pool) load() {
 		// risk_lock 截止时刻钳到当前档位上限，避免旧状态继续把整池锁到数小时后。
 		until, riskStreak := s.Until, s.Risk
 		if s.Reason == "risk_lock" {
-			if riskStreak < 1 {
+			// 旧版短阶梯（1m 起步）在锁定期内反复探测，把大量账号推到第 9 档（12h）；
+			// 新阶梯只有 3 档，存量超档的一律回到首档（3h），避免继续被旧状态锁 10h+。
+			if riskStreak < 1 || riskStreak > len(riskCooldownLadder) {
 				riskStreak = 1
 			}
 			if target := time.Now().Add(riskCooldownFor(riskStreak)); until.After(target) {
@@ -1527,6 +1623,7 @@ func (p *Pool) load() {
 			breakerStreak:      s.Breaker,
 			softStreak:         s.Soft,
 			riskStreak:         riskStreak,
+			restrictedStreak:   s.Restricted,
 			degradeCount:       s.Degrade,
 			sessionDeadFails:   s.SessDead,
 			unit:               s.Unit,
@@ -1574,6 +1671,7 @@ func (p *Pool) saveLocked() {
 			Breaker:            e.breakerStreak,
 			Soft:               e.softStreak,
 			Risk:               e.riskStreak,
+			Restricted:         e.restrictedStreak,
 			Degrade:            e.degradeCount,
 			SessDead:           e.sessionDeadFails,
 			Unit:               e.unit,

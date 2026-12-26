@@ -1316,6 +1316,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <h3>账号池 <span class="hint" id="accNote"></span></h3>
           <span class="grow"></span>
           <button class="xs" id="btnBalanceAll" title="逐号串行刷新（号间 1~2 秒随机间隔，防频率风控）。全池约几分钟，进度显示在账号表上方">刷新积分</button>
+          <button class="xs" id="btnProbeCooling" title="对冷却中的风控/模型受限账号逐个发送最小探活请求（200109 会消耗极少量积分；200114 用模型目录接口不消耗积分）：恢复则解除冷却，仍 200109 继续冷却，200114 连续两次自动禁用。提前探测 200109 可能加重上游风控，建议冷却接近到期时使用">批量测活</button>
           <button class="xs" id="btnOpenClaimSite" title="每日积分需在官网手动领取（阿里云人机验证无法自动化）；点此打开官网「资源用量」页">官网领积分 ↗</button>
           <button class="xs" id="btnSetPasswords" title="批量设置密码：对未设密码且 token 仍有效的账号自动设随机密码并立即密码登录续期；已保存密码的号顺便续期；已设过密码（未知密码）/已过期的号会列出来">批量设密码</button>
           <button class="xs" id="btnChangePasswords" title="批量改密码：对已保存密码的账号用旧密码改成新的随机密码并立即密码登录续期（走 PUT /api/iam/v1/account/password/old）；未保存密码/已过期/旧密码失效的号会列出来等人工处理">批量改密码</button>

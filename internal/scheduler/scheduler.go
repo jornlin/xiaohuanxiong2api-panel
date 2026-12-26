@@ -419,7 +419,7 @@ func (s *Scheduler) RunBalanceRefreshPaced(pace Pace) BalanceRun {
 		}
 		// 200109 风控锁冷却中的号不做余额探测：任何请求都可能被上游记成异常调用，
 		// 静默等冷却结束再恢复。
-		if st.Cooling && st.Reason == "risk_lock" {
+		if st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted") {
 			continue
 		}
 		if a := s.cfg.Pool.AuthByUID(st.UID); a != nil {
@@ -833,8 +833,11 @@ func (s *Scheduler) noteAuthFailure(uid string, err error) {
 		s.cfg.Pool.CooldownRisk(uid)
 		log.Printf("%s: 200109 账号级风控锁 — 长冷却", uid)
 	case upstream.ErrAccountRestricted:
-		s.cfg.Pool.CooldownRisk(uid)
-		log.Printf("%s: 200114 无权访问模型服务 — 长冷却", uid)
+		if s.cfg.Pool.CooldownModelRestricted(uid) {
+			log.Printf("%s: 200114 连续受限 — 已自动禁用", uid)
+		} else {
+			log.Printf("%s: 200114 无权访问模型服务 — 冷却 6h", uid)
+		}
 	}
 }
 
@@ -854,8 +857,8 @@ func (s *Scheduler) RunRefreshNow() {
 		if st.Disabled {
 			continue
 		}
-		if st.Cooling && st.Reason == "risk_lock" {
-			continue // 风控冷却中不打扰上游
+		if st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted") {
+			continue // 风控/模型受限冷却中不打扰上游
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
 		if a == nil || a.RefreshTokenValue() == "" {

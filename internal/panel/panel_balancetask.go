@@ -111,7 +111,7 @@ func (p *Panel) BalanceStart() balanceJob {
 			continue
 		}
 		// 风控冷却中的号不做余额探测：静默等上游解除限制。
-		if st.Cooling && st.Reason == "risk_lock" {
+		if st.Cooling && (st.Reason == "risk_lock" || st.Reason == "model_restricted") {
 			skipped++
 			continue
 		}

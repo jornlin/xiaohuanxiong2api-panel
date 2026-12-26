@@ -965,9 +965,12 @@ func (h *Handler) noteFailure(uid string, kind upstream.ErrKind, retryAfterSecs 
 		h.cfg.Pool.CooldownRisk(uid)
 		log.Printf("risk lock uid=%s — 冷却（200109 风控临时限制）", uid)
 	case upstream.ErrAccountRestricted:
-		// 200114 无权访问模型服务：上游账号级限制，同样走递增冷却。
-		h.cfg.Pool.CooldownRisk(uid)
-		log.Printf("account restricted uid=%s — 冷却（200114 无权访问模型服务）", uid)
+		// 200114 无权访问模型服务：账号级限制；首次 6h 冷却，连续第 2 次自动禁用。
+		if h.cfg.Pool.CooldownModelRestricted(uid) {
+			log.Printf("account restricted uid=%s — 连续 200114，已自动禁用", uid)
+		} else {
+			log.Printf("account restricted uid=%s — 冷却 6h（200114 无权访问模型服务）", uid)
+		}
 	case upstream.ErrServer:
 		// 上游 5xx 是服务端/模型侧故障（实测 503 毫秒级返回、同一账号随后照常成功），
 		// 与账号健康无关。罚号只会把整池推向熔断——上游抖一轮，面板所有号一起「冷却」，
