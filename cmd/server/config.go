@@ -32,8 +32,8 @@ type Config struct {
 	APIKey    string `json:"api_key"`    // 空 = 不鉴权（仅本机用）；单一来源就是这一项
 	AuthDir   string `json:"auth_dir"`   // "./auths"
 	StateFile string `json:"state_file"` // "./data/state.json"
-	// DefaultModel 请求缺 model（或写 auto）时用它：官方目录里的 "Auto"。
-	DefaultModel string `json:"default_model"` // "Auto"
+	// DefaultModel 请求缺 model（或写 auto）时用它：必须是上游目录里存在的模型名。
+	DefaultModel string `json:"default_model"` // "raccoon-090dd3"
 
 	Cooldown struct {
 		// PlanCredit 额度不足/套餐不支持时的硬冷却时长。
@@ -196,7 +196,7 @@ func Default() *Config {
 		APIKey:       "",
 		AuthDir:      "./auths",
 		StateFile:    "./data/state.json",
-		DefaultModel: "Auto",
+		DefaultModel: "raccoon-090dd3",
 	}
 	c.Cooldown.PlanCredit = "12h"
 	c.Cooldown.SoftRate = "10s"
@@ -577,7 +577,7 @@ func (c *Config) normalize() error {
 		c.Upstream.IdleTimeoutSeconds = 300
 	}
 	if c.DefaultModel == "" {
-		c.DefaultModel = "Auto"
+		c.DefaultModel = "raccoon-090dd3"
 	}
 	if c.Logging.RequestArchiveRetentionDays <= 0 {
 		c.Logging.RequestArchiveRetentionDays = 7

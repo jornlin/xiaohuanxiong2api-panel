@@ -20,7 +20,6 @@ func (panelFakeProvider) CheckAlive(ctx context.Context, addrs []string) ([]stri
 func (panelFakeProvider) ValidSeconds(ctx context.Context, addrs []string) (map[string]int64, error) {
 	return nil, nil
 }
-func (panelFakeProvider) Balance(ctx context.Context) (int, error) { return 0, nil }
 func (panelFakeProvider) BalanceDetail(ctx context.Context) (proxy.BalanceInfo, error) {
 	return proxy.BalanceInfo{Remain: 0, Fetch: 0}, nil
 }

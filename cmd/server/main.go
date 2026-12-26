@@ -416,13 +416,6 @@ func (a *proxyAdapter) Acquire(uid string) (*upstream.ProxyLease, error) {
 	}
 	return &upstream.ProxyLease{Exit: exit, OnRelease: lease.Release}, nil
 }
-func (a *proxyAdapter) FallbackAllowed() bool {
-	p := a.get()
-	if p == nil {
-		return true
-	}
-	return p.FallbackAllowed()
-}
 func (a *proxyAdapter) RecordSuccess(addr string, tokens int64) {
 	if p := a.get(); p != nil {
 		p.RecordSuccess(addr, tokens)

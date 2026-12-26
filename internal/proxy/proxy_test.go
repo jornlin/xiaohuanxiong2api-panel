@@ -53,7 +53,6 @@ func (f *fakeProvider) CheckAlive(ctx context.Context, addrs []string) ([]string
 func (f *fakeProvider) ValidSeconds(ctx context.Context, addrs []string) (map[string]int64, error) {
 	return nil, nil
 }
-func (f *fakeProvider) Balance(ctx context.Context) (int, error) { return f.balance, nil }
 func (f *fakeProvider) BalanceDetail(ctx context.Context) (BalanceInfo, error) {
 	return BalanceInfo{Remain: f.balance, Fetch: f.balance}, nil
 }
@@ -281,10 +280,6 @@ func TestKuaidailiProvider(t *testing.T) {
 	if err != nil || vt["1.2.3.4:1001"] != 5400 {
 		t.Fatalf("ValidSeconds = %v, %v", vt, err)
 	}
-	bal, err := kp.Balance(context.Background())
-	if err != nil || bal != 88 {
-		t.Fatalf("Balance = %d, %v", bal, err)
-	}
 	bi, err := kp.BalanceDetail(context.Background())
 	if err != nil || bi.Remain != 88 || bi.Fetch != 120 {
 		t.Fatalf("BalanceDetail = %+v, %v", bi, err)
@@ -336,14 +331,14 @@ func TestLifecycleLog(t *testing.T) {
 // 代理全失效时是否允许回退直连由 fallback_direct 决定。
 func TestFallbackAllowed(t *testing.T) {
 	p := newTestPool(t, DefaultConfig(), nil)
-	if !p.FallbackAllowed() {
+	if !p.Config().FallbackDirect {
 		t.Fatal("默认应允许回退直连")
 	}
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.FallbackDirect = false
 	p.ApplyConfig(cfg)
-	if p.FallbackAllowed() {
+	if p.Config().FallbackDirect {
 		t.Fatal("fallback_direct=false 时不应允许回退")
 	}
 }

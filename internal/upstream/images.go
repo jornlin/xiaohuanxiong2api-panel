@@ -127,8 +127,16 @@ func (c *Client) doImageAddr(ctx context.Context, a *auth.Auth, path, contentTyp
 		return nil, "", &Error{Kind: ErrServer, Status: http.StatusBadGateway, Msg: "读取生图响应失败"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		kind := Classify(resp.StatusCode, string(raw))
+		if r := c.ProxyRouter(); r != nil && proxyAddr != "" {
+			if kind == ErrRiskLock || kind == ErrAccountRestricted || kind == ErrAccountDisabled {
+				r.RecordRisk(proxyAddr)
+			} else if resp.StatusCode >= 500 {
+				r.RecordFailure(proxyAddr, fmt.Errorf("upstream HTTP %d", resp.StatusCode))
+			}
+		}
 		return nil, "", &Error{
-			Kind:   Classify(resp.StatusCode, string(raw)),
+			Kind:   kind,
 			Status: resp.StatusCode,
 			Msg:    fmt.Sprintf("生图上游 HTTP %d: %s", resp.StatusCode, truncate(errorText(raw), 200)),
 		}

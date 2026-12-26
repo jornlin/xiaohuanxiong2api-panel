@@ -39,7 +39,7 @@ type Config struct {
 	RetryDelay    time.Duration
 	RetryMaxDelay time.Duration
 	RefreshSkew   time.Duration   // token 预刷新窗口，默认 10m
-	DefaultModel  string          // 默认 Auto
+	DefaultModel  string          // 默认 raccoon-090dd3（目录里存在的模型名）
 	PromptMode    string          // passthrough / custom / append
 	PromptText    string          // custom/append 用的提示词文本
 	Session       *session.Router // 可选，会话粘性（同一会话粘同一账号）

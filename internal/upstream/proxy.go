@@ -38,8 +38,6 @@ func (l *ProxyLease) Release() {
 // Acquire 为一次上游请求申请槽位；Record* 只记统计，不因此释放 IP。
 type ProxyRouter interface {
 	Acquire(uid string) (*ProxyLease, error)
-	// FallbackAllowed 代理池启用时，无可用槽位是否允许回退直连；false 表示必须走代理。
-	FallbackAllowed() bool
 	RecordSuccess(addr string, tokens int64)
 	RecordFailure(addr string, err error)
 	RecordRisk(addr string)

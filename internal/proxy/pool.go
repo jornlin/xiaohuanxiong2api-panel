@@ -739,11 +739,6 @@ func (p *Pool) ProxyURL(ip *ProxyIP) (*url.URL, error) {
 	return url.Parse("http://" + ip.Addr)
 }
 
-// FallbackAllowed 代理池当前生效时，无可用 IP 是否允许回退直连（来自配置 fallback_direct）。
-func (p *Pool) FallbackAllowed() bool {
-	return p.Config().FallbackDirect
-}
-
 // Acquire 为一次上游请求占用一个代理出口槽位。
 //
 // 槽位共享：不绑定账号，只要求 IP 活跃、未到期且 InFlight < ipCapacity。

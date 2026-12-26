@@ -29,7 +29,6 @@ func (p *e2eProvider) CheckAlive(ctx context.Context, addrs []string) ([]string,
 func (p *e2eProvider) ValidSeconds(ctx context.Context, addrs []string) (map[string]int64, error) {
 	return nil, nil
 }
-func (p *e2eProvider) Balance(ctx context.Context) (int, error) { return 0, nil }
 func (p *e2eProvider) BalanceDetail(ctx context.Context) (proxy.BalanceInfo, error) {
 	return proxy.BalanceInfo{}, nil
 }
@@ -47,7 +46,6 @@ func (r *e2eRouter) Acquire(uid string) (*upstream.ProxyLease, error) {
 	}
 	return &upstream.ProxyLease{Exit: exit, OnRelease: l.Release}, nil
 }
-func (r *e2eRouter) FallbackAllowed() bool             { return r.p.FallbackAllowed() }
 func (r *e2eRouter) RecordSuccess(a string, t int64)   { r.p.RecordSuccess(a, t) }
 func (r *e2eRouter) RecordFailure(a string, err error) { r.p.RecordFailure(a, err) }
 func (r *e2eRouter) RecordRisk(a string)               { r.p.RecordRisk(a) }

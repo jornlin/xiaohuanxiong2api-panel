@@ -325,14 +325,6 @@ func (p *KuaidailiProvider) ValidSeconds(ctx context.Context, addrs []string) (m
 }
 
 // Balance 按量付费订单剩余可提取 IP 数：GET /api/getipbalance。
-func (p *KuaidailiProvider) Balance(ctx context.Context) (int, error) {
-	b, err := p.BalanceDetail(ctx)
-	if err != nil {
-		return -1, err
-	}
-	return b.Remain, nil
-}
-
 // BalanceDetail 快代理 getipbalance 完整响应：
 // balance = 剩余去重量（按量付费为当前剩余，集中提取型为今日剩余）；
 // fetch_balance = 剩余提取量（重复 IP 只计提取量，两个余额任一耗尽即不能继续提取）。

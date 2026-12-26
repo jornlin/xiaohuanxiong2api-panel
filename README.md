@@ -173,12 +173,12 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | `listen` | `127.0.0.1:7867` | 监听地址（容器部署要 `:7867`） |
 | `api_key` | `""` | `/v1/*` 与面板的密钥；空 = 不鉴权（仅本机） |
 | `auth_dir` / `state_file` | `./auths` / `./data/state.json` | 账号目录与池状态 |
-| `default_model` | `Auto` | 请求没带 model（或写 `auto`）时用。`Auto` 是上游官方目录里的真实模型名，由上游自己挑模型 |
+| `default_model` | `raccoon-090dd3` | 请求缺 model（或写 `auto`）时使用；须为上游目录中存在的模型名 |
 | `upstream.llm_base` / `auth_base` | 内置常量 | 推理网关 / 鉴权基址 |
 | `upstream.points_base` / `origin` / `community_base` | 内置常量 | 积分 / 主站（手机端首登奖励）/ 社区活动域（打卡挑战） |
 | `upstream.timeout_seconds` / `header_timeout_seconds` / `idle_timeout_seconds` | `120/120/300` | 短请求总超时 / 首字节超时 / 流内空闲 |
 | `upstream.user_agent` / `client_version` | 内置 | 出站 UA / `x-client-version` 指纹头（默认对齐官方桌面端 `v1.3.7`，自动带 `X-Request-Id` / `x-client-os-version`；**不发 `X-Client-Device-ID`**：本地 device_id 与上游绑定值不一致会被判 device_session_mismatch → 403 200114） |
-| `proxy.*` | 见示例 | 短效代理池（按需弹性）：`enabled`、`provider`（`kuaidaili`）、`secret_id`/`secret_key`/`order_id`、代理鉴权 `username`/`password`（可选：留空自动调 getproxyauthorization 获取订单鉴权信息）、直连容量 `direct_max_concurrency`、单 IP 并发槽位 `ip_capacity_concurrency`（默认 15，按请求动态分配，不绑定账号）、`max_ips`、`ttl_seconds`、`check_interval_seconds`、`probe_url`、`fallback_direct`（无可用槽位时是否回退直连，默认 true；false 则返回 503 不使用本机出口）。共享槽位池：IP 在生命周期内保持可用，普通请求失败（账号/上游 4xx/5xx）不释放；代理传输层错误（Proxy Failed/407/连接失败）会立即触发该 IP 实测，连续验活失败确认不可用后释放；**失败熔断**：2 分钟窗口内传输层失败 ≥2 次、连续失败 ≥3 次或失败率达到 30%（≥6 样本）时临时隔离 2 分钟（不释放 IP，隔离期不分配，到期自动回候选并重新探测，验活通过解除隔离）；隔离/不健康 IP 不计入可用容量，`ensureCapacity` 会补拉备用 IP；每出口超时缩短为 30s（建连 8s），卡死代理快速失败；剩余有效期优先取快代理 getdpsvalidtime（失败回落 TTL），并每 5 分钟刷新；到期不会直接释放，先实际验活，仍可用则延长 5 分钟，确认不可用才标记过期；请求失败不释放；主动验活连续失败（自测确认不可用）或人工释放才释放。面板展示自测状态、隔离状态与有效期来源，事件日志记录 `reason`/`healthy`/`isolated` 便于排查。有活跃 IP 且有空槽时优先走代理，避免暴露本机出口。面板「代理池」页右上角「代理设置」打开配置弹层，除切换供应商外保存后热生效；页面「刷新余额」可即时查询快代理订单剩余去重量/提取量（`getipbalance` 的 `balance`/`fetch_balance`），后台约每分钟自动刷新 |
+| `proxy.*` | 见示例 | 短效代理池（按需弹性），见下文「代理池」。快速说明：`enabled`、`provider`（`kuaidaili`）、`secret_id`/`secret_key`、可选 `order_id`/`username`/`password`（留空自动 `getproxyauthorization`）、`direct_max_concurrency`（默认 10，低峰直连阈值）、`ip_capacity_concurrency`（默认 15，单 IP 共享槽位，不绑定账号）、`max_ips`、`ttl_seconds`、`check_interval_seconds`、`probe_url`（空=内置模型目录探测）、`fallback_direct`（无可用槽位回退直连；false 返回 503） |
 | `cooldown.plan_credit` / `soft_rate` / `soft_rate_max` | `12h/10s/60s` | 额度、限流冷却与退避封顶（429 由全局闸门限速，账号冷却只做短隔离） |
 | `retry.max_rotate` / `busy_rotate` | `3` / `6` | 换号重试预算：普通错误（400/422/业务）最多尝试账号数；上游繁忙/5xx/额度/凭证失效额外换号次数 |
 | `retry.delay_ms` / `max_delay_ms` | `250` / `2000` | 换号前短退避基数与单次上限（指数增长 + ±50% 抖动） |
@@ -305,6 +305,35 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 「奖励汇总」为全池抽奖 + 阶段奖励台账（奖品聚合卡、来源与类型筛选、搜索、兑换码一键复制、明细含过期时间与物流单号）。
 「兑换商店」= 坚果兑换商品（商品卡 + 选账号弹窗 + 批量进度条；兑换真扣坚果不可撤销，数量受 `per_user_limit` 约束）。
 
+## 代理池（短效代理）
+
+只接管 **LLM 对话与生图** 出站请求；token 刷新、续期、签到、余额、打卡等账号维护请求始终直连。
+默认 `proxy.enabled=false`（全部直连），在面板「代理池」页右上角「代理设置」启用并填写快代理凭据，保存后热生效。
+
+**共享并发槽位池**：每个 IP 默认 15 个并发槽位（`ip_capacity_concurrency`），按请求动态 `Acquire/Release`，
+不绑定账号；并发超过直连容量（`direct_max_concurrency`，默认 10）才按需拉取新 IP，上限 `max_ips`。
+有活跃 IP 且有空槽时优先走代理，避免暴露本机出口；无可用槽位时按 `fallback_direct` 回退直连或返回 503。
+日间有效 IP 选择：健康优先 → 上次同账号使用的 IP（软亲和，不占槽）→ 槽位负载最低 → LRU。
+剩余有效期优先取快代理 `getdpsvalidtime`，每 5 分钟刷新，失败回落 TTL。
+
+**生命周期**（请求失败、200109/200114 风控、单次验活失败都不释放 IP）：
+
+- 到期先实际验活（`ProbeURL`，空则内置模型目录）：仍可用延长 5 分钟，确认不可用才 `expired`；
+- 主动验活连续 2 次失败（自测确认不可用）或人工释放 → `released`；
+- 请求传输层错误（Proxy Failed / 407 / EOF / 超时 / 连接失败）触发该 IP 定向实测，确认不可用才释放；
+- **失败熔断**：2 分钟窗口内传输层失败 ≥2 次、连续失败 ≥3 次或失败率 ≥30%（≥6 样本）→ 临时隔离 2 分钟
+  （不释放，隔离期不分配，到期自动回候选并重新探测，验活通过解除隔离）；隔离/不健康 IP 不计入可用容量，
+  `ensureCapacity` 会补拉备用 IP；
+- 每出口超时：首字节 30s、建连 8s、非流式总超时 45s（坏代理由此快速暴露，不挂死槽位）。
+
+**面板**：「代理池」页运行态（活跃 IP 表：代理地址 / 状态 / 自测或隔离状态 / 槽位占用 / 剩余有效期来源 /
+请求·成功·失败·风控·Tokens / 最近账号 / 释放；KPI：活跃 IP、当前并发与槽位、累计获取/余额、请求/失败与风控；
+隔离数量；生命周期事件表），「代理设置」弹层（关闭后不占主页面）；「刷新余额」即时查询订单剩余去重量/提取量
+（`getipbalance` 的 `balance`/`fetch_balance`），后台约每分钟自动刷新。
+接口：`GET /panel/api/proxy/status`、`GET /panel/api/proxy/events`、`POST /panel/api/proxy/balance`、`POST /panel/api/proxy/release`。
+事件日志 `data/proxy-events.jsonl` 记录 `acquire/isolate/unisolate/recover/unhealthy/release/expire/extend` 及
+`reason`/`healthy`/`isolated`/`recent_fail` 字段；请求记录带 `proxied`/`proxy`（面板「线路 / 代理」列，支持 `proxied=yes|no` 筛选）。
+
 ## 接入客户端
 
 **Claude Code**
@@ -383,10 +412,25 @@ go test ./...          # internal/server 用 httptest 假上游覆盖三协议 �
 go test -race ./...
 ```
 
+### 发版
+
+不跟上游 `1.x`。发版是打时间标签并推送，工作流看到 `v*` 才创建 Release。版本号是上海时间，形如
+`v2026.9.26.711`（日期 + 小时不补零 + 两位分钟），标签、Release、二进制用同一个号（面板会自己加 `v`）。
+不要打 `v1.x` 标签，也不要手改 `appVersion`。
+
+```bash
+# 本机 Windows/git-bash 无 tzdata 时 `TZ=Asia/Shanghai date` 会静默回落 UTC（早 8 小时），显式加 8 小时：
+VERSION=$(TZ=Asia/Shanghai date +%Y.%-m.%-d.%-H%M)
+[ "$(TZ=UTC date +%H)" = "$(TZ=Asia/Shanghai date +%H)" ] && VERSION=$(date -u -d '+8 hours' +%Y.%-m.%-d.%-H%M)
+git tag "v$VERSION"
+git push origin "v$VERSION"
+```
+
+本地构建不注入，面板显示 `dev`。同一分钟再发才会撞号。
+
 ## 血统与致谢
 
-本仓是 [workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) 的严格派生（同一作者），只把上游适配层换成小浣熊；基线仓仍在维护，但不保证能力随时同步。
-面板形态与目录结构沿用基线，问题在本仓处理，不向上游基线仓报。
+本仓的派生来源与致谢见顶部说明；面板形态与目录结构沿用基线，问题在本仓处理，不向上游基线仓报。
 
 ## License
 

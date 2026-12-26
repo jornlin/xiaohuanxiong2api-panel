@@ -99,8 +99,6 @@ type Provider interface {
 	CheckAlive(ctx context.Context, addrs []string) (alive []string, err error)
 	// ValidSeconds 查询指定代理的剩余有效期（秒）；不支持返回 nil, nil。
 	ValidSeconds(ctx context.Context, addrs []string) (map[string]int64, error)
-	// Balance 剩余可提取 IP 数（按量付费）；不支持返回 -1, nil。
-	Balance(ctx context.Context) (int, error)
 	// BalanceDetail 完整余额（去重量 + 提取量）；不支持返回 -1 字段。
 	BalanceDetail(ctx context.Context) (BalanceInfo, error)
 }
