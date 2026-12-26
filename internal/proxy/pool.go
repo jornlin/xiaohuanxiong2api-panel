@@ -1007,6 +1007,14 @@ func (p *Pool) load() {
 		if ip.State == "active" {
 			ip.Healthy = true
 		}
+		// 鉴权信息不落盘（json:"-"）；重启后从供应商配置/接口补全，否则代理会 407。
+		if ip.Username == "" && ip.Password == "" && p.provider != nil {
+			if prov, ok := p.provider.(interface{ Credentials() (string, string) }); ok {
+				if u, pw := prov.Credentials(); u != "" {
+					ip.Username, ip.Password = u, pw
+				}
+			}
+		}
 		p.ips = append(p.ips, ip)
 		p.byAddr[ip.Addr] = ip
 	}
