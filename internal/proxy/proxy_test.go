@@ -612,3 +612,26 @@ func TestNonProxyFailureDoesNotProbe(t *testing.T) {
 		t.Fatalf("普通请求失败不应触发验活/释放: %+v", ip)
 	}
 }
+
+func TestIsProxyTransportError(t *testing.T) {
+	yes := []string{
+		`Post "https://x": Proxy Failed`,
+		`Post "https://x": Proxy Setup Failed`,
+		`Post "https://x": Proxy Authentication Required`,
+		`Post "https://x": EOF`,
+		`Post "https://x": net/http: timeout awaiting response headers`,
+		`read tcp 1.2.3.4:5->6.7.8.9:10: read: connection reset by peer`,
+		`dial tcp: i/o timeout`,
+	}
+	for _, m := range yes {
+		if !isProxyTransportError(m) {
+			t.Errorf("应识别为代理传输错误: %s", m)
+		}
+	}
+	no := []string{`upstream HTTP 500`, `HTTP 403: user_disabled_error`, `failed to parse response`}
+	for _, m := range no {
+		if isProxyTransportError(m) {
+			t.Errorf("不应识别为代理传输错误: %s", m)
+		}
+	}
+}

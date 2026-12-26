@@ -167,9 +167,11 @@ type traceWriter struct {
 }
 
 func (t *traceWriter) WriteHeader(code int) {
-	if t.status == 0 {
-		t.status = code
+	if t.status != 0 {
+		// 已经写过状态行：重复 WriteHeader 只会让 net/http 打 superfluous 日志。
+		return
 	}
+	t.status = code
 	t.ResponseWriter.WriteHeader(code)
 }
 

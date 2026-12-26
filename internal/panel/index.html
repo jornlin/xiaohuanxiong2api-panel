@@ -2177,7 +2177,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
               <input name="proxy_order_id" autocomplete="off" placeholder="老版 orderid 接口才需要"></label>
             <label class="fld"><span class="lb">探测地址（可选）</span>
               <input name="proxy_probe_url" placeholder="https://xiaohuanxiong.com/api/web/llm/v2/model_catalog">
-              <span class="hint">留空只用官方 checkdpsvalid 验活；填了在官方接口不可用时兜底探测</span></label>
+              <span class="hint">留空只用官方 checkdpsvalid；填了会在官方显示有效时再用真实请求确认出口可用（推荐填 https://xiaohuanxiong.com/api/web/llm/v2/model_catalog）</span></label>
           </div>
         </div>
 

@@ -590,6 +590,24 @@ func (p *Pool) checkAlive() {
 	for _, a := range alive {
 		aliveSet[a] = true
 	}
+	// 供应商验活接口可能仍显示有效但出口实际连不通：配置了 ProbeURL 时叠加真实探测。
+	if p.Config().ProbeURL != "" && len(aliveSet) > 0 {
+		checkAddrs := make([]string, 0, len(aliveSet))
+		for a := range aliveSet {
+			checkAddrs = append(checkAddrs, a)
+		}
+		if local := p.localProbe(ctx, checkAddrs); local != nil {
+			localSet := map[string]bool{}
+			for _, a := range local {
+				localSet[a] = true
+			}
+			for a := range aliveSet {
+				if !localSet[a] {
+					aliveSet[a] = false
+				}
+			}
+		}
+	}
 	now := p.now()
 	p.mu.Lock()
 	for _, ip := range p.ips {
@@ -883,7 +901,12 @@ func (p *Pool) RecordFailure(addr string, err error) {
 // isProxyTransportError 判断是否为代理出口本身的传输层错误（不是上游 4xx/5xx 业务错误）。
 func isProxyTransportError(msg string) bool {
 	lower := strings.ToLower(msg)
-	for _, s := range []string{"proxy failed", "proxy authentication required", "proxyconnect", "proxy error", "407"} {
+	for _, s := range []string{
+		"proxy failed", "proxy setup failed", "proxy authentication required",
+		"proxyconnect", "proxy error", "407",
+		"eof", "timeout awaiting response headers", "connection reset by peer",
+		"connection refused", "i/o timeout", "no such host",
+	} {
 		if strings.Contains(lower, s) {
 			return true
 		}
@@ -917,6 +940,14 @@ func (p *Pool) probeOne(addr string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	aliveSet, checked, unsupported := p.probeAddrsAlive(ctx, []string{addr})
+	// 供应商验活接口可能仍显示有效，但实际出口已连不通（Proxy Failed/EOF/超时）；
+	// 若配置了 ProbeURL，再用真实网络请求确认一次。
+	if checked && aliveSet[addr] && p.Config().ProbeURL != "" {
+		local := p.localProbe(ctx, []string{addr})
+		if local == nil || len(local) == 0 {
+			aliveSet[addr] = false
+		}
+	}
 	now := p.now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
