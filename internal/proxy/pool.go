@@ -74,6 +74,9 @@ type tokSample struct {
 	tokens int64
 }
 
+// DefaultProbeURL 默认探测地址：经代理请求小浣熊模型目录，验证代理出口实际连通性。
+const DefaultProbeURL = "https://xiaohuanxiong.com/api/web/llm/v2/model_catalog"
+
 const (
 	// autoReleaseHealthFailThreshold 连续主动验活失败次数达到该值后自动释放。
 	// 请求失败（可能是账号/上游问题）不触发释放；只有主动验活（自测）连续失败
@@ -537,13 +540,6 @@ func (p *Pool) probeAddrsAlive(ctx context.Context, addrs []string) (alive map[s
 	if err != nil {
 		log.Printf("[proxy] 验活接口失败，尝试本地探测: %v", err)
 	}
-	if p.Config().ProbeURL == "" {
-		// Provider 不支持验活（nil, nil）且没有 ProbeURL：没有任何实际测试手段。
-		if err == nil {
-			return nil, false, true
-		}
-		return nil, false, false
-	}
 	if local := p.localProbe(ctx, addrs); local != nil {
 		set := make(map[string]bool, len(local))
 		for _, a := range local {
@@ -591,7 +587,7 @@ func (p *Pool) checkAlive() {
 		aliveSet[a] = true
 	}
 	// 供应商验活接口可能仍显示有效但出口实际连不通：配置了 ProbeURL 时叠加真实探测。
-	if p.Config().ProbeURL != "" && len(aliveSet) > 0 {
+	if len(aliveSet) > 0 {
 		checkAddrs := make([]string, 0, len(aliveSet))
 		for a := range aliveSet {
 			checkAddrs = append(checkAddrs, a)
@@ -636,8 +632,9 @@ func (p *Pool) checkAlive() {
 // localProbe 本地探测：经代理访问 ProbeURL，2xx/3xx/4xx 都算可达（4xx 也证明出口能连上游）。
 func (p *Pool) localProbe(ctx context.Context, addrs []string) []string {
 	cfg := p.Config()
-	if cfg.ProbeURL == "" {
-		return nil
+	probeURL := cfg.ProbeURL
+	if probeURL == "" {
+		probeURL = DefaultProbeURL
 	}
 	alive := make([]string, 0, len(addrs))
 	for _, a := range addrs {
@@ -648,7 +645,7 @@ func (p *Pool) localProbe(ctx context.Context, addrs []string) []string {
 		}
 		tr := &http.Transport{Proxy: http.ProxyURL(u)}
 		client := &http.Client{Timeout: 8 * time.Second, Transport: tr}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, cfg.ProbeURL, nil)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 		resp, err := client.Do(req)
 		if err == nil {
 			resp.Body.Close()
@@ -941,8 +938,8 @@ func (p *Pool) probeOne(addr string) {
 	defer cancel()
 	aliveSet, checked, unsupported := p.probeAddrsAlive(ctx, []string{addr})
 	// 供应商验活接口可能仍显示有效，但实际出口已连不通（Proxy Failed/EOF/超时）；
-	// 若配置了 ProbeURL，再用真实网络请求确认一次。
-	if checked && aliveSet[addr] && p.Config().ProbeURL != "" {
+	// 用真实网络请求经代理确认一次（默认探测地址内置）。
+	if checked && aliveSet[addr] {
 		local := p.localProbe(ctx, []string{addr})
 		if local == nil || len(local) == 0 {
 			aliveSet[addr] = false

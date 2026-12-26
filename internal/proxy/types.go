@@ -110,7 +110,7 @@ type Config struct {
 	TTLSeconds int `json:"ttl_seconds"`
 	// CheckIntervalSeconds 主动验活间隔（0 = 关闭主动验活）。
 	CheckIntervalSeconds int `json:"check_interval_seconds"`
-	// ProbeURL 本地验活探测地址（供应商无验活接口时兜底）；空 = 不探测。
+	// ProbeURL 本地验活探测地址（用真实经代理请求确认出口可用）；空 = 使用内置默认探测地址。
 	ProbeURL string `json:"probe_url"`
 	// FallbackDirect 代理全失效（无可用 IP）时是否回退原生直连。
 	// true（默认）= 保证请求可用；false = 宁可返回 503 也不走本机出口。
