@@ -2005,7 +2005,7 @@ async function loadProxy() {
       tag.textContent = enabled ? '运行中' : (px.enabled ? '未生效' : '未启用');
     }
     if ($('proxyDesc')) $('proxyDesc').textContent = enabled
-      ? '低峰直连，在飞并发超过直连容量时自动提取短效 IP；IP 在生命周期内保持可用（共享并发槽位，不绑定账号），仅到期/人工释放/连续失效自动释放。'
+      ? '低峰直连，在飞并发超过直连容量时自动提取短效 IP；IP 在生命周期内保持可用（共享并发槽位，不绑定账号），仅到期/人工释放/自测连续失败自动释放。'
       : '未启用：全部请求走原生直连。点击右上角「代理设置」开启并填写快代理凭据。';
     const box = $('proxyStats');
     const tb = $('proxyBody');
@@ -2037,21 +2037,6 @@ async function loadProxy() {
         ];
         box.innerHTML = kpis.map(x => '<div class="kpi ' + x.c + '"><div class="k">' + esc(x.k) + '</div><div class="v">' + esc(String(x.v)) + '</div><div class="s">' + esc(x.s) + '</div></div>').join('');
       }
-      const relTb = $('proxyReleasedBody');
-      const rels = snap.released_ips || [];
-      if (relTb) relTb.innerHTML = rels.length ? rels.map(ip => {
-        const exp = ip.expires_at ? new Date(ip.expires_at).getTime() : 0;
-        const left = exp ? fmtSec(Math.max(0, exp - now) / 1000) : '—';
-        const rt = ip.released_at ? new Date(ip.released_at).toLocaleString('zh-CN', { hour12: false }) : '—';
-        return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
-          '<td style="font-family:var(--mono)">' + esc(ip.addr) + '</td>' +
-          '<td>' + esc(ip.release_reason || '—') + '</td>' +
-          '<td>' + esc(rt) + '</td>' +
-          '<td class="num">' + esc(left) + '</td>' +
-          '<td class="num">' + (ip.requests || 0) + '</td>' +
-          '<td class="num">' + (ip.fail || 0) + '</td>' +
-          '<td><button class="xs ghost" data-proxy-restore="' + esc(ip.addr) + '">恢复</button></td></tr>';
-      }).join('') : '<tr><td colspan="8"><div class="empty">没有已释放未过期的 IP</div></td></tr>';
       if (tb) {
         tb.innerHTML = ips.length ? ips.map(ip => {
           const fmt = t => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—';
@@ -2068,7 +2053,11 @@ async function loadProxy() {
           return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
             '<td style="font-family:var(--mono)">' + esc(ip.addr) + '</td>' +
             '<td><span class="tag ' + stateCls + '">' + esc(stateLabel) + '</span></td>' +
-            '<td>' + (ip.healthy === false ? '<span class="tag warn">不健康</span>' : '<span class="tag ok">健康</span>') + '</td>' +
+            '<td>' + (ip.healthy === false
+              ? '<span class="tag bad" title="主动验活连续失败 ' + (ip.health_fail_streak || 0) + ' 次">不健康' + (ip.health_fail_streak ? '（连续 ' + ip.health_fail_streak + ' 次）' : '') + '</span>'
+              : (ip.last_check_at
+                ? '<span class="tag ok" title="上次自测：' + esc(fmt(ip.last_check_at)) + '">通过</span>'
+                : '<span class="tag mute">未自测</span>')) + '</td>' +
             '<td class="num">' + (ip.in_flight || 0) + ' / ' + (Number(px.ip_capacity_concurrency) || 15) + '</td>' +
             '<td><div class="proxy-rem"><span class="t">' + esc(left) + '</span><div class="bar ' + barCls + '"><i style="width:' + pct.toFixed(0) + '%"></i></div></div></td>' +
             '<td>' + esc(fmt(ip.expires_at)) + '</td>' +
@@ -2089,8 +2078,7 @@ async function loadProxy() {
     }
     if (evTb) {
       const evMeta = {
-        acquire: ['ok', '提取'], expire: ['mute', '到期'], release: ['warn', '释放'], invalid: ['warn', '失效'],
-        suspicious: ['bad', '连续失败摘除'], risk: ['bad', '风控摘除'],
+        acquire: ['ok', '提取'], expire: ['mute', '到期'], release: ['warn', '释放'], unhealthy: ['warn', '自测不健康'],
       };
       const rows = [];
       for (const line of (ev.events || [])) {
@@ -4833,7 +4821,6 @@ function grantsMsg(gs) {
     });
   };
   bindProxyActions($('proxyBody'), 'data-proxy-release', 'proxy/release', a => '已释放 ' + a, a => '确认释放代理 IP ' + a + '？释放后该 IP 立即停止承接新请求，在飞请求完成后退出。');
-  bindProxyActions($('proxyReleasedBody'), 'data-proxy-restore', 'proxy/restore', a => '已恢复 ' + a, a => '确认恢复代理 IP ' + a + '？仅在未过期且鉴权可用时生效。');
   if ($('btnProxySettings')) $('btnProxySettings').onclick = openProxySettings;
   if ($('btnProxySettingsClose')) $('btnProxySettingsClose').onclick = () => closeProxySettings();
   if ($('btnProxyCancel')) $('btnProxyCancel').onclick = () => closeProxySettings();

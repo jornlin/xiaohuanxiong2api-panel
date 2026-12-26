@@ -67,11 +67,9 @@ type tokSample struct {
 }
 
 const (
-	// autoReleaseFailThreshold 请求连续失败次数达到该值后自动释放（仅连接/5xx 等
-	// 非账号级失败，200109/200114 不走这里）。阈值较高，避免上游抖动误释放。
-	autoReleaseFailThreshold = 10
 	// autoReleaseHealthFailThreshold 连续主动验活失败次数达到该值后自动释放。
-	// 单次验活失败只标记 Healthy=false；连续多次失败才视为 IP 真的不可用。
+	// 请求失败（可能是账号/上游问题）不触发释放；只有主动验活（自测）连续失败
+	// 才视为 IP 真的不可用。
 	autoReleaseHealthFailThreshold = 2
 )
 
@@ -477,8 +475,9 @@ func (p *Pool) checkAlive() {
 		ip.Healthy = false
 		ip.HealthFailStreak++
 		log.Printf("[proxy] 验活失败，标记不健康（连续 %d 次）: %s", ip.HealthFailStreak, ip.Addr)
+		p.logEventLocked("unhealthy", ip)
 		if ip.HealthFailStreak >= autoReleaseHealthFailThreshold {
-			p.autoReleaseLocked(ip, "验活连续失败")
+			p.autoReleaseLocked(ip, "自测连续失败")
 		}
 	}
 	p.mu.Unlock()
@@ -760,7 +759,8 @@ func (p *Pool) RecordSuccess(addr string, tokens int64) {
 }
 
 // RecordFailure 记一次经代理失败（连接失败/超时/5xx）。只记统计，不释放 IP：
-// IP 在生命周期内保持可用，由 TTL 或人工释放决定退出。
+// 请求失败可能是账号/上游问题，不能证明 IP 不可用；生命周期由 TTL、人工释放
+// 或主动验活连续失败（自测确认不可用）决定。
 func (p *Pool) RecordFailure(addr string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -777,9 +777,6 @@ func (p *Pool) RecordFailure(addr string, err error) {
 	if err != nil {
 		p.stats.LastError = err.Error()
 	}
-	if ip.ConsecFail >= autoReleaseFailThreshold && ip.State == "active" {
-		p.autoReleaseLocked(ip, fmt.Sprintf("连续失败 %d 次", ip.ConsecFail))
-	}
 }
 
 // autoReleaseLocked 自动释放不可用 IP（调用方持锁）。
@@ -795,45 +792,6 @@ func (p *Pool) autoReleaseLocked(ip *ProxyIP, reason string) {
 	p.logEventLocked("release", ip)
 	p.slotCond.Broadcast()
 	log.Printf("[proxy] 自动释放不可用 IP: %s (%s)", ip.Addr, reason)
-}
-
-// RestoreIP 恢复一个已释放但未过期的 IP（人工「恢复」/误释放救回）。
-// 若 IP 已过期或不在记录中返回 false；恢复时清掉释放原因与连续失败计数，
-// 并尝试用当前供应商凭据补全鉴权信息（旧版状态文件未持久化 Username/Password）。
-func (p *Pool) RestoreIP(addr string) bool {
-	if addr == "" {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	ip := p.byAddr[addr]
-	if ip == nil || ip.State != "released" {
-		return false
-	}
-	if !p.now().Before(ip.ExpiresAt) {
-		ip.State = "expired"
-		return false
-	}
-	ip.State = "active"
-	ip.Healthy = true
-	ip.ConsecFail = 0
-	ip.HealthFailStreak = 0
-	ip.InFlight = 0
-	ip.ReleasedAt = time.Time{}
-	ip.ReleaseReason = ""
-	if ip.Username == "" && ip.Password == "" {
-		if prov, ok := p.provider.(interface{ Credentials() (string, string) }); ok {
-			u, pw := prov.Credentials()
-			if u != "" {
-				ip.Username, ip.Password = u, pw
-			}
-		}
-	}
-	p.stats.TotalRestored++
-	p.logEventLocked("restore", ip)
-	p.slotCond.Broadcast()
-	log.Printf("[proxy] 恢复 IP: %s", ip.Addr)
-	return true
 }
 
 // RecordRisk 记一次经代理请求遇到账号级风控（200109/200114/401/403）。
@@ -857,19 +815,13 @@ func (p *Pool) Snapshot() map[string]any {
 	defer p.mu.Unlock()
 	now := p.now()
 	active := make([]*ProxyIP, 0, len(p.ips))
-	released := make([]*ProxyIP, 0, 4)
 	for _, ip := range p.ips {
 		if ip.State == "active" && now.Before(ip.ExpiresAt) {
 			cp := *ip
 			active = append(active, &cp)
-		} else if ip.State == "released" && now.Before(ip.ExpiresAt) {
-			// 人工/自动释放但未过期的 IP 仍可恢复（面板展示 + RestoreIP）。
-			cp := *ip
-			released = append(released, &cp)
 		}
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].Addr < active[j].Addr })
-	sort.Slice(released, func(i, j int) bool { return released[i].Addr < released[j].Addr })
 	st := p.stats
 	st.Enabled = p.cfg.Enabled
 	st.ActiveIPs = len(active)
@@ -880,11 +832,10 @@ func (p *Pool) Snapshot() map[string]any {
 		totalSlots += p.ipCapacity(p.cfg)
 	}
 	return map[string]any{
-		"stats":        st,
-		"ips":          active,
-		"released_ips": released,
-		"config":       p.cfg,
-		"load":         map[string]any{"concurrency": conc, "needed_ips": needed, "direct_inflight": p.directInflight, "used_slots": usedSlots, "total_slots": totalSlots},
+		"stats":  st,
+		"ips":    active,
+		"config": p.cfg,
+		"load":   map[string]any{"concurrency": conc, "needed_ips": needed, "direct_inflight": p.directInflight, "used_slots": usedSlots, "total_slots": totalSlots},
 	}
 }
 

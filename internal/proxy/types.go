@@ -140,7 +140,6 @@ type Stats struct {
 	TotalFail     int64     `json:"total_fail"`
 	TotalRisk     int64     `json:"total_risk_locks"`
 	TotalReleased int64     `json:"total_released,omitempty"`
-	TotalRestored int64     `json:"total_restored,omitempty"`
 	LastAcquireAt time.Time `json:"last_acquire_at,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
 	Balance       int       `json:"balance"`       // 剩余去重量，-1 = 未知

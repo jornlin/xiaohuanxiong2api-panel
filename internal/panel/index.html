@@ -1739,7 +1739,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             代理设置
           </button>
         </div>
-        <p class="proxy-desc" id="proxyDesc">低峰直连，在飞并发超过直连容量时自动提取短效 IP；IP 在生命周期内保持可用（共享并发槽位，不绑定账号），仅到期/人工释放/连续失效自动释放。</p>
+        <p class="proxy-desc" id="proxyDesc">低峰直连，在飞并发超过直连容量时自动提取短效 IP；IP 在生命周期内保持可用（共享并发槽位，不绑定账号），仅到期/人工释放/自测连续失败自动释放。</p>
         <div class="proxy-policy" id="proxyPolicy"></div>
         <div class="kpis k4" id="proxyStats"></div>
       </div>
@@ -1755,21 +1755,10 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <table class="acc zebra">
             <thead><tr>
               <th class="mark" aria-hidden="true"></th>
-              <th>代理地址</th><th>状态</th><th>健康</th><th>槽位占用</th><th>剩余有效期</th><th>到期时间</th>
+              <th>代理地址</th><th>状态</th><th>自测</th><th>槽位占用</th><th>剩余有效期</th><th>到期时间</th>
               <th>请求</th><th>成功</th><th>失败</th><th>风控</th><th>Tokens</th><th>最近账号</th><th>操作</th>
             </tr></thead>
             <tbody id="proxyBody"></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="box">
-        <header><h3>已释放未过期 IP</h3><span class="hint">人工释放或连续失败自动释放、但仍在 TTL 内的 IP 可恢复继续使用</span><span class="grow"></span></header>
-        <div class="tbl-wrap">
-          <table class="acc zebra">
-            <thead><tr>
-              <th class="mark" aria-hidden="true"></th><th>代理地址</th><th>释放原因</th><th>释放时间</th><th>剩余有效期</th><th>请求</th><th>失败</th><th>操作</th>
-            </tr></thead>
-            <tbody id="proxyReleasedBody"></tbody>
           </table>
         </div>
       </div>
