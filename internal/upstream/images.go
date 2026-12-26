@@ -47,22 +47,39 @@ const (
 // 上游 4xx 归 ErrClient（提示词/size 非法，换号无意义），5xx/502 归 ErrGateway
 // （上游繁忙，可换号退避重试）。
 func (c *Client) ImageGen(ctx context.Context, a *auth.Auth, payload []byte) ([]byte, error) {
-	return c.doImage(ctx, a, ImageGenPath, "application/json", bytes.NewReader(payload), len(payload))
+	out, _, err := c.doImageAddr(ctx, a, ImageGenPath, "application/json", bytes.NewReader(payload), len(payload))
+	return out, err
+}
+
+// ImageGenAddr 与 ImageGen 相同，额外返回本次实际使用的代理地址（空 = 直连）。
+func (c *Client) ImageGenAddr(ctx context.Context, a *auth.Auth, payload []byte) ([]byte, string, error) {
+	return c.doImageAddr(ctx, a, ImageGenPath, "application/json", bytes.NewReader(payload), len(payload))
 }
 
 // ImageEdit 转发一次图生图请求（multipart 体由调用方拼好）。
 func (c *Client) ImageEdit(ctx context.Context, a *auth.Auth, contentType string, body []byte) ([]byte, error) {
-	return c.doImage(ctx, a, ImageEditPath, contentType, bytes.NewReader(body), len(body))
+	out, _, err := c.doImageAddr(ctx, a, ImageEditPath, contentType, bytes.NewReader(body), len(body))
+	return out, err
+}
+
+// ImageEditAddr 与 ImageEdit 相同，额外返回本次实际使用的代理地址（空 = 直连）。
+func (c *Client) ImageEditAddr(ctx context.Context, a *auth.Auth, contentType string, body []byte) ([]byte, string, error) {
+	return c.doImageAddr(ctx, a, ImageEditPath, contentType, bytes.NewReader(body), len(body))
 }
 
 // doImage 是两条生图路径的共用实现：鉴权头、客户端身份头、独立超时、错误分类、元数据补齐。
 func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType string, body io.Reader, size int) ([]byte, error) {
+	out, _, err := c.doImageAddr(ctx, a, path, contentType, body, size)
+	return out, err
+}
+
+func (c *Client) doImageAddr(ctx context.Context, a *auth.Auth, path, contentType string, body io.Reader, size int) ([]byte, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ImageTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.llmBase()+path, body)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.JWT())
 	req.Header.Set("Content-Type", contentType)
@@ -80,10 +97,11 @@ func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType st
 		req.Header.Set("User-Agent", c.currentUA())
 	}
 
-	imgClient, proxyAddr := c.clientFor(a, true)
-	if imgClient == nil {
-		return nil, &Error{Kind: ErrServer, Status: 503, Msg: "代理池无可用 IP，且配置为不回退直连"}
+	lease, lerr := c.acquireLease(a)
+	if lerr != nil {
+		return nil, "", &Error{Kind: ErrServer, Status: 503, Msg: "代理池无可用槽位，且配置为不回退直连"}
 	}
+	imgClient, proxyAddr := c.leaseClient(lease, true)
 	if proxyAddr == "" {
 		imgClient = c.imageHTTPClient()
 	}
@@ -92,28 +110,31 @@ func (c *Client) doImage(ctx context.Context, a *auth.Auth, path, contentType st
 		if r := c.ProxyRouter(); r != nil && proxyAddr != "" {
 			r.RecordFailure(proxyAddr, err)
 		}
+		lease.Release()
 		if ctx.Err() != nil {
 			// 超时：生图可能已在上游开始执行（已扣积分），归 ErrGateway 让调用方决定。
-			return nil, &Error{Kind: ErrGateway, Status: http.StatusGatewayTimeout,
+			return nil, "", &Error{Kind: ErrGateway, Status: http.StatusGatewayTimeout,
 				Msg: "生图请求超时（" + ImageTimeout.String() + "）"}
 		}
-		return nil, &Error{Kind: ErrServer, Status: http.StatusBadGateway,
+		return nil, "", &Error{Kind: ErrServer, Status: http.StatusBadGateway,
 			Msg: "无法连接小浣熊生图服务，请检查网络或代理设置"}
 	}
 	defer resp.Body.Close()
+	defer lease.Release()
 
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, imageBodyLimit))
 	if readErr != nil {
-		return nil, &Error{Kind: ErrServer, Status: http.StatusBadGateway, Msg: "读取生图响应失败"}
+		return nil, "", &Error{Kind: ErrServer, Status: http.StatusBadGateway, Msg: "读取生图响应失败"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &Error{
+		return nil, "", &Error{
 			Kind:   Classify(resp.StatusCode, string(raw)),
 			Status: resp.StatusCode,
 			Msg:    fmt.Sprintf("生图上游 HTTP %d: %s", resp.StatusCode, truncate(errorText(raw), 200)),
 		}
 	}
-	return injectImageMeta(raw, resp.Header.Get("X-Raccoon-Request-Id"))
+	out, err := injectImageMeta(raw, resp.Header.Get("X-Raccoon-Request-Id"))
+	return out, proxyAddr, err
 }
 
 // injectImageMeta 补齐上游缺失的 model / request_id。

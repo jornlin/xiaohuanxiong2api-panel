@@ -365,7 +365,6 @@ func proxyConfigOf(c *Config) proxy.Config {
 		TTLSeconds:            c.Proxy.TTLSeconds,
 		CheckIntervalSeconds:  c.Proxy.CheckIntervalSeconds,
 		ProbeURL:              c.Proxy.ProbeURL,
-		AccountsPerIP:         c.Proxy.AccountsPerIP,
 		FallbackDirect:        c.Proxy.FallbackDirect,
 	}
 }
@@ -402,16 +401,20 @@ func (a *proxyAdapter) get() *proxy.Pool {
 	defer a.mu.RUnlock()
 	return a.pool
 }
-func (a *proxyAdapter) PickForAccount(uid string) *upstream.ProxyExit {
+func (a *proxyAdapter) Acquire(uid string) (*upstream.ProxyLease, error) {
 	p := a.get()
 	if p == nil {
-		return nil
+		return &upstream.ProxyLease{}, nil
 	}
-	ip := p.PickForAccount(uid)
-	if ip == nil {
-		return nil
+	lease, err := p.Acquire(uid)
+	if err != nil {
+		return nil, err
 	}
-	return &upstream.ProxyExit{Addr: ip.Addr, Username: ip.Username, Password: ip.Password}
+	var exit *upstream.ProxyExit
+	if lease != nil && lease.Exit != nil {
+		exit = &upstream.ProxyExit{Addr: lease.Exit.Addr, Username: lease.Exit.Username, Password: lease.Exit.Password}
+	}
+	return &upstream.ProxyLease{Exit: exit, OnRelease: lease.Release}, nil
 }
 func (a *proxyAdapter) FallbackAllowed() bool {
 	p := a.get()

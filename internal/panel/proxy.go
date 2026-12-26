@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -30,6 +32,27 @@ func (p *Panel) proxyRefreshBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "snapshot": p.cfg.ProxyPool.Snapshot()})
+}
+
+// proxyRelease 人工释放代理 IP：POST /panel/api/proxy/release body {"addr":"..."}
+func (p *Panel) proxyRelease(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.ProxyPool == nil {
+		writeErr(w, http.StatusBadRequest, "代理池未启用")
+		return
+	}
+	var req struct {
+		Addr string `json:"addr"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if strings.TrimSpace(req.Addr) == "" {
+		writeErr(w, http.StatusBadRequest, "addr 必填")
+		return
+	}
+	ok := p.cfg.ProxyPool.ReleaseIP(strings.TrimSpace(req.Addr), "manual")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
 }
 
 // proxyEvents 代理 IP 生命周期日志（JSONL 尾部）：GET /panel/api/proxy/events?lines=200

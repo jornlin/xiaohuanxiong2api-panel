@@ -136,8 +136,8 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 
 		// 出站、记账、释放都在这个闭包里完成：release 用 defer，panic 也不会漏在途名额
 		// （与 chat 的 attempt 同一写法——顺序 release 遇到 panic 会把名额永久占住）。
-		proxyAddr := h.cfg.Upstream.ProxyAddrFor(acct.UID)
 		var out []byte
+		var proxyAddr string
 		var err error
 		func() {
 			defer release()
@@ -147,9 +147,9 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 				return
 			}
 			if contentType == "" {
-				out, err = h.cfg.Upstream.ImageGen(r.Context(), acct, payload)
+				out, proxyAddr, err = h.cfg.Upstream.ImageGenAddr(r.Context(), acct, payload)
 			} else {
-				out, err = h.cfg.Upstream.ImageEdit(r.Context(), acct, contentType, payload)
+				out, proxyAddr, err = h.cfg.Upstream.ImageEditAddr(r.Context(), acct, contentType, payload)
 			}
 		}()
 		if err != nil {

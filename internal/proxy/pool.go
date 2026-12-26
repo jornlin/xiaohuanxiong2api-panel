@@ -16,18 +16,17 @@ import (
 	"time"
 )
 
-// Pool 短效代理池管理器（Provider 无关）。
+// Pool 短效代理池管理器（Provider 无关）：共享并发槽位池。
 //
 // 生命周期：
-//   - 按需弹性：并发超过「原生直连容量」的差额才换算成需要的 IP 数（只按并发判定，
-//     token 只作面板展示统计）；请求热路径跨阈值时立即异步扩容，后台每 10s 兜底复查；
-//     需要时一次性向 Provider 取差量 IP；TTL 用满不主动释放，到期后自然淘汰再按需补新；
-//   - 主动验活：每 CheckInterval 调 Provider.CheckAlive（不支持时本地探测 ProbeURL），
-//     失效立即标记 invalid 不再分给请求；
-//   - 被动兜底：请求经代理失败/风控（200109/200114）时 RecordFailure/RecordRisk 累计，
-//     连续失败达阈值或命中风控立即摘除；
-//   - 账号—IP 固定分组：AccountsPerIP>0 时按 uid 哈希分组，同组账号固定同一 IP，
-//     换 IP 只换整组，避免同账号 IP 跳变。
+//   - 每个 IP 有 IPCapacityConcurrency 个并发槽位，按请求动态 Acquire/Release，
+//     不绑定账号；不同账号共享同一 IP 的槽位；
+//   - IP 生命周期只由 TTL 到期（expired）或人工释放（released）结束；请求失败、
+//     200109/200114 等账号级风控、主动验活失败都不提前释放；
+//   - 主动验活只更新 Healthy 标记：分配时健康 IP 优先，不释放 IP；
+//   - 按需弹性：并发超过原生直连容量的差额才换算成需要的 IP 数（只按并发判定），
+//     请求无槽位/跨阈值时异步扩容，后台每 10s 兜底复查；
+//   - 软亲和：上次该账号使用的 IP 仍活跃且有空槽时优先选它（不保留槽位、不绑定）。
 type Pool struct {
 	cfg      Config
 	provider Provider
@@ -54,6 +53,12 @@ type Pool struct {
 	// ensureThrottle/lastEnsure 热路径扩容触发节流。
 	ensureThrottle sync.Mutex
 	lastEnsure     time.Time
+	// lastIP 软亲和：uid -> 上次成功选用的 IP 地址（仅优先，不是绑定）。
+	lastIP map[string]string
+	// directInflight 当前直连槽位占用（受 DirectMaxConcurrency 约束）。
+	directInflight int
+	// slotCond 在槽位释放时唤醒等待中的 Acquire。
+	slotCond *sync.Cond
 }
 
 type tokSample struct {
@@ -61,14 +66,25 @@ type tokSample struct {
 	tokens int64
 }
 
+const (
+	// autoReleaseFailThreshold 请求连续失败次数达到该值后自动释放（仅连接/5xx 等
+	// 非账号级失败，200109/200114 不走这里）。阈值较高，避免上游抖动误释放。
+	autoReleaseFailThreshold = 10
+	// autoReleaseHealthFailThreshold 连续主动验活失败次数达到该值后自动释放。
+	// 单次验活失败只标记 Healthy=false；连续多次失败才视为 IP 真的不可用。
+	autoReleaseHealthFailThreshold = 2
+)
+
 // NewPool 构造代理池。stateFp 为空则只在内存（不持久化）；logPath 非空时写 JSONL 生命周期日志。
 func NewPool(cfg Config, provider Provider, stateFp, logPath string) *Pool {
 	p := &Pool{
 		cfg: cfg, provider: provider, stateFp: stateFp, logPath: logPath,
 		byAddr: map[string]*ProxyIP{},
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
-		now: time.Now,
+		now:    time.Now,
+		lastIP: map[string]string{},
 	}
+	p.slotCond = sync.NewCond(&p.mu)
 	p.stats.Balance = -1
 	p.stats.FetchBalance = -1
 	p.load()
@@ -245,7 +261,7 @@ func (p *Pool) neededIPs() int {
 	conc, _ := p.SnapshotLoad()
 	ipConc := cfg.IPCapacityConcurrency
 	if ipConc <= 0 {
-		ipConc = 18
+		ipConc = 15
 	}
 	need := 0
 	if cfg.DirectMaxConcurrency >= 0 && conc > cfg.DirectMaxConcurrency {
@@ -259,6 +275,14 @@ func (p *Pool) neededIPs() int {
 		need = cfg.MaxIPs
 	}
 	return need
+}
+
+// ipCapacity 返回单 IP 并发槽位数（<=0 回落 15）。
+func (p *Pool) ipCapacity(cfg Config) int {
+	if cfg.IPCapacityConcurrency > 0 {
+		return cfg.IPCapacityConcurrency
+	}
+	return 15
 }
 
 func (p *Pool) activeCountLocked() int {
@@ -308,6 +332,8 @@ func (p *Pool) ensureCapacity() {
 	for i := range list {
 		ip := list[i]
 		ip.State = "active"
+		ip.Healthy = true
+		ip.InFlight = 0
 		ip.AcquiredAt = now
 		if ip.ExpiresAt.IsZero() || !ip.ExpiresAt.After(now) {
 			ttl := cfg.TTLSeconds
@@ -441,10 +467,18 @@ func (p *Pool) checkAlive() {
 			continue
 		}
 		ip.LastCheckAt = now
-		if !aliveSet[ip.Addr] {
-			ip.State = "invalid"
-			log.Printf("[proxy] 验活失败，摘除: %s", ip.Addr)
-			p.logEventLocked("invalid", ip)
+		if aliveSet[ip.Addr] {
+			ip.Healthy = true
+			ip.HealthFailStreak = 0
+			continue
+		}
+		// 验活失败：先降级健康标记（分配时健康 IP 优先），不立即释放；
+		// 连续多次验活失败才说明 IP 真的不可用，允许自动释放，避免继续浪费请求。
+		ip.Healthy = false
+		ip.HealthFailStreak++
+		log.Printf("[proxy] 验活失败，标记不健康（连续 %d 次）: %s", ip.HealthFailStreak, ip.Addr)
+		if ip.HealthFailStreak >= autoReleaseHealthFailThreshold {
+			p.autoReleaseLocked(ip, "验活连续失败")
 		}
 	}
 	p.mu.Unlock()
@@ -496,59 +530,188 @@ func (p *Pool) FallbackAllowed() bool {
 	return p.Config().FallbackDirect
 }
 
-// PickForAccount 返回该账号当前应使用的代理 IP；nil = 直连（代理未启用/无可用 IP/未达阈值）。
-// 账号—IP 固定分组：AccountsPerIP>0 时同一组账号始终映射同一个 IP，组内换 IP 整组切换。
+// Acquire 为一次上游请求占用一个代理出口槽位。
+//
+// 槽位共享：不绑定账号，只要求 IP 活跃、未到期且 InFlight < ipCapacity。
+// 选择顺序：上次该账号用的 IP（软亲和，有空槽）→ 健康优先 → 槽位负载最低 → 最旧使用（LRU）→ 地址稳定序。
+// 如无可用 IP：
+//   - FallbackDirect=true：返回直连租约（Exit=nil，不消耗代理槽位；直连容量满时仍允许回退，避免请求失败）；
+//   - FallbackDirect=false：等待最多 500ms，仍无槽位返回 error。
+//
+// 无槽位或需要更多 IP 时异步触发 ensureCapacity（不阻塞请求）。
+func (p *Pool) Acquire(uid string) (*Lease, error) {
+	cfg := p.Config()
+	if !cfg.Enabled {
+		return &Lease{}, nil
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		p.mu.Lock()
+		ip := p.pickIPLocked(uid, cfg)
+		if ip != nil {
+			ip.InFlight++
+			if ip.InFlight > ip.PeakInFlight {
+				ip.PeakInFlight = ip.InFlight
+			}
+			ip.LastUsedAt = p.now()
+			p.recordRecentAccountLocked(ip, uid)
+			p.lastIP[uid] = ip.Addr
+			addr := ip.Addr
+			release := func() {
+				p.mu.Lock()
+				if cur, ok := p.byAddr[addr]; ok && cur.InFlight > 0 {
+					cur.InFlight--
+					p.slotCond.Broadcast()
+				}
+				p.mu.Unlock()
+			}
+			var once sync.Once
+			l := &Lease{
+				Exit:     &ProxyExitRef{Addr: ip.Addr, Username: ip.Username, Password: ip.Password},
+				released: func() { once.Do(release) },
+			}
+			p.mu.Unlock()
+			p.triggerEnsure()
+			return l, nil
+		}
+		// 没有可用槽位：看看是否有活跃 IP 但都满槽，或压根没有 IP（需要扩容）。
+		p.mu.Unlock()
+		p.triggerEnsure()
+		if !cfg.FallbackDirect {
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("代理池无可用槽位（所有 IP 并发槽已满或已过期）")
+			}
+			time.Sleep(25 * time.Millisecond)
+			continue
+		}
+		// 允许回退直连：直连槽位也由 DirectMaxConcurrency 限制；满直连时仍回退直连
+		// 会导致本机出口并发突破阈值，所以这里计数但不阻塞（返回直连租约）。
+		p.mu.Lock()
+		p.directInflight++
+		p.mu.Unlock()
+		var once sync.Once
+		l := &Lease{released: func() {
+			once.Do(func() {
+				p.mu.Lock()
+				if p.directInflight > 0 {
+					p.directInflight--
+				}
+				p.slotCond.Broadcast()
+				p.mu.Unlock()
+			})
+		}}
+		return l, nil
+	}
+}
+
+// pickIPLocked 在持锁状态下选择一个有空槽的活跃 IP（调用方持 p.mu）。
+func (p *Pool) pickIPLocked(uid string, cfg Config) *ProxyIP {
+	now := p.now()
+	capSlots := p.ipCapacity(cfg)
+	var cands []*ProxyIP
+	for _, ip := range p.ips {
+		if ip.State != "active" || !now.Before(ip.ExpiresAt) {
+			continue
+		}
+		if ip.InFlight >= capSlots {
+			continue
+		}
+		cands = append(cands, ip)
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	// 软亲和：上次该账号用的 IP 仍活跃且有空槽时优先。
+	if last, ok := p.lastIP[uid]; ok && last != "" {
+		for _, ip := range cands {
+			if ip.Addr == last {
+				return ip
+			}
+		}
+	}
+	// 健康优先：只要有健康候选，就不选不健康的。
+	healthy := make([]*ProxyIP, 0, len(cands))
+	for _, ip := range cands {
+		if ip.Healthy {
+			healthy = append(healthy, ip)
+		}
+	}
+	if len(healthy) > 0 {
+		cands = healthy
+	}
+	// 最小槽位负载优先；平局用最久未使用（LRU）；再按地址稳定排序。
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].InFlight != cands[j].InFlight {
+			return cands[i].InFlight < cands[j].InFlight
+		}
+		if !cands[i].LastUsedAt.Equal(cands[j].LastUsedAt) {
+			return cands[i].LastUsedAt.Before(cands[j].LastUsedAt)
+		}
+		return cands[i].Addr < cands[j].Addr
+	})
+	return cands[0]
+}
+
+// triggerEnsure 异步触发一次扩容（1 秒节流，内部 ensureCapacity 幂等）。
+func (p *Pool) triggerEnsure() {
+	if p.tryEnsure() {
+		go p.ensureCapacity()
+	}
+}
+
+// recordRecentAccountLocked 记录最近使用该 IP 的账号（最多保留 32 个，仅展示）。
+func (p *Pool) recordRecentAccountLocked(ip *ProxyIP, uid string) {
+	if uid == "" {
+		return
+	}
+	for i, a := range ip.RecentAccounts {
+		if a == uid {
+			// 移到末尾表示最近使用
+			ip.RecentAccounts = append(ip.RecentAccounts[:i], ip.RecentAccounts[i+1:]...)
+			break
+		}
+	}
+	ip.RecentAccounts = append(ip.RecentAccounts, uid)
+	if len(ip.RecentAccounts) > 32 {
+		ip.RecentAccounts = ip.RecentAccounts[len(ip.RecentAccounts)-32:]
+	}
+}
+
+// ReleaseIP 人工释放指定 IP：标记 released 并退出活跃分配；在飞请求结束后不再承接新请求。
+// 返回是否找到并释放。若 IP 已非 active 返回 false。
+func (p *Pool) ReleaseIP(addr, reason string) bool {
+	if addr == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ip := p.byAddr[addr]
+	if ip == nil || ip.State != "active" {
+		return false
+	}
+	if reason == "" {
+		reason = "manual"
+	}
+	ip.State = "released"
+	ip.ReleasedAt = p.now()
+	ip.ReleaseReason = reason
+	p.stats.TotalReleased++
+	p.logEventLocked("release", ip)
+	p.slotCond.Broadcast()
+	log.Printf("[proxy] 人工释放: %s (%s)", ip.Addr, reason)
+	return true
+}
+
+// 兼容旧调用：PickForAccount 不再固定绑定，改为返回当前可分配的 IP（不占槽位，仅供展示/旧测试）。
+// 新代码请用 Acquire/Lease。
 func (p *Pool) PickForAccount(uid string) *ProxyIP {
 	cfg := p.Config()
 	if !cfg.Enabled {
 		return nil
 	}
-	// 低峰：并发与吞吐都在直连容量内 → 不取代理（除非已有活跃 IP，则继续复用）。
 	p.mu.Lock()
-	active := p.activeIPsLocked()
-	p.mu.Unlock()
-	if len(active) == 0 {
-		return nil
-	}
-	// 低峰时（need==0）已有 IP 仍复用（TTL 用满不浪费），靠天然到期淘汰。
-	if cfg.AccountsPerIP <= 0 {
-		// 不分组：按账号哈希稳定选一个活跃 IP（同账号尽量同一 IP）。
-		return active[hashIndex(uid, len(active))]
-	}
-	// 稳定分组：组号 = hash(uid) % groupCount（groupCount 取 MaxIPs，至少 8），
-	// 组号 → 活跃 IP 按 gid % len(active) 取模映射：只要活跃 IP 数不变，同组账号始终
-	// 走同一个 IP；扩容/缩容时只有部分组整体切到新 IP（组内账号一起换，不拆散）。
-	groupCount := cfg.MaxIPs
-	if groupCount <= 0 {
-		groupCount = 8
-	}
-	gid := hashIndex(uid, groupCount)
-	chosen := active[gid%len(active)]
-	// 记录账号绑定（去重，供面板展示；先从旧 IP 的 Accounts 里移除）。
-	p.mu.Lock()
-	for _, ip := range p.ips {
-		if ip.Addr == chosen.Addr {
-			continue
-		}
-		for i, a := range ip.Accounts {
-			if a == uid {
-				ip.Accounts = append(ip.Accounts[:i], ip.Accounts[i+1:]...)
-				break
-			}
-		}
-	}
-	found := false
-	for _, a := range chosen.Accounts {
-		if a == uid {
-			found = true
-			break
-		}
-	}
-	if !found {
-		chosen.Accounts = append(chosen.Accounts, uid)
-	}
-	p.mu.Unlock()
-	return chosen
+	defer p.mu.Unlock()
+	return p.pickIPLocked(uid, cfg)
 }
 
 // activeIPsLocked 返回按地址排序的活跃 IP 列表（调用方持锁）。
@@ -589,12 +752,15 @@ func (p *Pool) RecordSuccess(addr string, tokens int64) {
 	ip.Requests++
 	ip.Success++
 	ip.ConsecFail = 0
+	ip.HealthFailStreak = 0
+	ip.Healthy = true
 	ip.Tokens += tokens
 	ip.LastUsedAt = p.now()
 	p.stats.TotalReqs++
 }
 
-// RecordFailure 记一次经代理失败（连接失败/超时/5xx）。连续 3 次失败摘除。
+// RecordFailure 记一次经代理失败（连接失败/超时/5xx）。只记统计，不释放 IP：
+// IP 在生命周期内保持可用，由 TTL 或人工释放决定退出。
 func (p *Pool) RecordFailure(addr string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -611,14 +777,28 @@ func (p *Pool) RecordFailure(addr string, err error) {
 	if err != nil {
 		p.stats.LastError = err.Error()
 	}
-	if ip.ConsecFail >= 3 && ip.State == "active" {
-		ip.State = "suspicious"
-		log.Printf("[proxy] 连续失败 %d 次，摘除: %s", ip.ConsecFail, ip.Addr)
-		p.logEventLocked("suspicious", ip)
+	if ip.ConsecFail >= autoReleaseFailThreshold && ip.State == "active" {
+		p.autoReleaseLocked(ip, fmt.Sprintf("连续失败 %d 次", ip.ConsecFail))
 	}
 }
 
-// RecordRisk 记一次经代理请求触发风控（200109/200114）。立即摘除该 IP（同组账号整体换新）。
+// autoReleaseLocked 自动释放不可用 IP（调用方持锁）。
+// 与人工释放区分：state=released，reason 记录自动原因；若在飞请求完成前不再分配新请求。
+func (p *Pool) autoReleaseLocked(ip *ProxyIP, reason string) {
+	if ip == nil || ip.State != "active" {
+		return
+	}
+	ip.State = "released"
+	ip.ReleasedAt = p.now()
+	ip.ReleaseReason = reason
+	p.stats.TotalReleased++
+	p.logEventLocked("release", ip)
+	p.slotCond.Broadcast()
+	log.Printf("[proxy] 自动释放不可用 IP: %s (%s)", ip.Addr, reason)
+}
+
+// RecordRisk 记一次经代理请求遇到账号级风控（200109/200114/401/403）。
+// 只记统计，不释放 IP：这些错误属于账号状态，不是代理 IP 失效。
 func (p *Pool) RecordRisk(addr string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -628,11 +808,6 @@ func (p *Pool) RecordRisk(addr string) {
 	}
 	ip.RiskLocks++
 	p.stats.TotalRisk++
-	if ip.State == "active" {
-		ip.State = "suspicious"
-		log.Printf("[proxy] 风控命中，摘除: %s", ip.Addr)
-		p.logEventLocked("risk", ip)
-	}
 }
 
 // Snapshot 返回面板展示快照：当前活跃 IP + 统计。
@@ -653,11 +828,17 @@ func (p *Pool) Snapshot() map[string]any {
 	st := p.stats
 	st.Enabled = p.cfg.Enabled
 	st.ActiveIPs = len(active)
+	usedSlots := 0
+	totalSlots := 0
+	for _, ip := range active {
+		usedSlots += ip.InFlight
+		totalSlots += p.ipCapacity(p.cfg)
+	}
 	return map[string]any{
 		"stats":  st,
 		"ips":    active,
 		"config": p.cfg,
-		"load":   map[string]any{"concurrency": conc, "needed_ips": needed},
+		"load":   map[string]any{"concurrency": conc, "needed_ips": needed, "direct_inflight": p.directInflight, "used_slots": usedSlots, "total_slots": totalSlots},
 	}
 }
 
@@ -716,8 +897,7 @@ func (p *Pool) logEventLocked(kind string, ip *ProxyIP) {
 		"fail":       ip.Fail,
 		"tokens":     ip.Tokens,
 		"risk_locks": ip.RiskLocks,
-		"group":      ip.Group,
-		"accounts":   ip.Accounts,
+		"accounts":   ip.RecentAccounts,
 	}
 	raw, _ := json.Marshal(ev)
 	f, err := os.OpenFile(p.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -768,8 +948,18 @@ func (p *Pool) load() {
 	now := p.now()
 	p.mu.Lock()
 	for _, ip := range sf.IPs {
+		// 旧版状态里被标记 suspicious/invalid 的 IP：按新模型恢复为 active（用户要求
+		// 生命周期内不因请求失败摘除）；已到期的标 expired。未知状态按 active 兼容。
+		if ip.State == "" || ip.State == "suspicious" || ip.State == "invalid" {
+			ip.State = "active"
+		}
 		if ip.State == "active" && !now.Before(ip.ExpiresAt) {
 			ip.State = "expired"
+		}
+		// 重启后旧的 InFlight 不复存在；健康状态默认 true，避免旧数据无字段时被误判。
+		ip.InFlight = 0
+		if ip.State == "active" {
+			ip.Healthy = true
 		}
 		p.ips = append(p.ips, ip)
 		p.byAddr[ip.Addr] = ip

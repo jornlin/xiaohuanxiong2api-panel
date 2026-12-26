@@ -921,10 +921,17 @@ func (c *Client) ChatStream(a *auth.Auth, body []byte, turnTitle string) (io.Rea
 // ChatStreamWithHeaders 与 ChatStream 相同，但追加请求头（如官方客户端的
 // X-RACCOON-Session-ID / X-RACCOON-Turn-ID 会话关联头）。
 func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle string, extraHeaders map[string]string) (io.ReadCloser, int, []byte, error) {
+	rc, status, raw, _, err := c.ChatStreamWithHeadersAddr(a, body, turnTitle, extraHeaders)
+	return rc, status, raw, err
+}
+
+// ChatStreamWithHeadersAddr 与 ChatStreamWithHeaders 相同，额外返回本次实际使用的代理地址
+// （空 = 直连），供调用方把成功统计记到真实出口上，避免二次选择 IP。
+func (c *Client) ChatStreamWithHeadersAddr(a *auth.Auth, body []byte, turnTitle string, extraHeaders map[string]string) (io.ReadCloser, int, []byte, string, error) {
 	url := c.llmBase() + ChatPath
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, 500, nil, &Error{Kind: ErrServer, Status: 500, Msg: "构造小浣熊上游请求失败"}
+		return nil, 500, nil, "", &Error{Kind: ErrServer, Status: 500, Msg: "构造小浣熊上游请求失败"}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// 官方 Python Agent 发 Accept: application/json（流式也由 body 的 stream:true 触发）。
@@ -966,15 +973,16 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	client, proxyAddr := c.clientFor(a, true)
-	if client == nil {
+	lease, lerr := c.acquireLease(a)
+	if lerr != nil {
 		uid := ""
 		if a != nil {
 			uid = a.UID
 		}
-		log.Printf("[upstream] chat 无可用代理且禁止回退直连 uid=%s", uid)
-		return nil, 503, nil, &Error{Kind: ErrServer, Status: 503, Msg: "代理池无可用 IP，且配置为不回退直连"}
+		log.Printf("[upstream] chat 无可用代理槽位且禁止回退直连 uid=%s: %v", uid, lerr)
+		return nil, 503, nil, "", &Error{Kind: ErrServer, Status: 503, Msg: "代理池无可用槽位，且配置为不回退直连"}
 	}
+	client, proxyAddr := c.leaseClient(lease, true)
 	c.timeoutMu.RLock()
 	resp, err := client.Do(req)
 	c.timeoutMu.RUnlock()
@@ -986,8 +994,9 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 		if r := c.ProxyRouter(); r != nil && proxyAddr != "" {
 			r.RecordFailure(proxyAddr, err)
 		}
+		lease.Release()
 		log.Printf("[upstream] chat 连接失败 uid=%s proxy=%s: %v", uid, proxyAddr, err)
-		return nil, 502, nil, &Error{Kind: ErrServer, Status: 502, Msg: "无法连接小浣熊，请检查网络或代理设置"}
+		return nil, 502, nil, "", &Error{Kind: ErrServer, Status: 502, Msg: "无法连接小浣熊，请检查网络或代理设置"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -1008,6 +1017,7 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 				r.RecordFailure(proxyAddr, fmt.Errorf("upstream HTTP %d", resp.StatusCode))
 			}
 		}
+		lease.Release()
 		// X-TT-System-Error 是网关级限流标记，正文可能不含任何关键字；
 		// Classify 只看得到正文，这里用头上的信号把 403/429 归为可等待的忙。
 		if xtt != "" && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) &&
@@ -1018,7 +1028,7 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 		if msg == "" {
 			msg = fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)
 		}
-		return nil, resp.StatusCode, raw, &Error{Kind: kind, Status: resp.StatusCode, Msg: msg,
+		return nil, resp.StatusCode, raw, "", &Error{Kind: kind, Status: resp.StatusCode, Msg: msg,
 			RetryAfterSecs: retryAfterOf(string(raw)), ServiceUnavailable: queueUnavailable(string(raw)),
 			Throttled: throttled}
 	}
@@ -1030,17 +1040,18 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "event-stream") {
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		_ = resp.Body.Close()
+		lease.Release()
 		if readErr != nil {
-			return nil, 502, nil, &Error{Kind: ErrServer, Status: 502, Msg: "读取上游响应失败"}
+			return nil, 502, nil, "", &Error{Kind: ErrServer, Status: 502, Msg: "读取上游响应失败"}
 		}
 		if event := parseSSELine(string(raw)); event.Kind == sseError {
-			return nil, event.Status, raw, &Error{Kind: event.Class, Status: event.Status,
+			return nil, event.Status, raw, "", &Error{Kind: event.Class, Status: event.Status,
 				Msg: orDefault(event.Message, event.Raw), RetryAfterSecs: event.RetryAfterSecs,
 				ServiceUnavailable: event.ServiceUnavailable}
 		}
 		frame := deltaFrameOf(raw)
 		stream := "data: " + string(frame) + "\n\ndata: [DONE]\n\n"
-		return io.NopCloser(strings.NewReader(stream)), resp.StatusCode, nil, nil
+		return io.NopCloser(strings.NewReader(stream)), resp.StatusCode, nil, proxyAddr, nil
 	}
 
 	// HTTP 200 也可能是错误：上游会用一帧 {"error":{...}} 表达限流/额度。
@@ -1049,15 +1060,17 @@ func (c *Client) ChatStreamWithHeaders(a *auth.Auth, body []byte, turnTitle stri
 	first, err := br.peekFrame()
 	if err != nil {
 		_ = resp.Body.Close()
-		return nil, 502, nil, &Error{Kind: ErrServer, Status: 502, Msg: "读取上游首帧失败"}
+		lease.Release()
+		return nil, 502, nil, "", &Error{Kind: ErrServer, Status: 502, Msg: "读取上游首帧失败"}
 	}
 	if first.Kind == sseError {
 		_ = resp.Body.Close()
-		return nil, first.Status, []byte(first.Raw), &Error{Kind: first.Class, Status: first.Status,
+		lease.Release()
+		return nil, first.Status, []byte(first.Raw), "", &Error{Kind: first.Class, Status: first.Status,
 			Msg: orDefault(first.Message, first.Raw), RetryAfterSecs: first.RetryAfterSecs,
 			ServiceUnavailable: first.ServiceUnavailable}
 	}
-	return br.stream(), resp.StatusCode, nil, nil
+	return &leaseReadCloser{rc: br.stream(), lease: lease}, resp.StatusCode, nil, proxyAddr, nil
 }
 
 // PrepareBody 是入站体的轻量规整钩子：小浣熊原样透传，这里不改任何字段。

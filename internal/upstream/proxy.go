@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -16,11 +17,27 @@ type ProxyExit struct {
 	Password string
 }
 
-// ProxyRouter 账号 → 代理出口路由（internal/proxy.Pool 通过适配器实现）。
-// 返回 nil = 直连。Record* 用于被动统计/摘除。
+// ProxyLease 一次请求占用的代理出口槽位，Release 幂等；Exit==nil 表示直连。
+type ProxyLease struct {
+	Exit *ProxyExit
+	// OnRelease 由路由适配器注入（幂等）；Release 调用后清空避免重复。
+	OnRelease func()
+}
+
+// Release 释放槽位（幂等，可重复调用）。
+func (l *ProxyLease) Release() {
+	if l != nil && l.OnRelease != nil {
+		fn := l.OnRelease
+		l.OnRelease = nil
+		fn()
+	}
+}
+
+// ProxyRouter 代理出口槽位路由（internal/proxy.Pool 通过适配器实现）。
+// Acquire 为一次上游请求申请槽位；Record* 只记统计，不因此释放 IP。
 type ProxyRouter interface {
-	PickForAccount(uid string) *ProxyExit
-	// FallbackAllowed 代理池启用时，无可用 IP 是否允许回退直连；false 表示必须走代理。
+	Acquire(uid string) (*ProxyLease, error)
+	// FallbackAllowed 代理池启用时，无可用槽位是否允许回退直连；false 表示必须走代理。
 	FallbackAllowed() bool
 	RecordSuccess(addr string, tokens int64)
 	RecordFailure(addr string, err error)
@@ -79,20 +96,28 @@ func (c *Client) proxyHTTP(exit *ProxyExit, stream bool) *http.Client {
 	return cl
 }
 
-// clientFor 返回账号出站 client 与所用代理地址（空 = 直连）。
-func (c *Client) clientFor(a *auth.Auth, stream bool) (*http.Client, string) {
-	uid := ""
-	if a != nil {
-		uid = a.UID
-	}
+// acquireLease 为一次出站请求申请代理槽位（可能返回直连租约）。返回的 lease 必须由
+// 调用方在请求/响应体结束后 Release；返回 error 表示禁止回退直连且无可用槽位。
+func (c *Client) acquireLease(a *auth.Auth) (*ProxyLease, error) {
 	if r := c.ProxyRouter(); r != nil {
-		if exit := r.PickForAccount(uid); exit != nil && exit.Addr != "" {
-			if cl := c.proxyHTTP(exit, stream); cl != nil {
-				return cl, exit.Addr
-			}
-		} else if !r.FallbackAllowed() {
-			// 代理池启用且配置「不回退」：无可用 IP 时不走本机出口，返回 nil 由调用方报错。
-			return nil, ""
+		uid := ""
+		if a != nil {
+			uid = a.UID
+		}
+		lease, err := r.Acquire(uid)
+		if err != nil {
+			return nil, err
+		}
+		return lease, nil
+	}
+	return &ProxyLease{}, nil
+}
+
+// leaseClient 由代理租约生成出站 client 与代理地址（空 = 直连）。
+func (c *Client) leaseClient(lease *ProxyLease, stream bool) (*http.Client, string) {
+	if lease != nil && lease.Exit != nil && lease.Exit.Addr != "" {
+		if cl := c.proxyHTTP(lease.Exit, stream); cl != nil {
+			return cl, lease.Exit.Addr
 		}
 	}
 	if stream {
@@ -101,15 +126,15 @@ func (c *Client) clientFor(a *auth.Auth, stream bool) (*http.Client, string) {
 	return c.httpClient(), ""
 }
 
-// ProxyAddrFor 返回账号当前应使用的代理地址（空 = 直连）。供 server 在请求成功后
-// 回填补账（RecordSuccess）。
-func (c *Client) ProxyAddrFor(uid string) string {
-	if r := c.ProxyRouter(); r != nil {
-		if exit := r.PickForAccount(uid); exit != nil {
-			return exit.Addr
-		}
-		// 注意：fallback_direct=false 且无可用 IP 时这里仍返回空串；真正出站由
-		// clientFor 返回 nil client 拦截，不会落到直连。
-	}
-	return ""
+// leaseReadCloser 响应体关闭/读完时释放槽位（幂等）。
+type leaseReadCloser struct {
+	rc    io.ReadCloser
+	lease *ProxyLease
+}
+
+func (l *leaseReadCloser) Read(p []byte) (int, error) { return l.rc.Read(p) }
+func (l *leaseReadCloser) Close() error {
+	err := l.rc.Close()
+	l.lease.Release()
+	return err
 }

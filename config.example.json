@@ -64,12 +64,11 @@
     "username": "",
     "password": "",
     "direct_max_concurrency": 10,
-    "ip_capacity_concurrency": 18,
+    "ip_capacity_concurrency": 15,
     "max_ips": 8,
     "ttl_seconds": 7200,
     "check_interval_seconds": 60,
     "probe_url": "",
-    "accounts_per_ip": 40,
     "fallback_direct": true
   },
   "session_sticky": {

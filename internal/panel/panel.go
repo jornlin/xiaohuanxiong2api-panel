@@ -146,6 +146,7 @@ func New(cfg Config) *Panel {
 	// 短效代理池状态与最近生命周期事件（只读）。
 	p.mux.HandleFunc("GET /panel/api/proxy/status", p.withAuth(p.proxyStatus))
 	p.mux.HandleFunc("GET /panel/api/proxy/events", p.withAuth(p.proxyEvents))
+	p.mux.HandleFunc("POST /panel/api/proxy/release", p.withAuth(p.proxyRelease))
 	p.mux.HandleFunc("POST /panel/api/proxy/balance", p.withAuth(p.proxyRefreshBalance))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
 	// 环回授权回调不带 Bearer：它是浏览器跳转过来的，不是面板前端发的请求（见 authCallback）。

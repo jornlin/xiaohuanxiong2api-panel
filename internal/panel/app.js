@@ -1927,7 +1927,7 @@ function proxyCalcHint() {
   if (note) {
     note.textContent = (max > 0 && rawNeed > max)
       ? '模拟并发 ' + sim + ' 时理论需要 ' + rawNeed + ' 个 IP，已按「最大 IP 数 ' + max + '」封顶；超出承载的并发会回落直连。'
-      : '并发 ≤ ' + dc + ' 走直连；超出部分每 ' + ic + ' 并发占用 1 个 IP（只按并发扩容，不限制 token/分钟）。';
+      : '并发 ≤ ' + dc + ' 走直连；超出部分每 ' + ic + ' 并发槽位占用 1 个 IP（只按并发扩容，不限制 token/分钟）。';
   }
   const ttl = v('proxy_ttl_seconds');
   const ttlHint = $('proxyTtlHint');
@@ -1960,7 +1960,6 @@ function renderProxyPolicy(cfg) {
   const max = Number(px.max_ips) || 0;
   const ttl = Number(px.ttl_seconds) || 0;
   const chk = Number(px.check_interval_seconds) || 0;
-  const acc = Number(px.accounts_per_ip) || 0;
   const chips = [
     '供应商 <b>' + esc(proxyProviderLabel(px.provider)) + '</b>',
     '直连 ≤ <b>' + dc + '</b> 并发',
@@ -1968,7 +1967,6 @@ function renderProxyPolicy(cfg) {
     max > 0 ? ('最多 <b>' + max + '</b> IP') : 'IP 数 <b>不限</b>',
     'TTL <b>' + (ttl > 0 ? fmtSec(ttl) : '默认') + '</b>',
     chk > 0 ? ('验活 <b>' + fmtSec(chk) + '</b>') : '验活 <b>关闭</b>',
-    acc > 0 ? ('每 IP <b>' + acc + '</b> 账号') : '账号 <b>哈希分配</b>',
     px.fallback_direct === false ? '失效 <b>不回退</b>' : '失效 <b>回退直连</b>',
   ];
   box.innerHTML = chips.map(c => '<span class="pchip">' + c + '</span>').join('');
@@ -2007,14 +2005,14 @@ async function loadProxy() {
       tag.textContent = enabled ? '运行中' : (px.enabled ? '未生效' : '未启用');
     }
     if ($('proxyDesc')) $('proxyDesc').textContent = enabled
-      ? '低峰直连，在飞并发超过直连容量时自动提取短效 IP；到期淘汰后按需补新，失效 IP 立即摘除。'
+      ? '低峰直连，在飞并发超过直连容量时自动提取短效 IP；IP 在生命周期内保持可用（共享并发槽位，不绑定账号），仅到期/人工释放/连续失效自动释放。'
       : '未启用：全部请求走原生直连。点击右上角「代理设置」开启并填写快代理凭据。';
     const box = $('proxyStats');
     const tb = $('proxyBody');
     const evTb = $('proxyEventBody');
     if (!enabled) {
       if (box) box.innerHTML = '<div class="proxy-empty-hero" style="grid-column:1/-1"><b>代理池未启用</b> · 当前全部请求走原生直连。点击右上角「代理设置」即可开启。</div>';
-      if (tb) tb.innerHTML = '<tr><td colspan="11"><div class="empty"><div class="big">代理池未启用</div>开启后会在这里显示活跃代理 IP</div></td></tr>';
+      if (tb) tb.innerHTML = '<tr><td colspan="13"><div class="empty"><div class="big">代理池未启用</div>开启后会在这里显示活跃代理 IP</div></td></tr>';
       if ($('proxyStatusNote')) $('proxyStatusNote').textContent = '—';
     } else {
       const snap = d.snapshot || {};
@@ -2023,6 +2021,8 @@ async function loadProxy() {
       const load = snap.load || {};
       const conc = Number(load.concurrency) || 0;
       const needed = Number(load.needed_ips) || 0;
+      const usedSlots = Number(load.used_slots) || 0;
+      const totalSlots = Number(load.total_slots) || 0;
       const balNote = st.balance_error ? (' · 余额查询失败：' + st.balance_error) : '';
       if ($('proxyStatusNote')) $('proxyStatusNote').textContent =
         (ips.length
@@ -2031,7 +2031,7 @@ async function loadProxy() {
       if (box) {
         const kpis = [
           { k: '活跃 IP', v: st.active_ips || 0, s: '当前需要 ' + needed + ' 个', c: 'c-accent' },
-          { k: '当前并发', v: conc, s: '直连阈值 ' + (Number(px.direct_max_concurrency) || 0), c: 'c-soft' },
+          { k: '当前并发', v: conc, s: '槽位 ' + usedSlots + ' / ' + totalSlots + ' · 直连阈值 ' + (Number(px.direct_max_concurrency) || 0), c: 'c-soft' },
           { k: '累计获取', v: st.total_acquired || 0, s: '余额 ' + (st.balance >= 0 ? st.balance : '—') + ' · 提取量 ' + (st.fetch_balance >= 0 ? st.fetch_balance : '—'), c: 'c-soft' },
           { k: '请求 / 失败', v: (st.total_requests || 0) + ' / ' + (st.total_fail || 0), s: '风控命中 ' + (st.total_risk_locks || 0), c: (st.total_fail > 0 || st.total_risk_locks > 0) ? 'c-warn' : 'c-ok' },
         ];
@@ -2049,17 +2049,20 @@ async function loadProxy() {
           const left = exp ? fmtSec(leftMs / 1000) : '—';
           const stateLabel = { active: '活跃', suspicious: '风控摘除', expired: '已到期', invalid: '已失效' }[ip.state] || ip.state || '活跃';
           const stateCls = ip.state === 'active' ? 'ok' : (ip.state === 'suspicious' ? 'bad' : 'mute');
-          const accts = (ip.accounts || []).length ? ((ip.accounts || []).length + ' 个') : '—';
+          const accts = (ip.recent_accounts || []).length ? ((ip.recent_accounts || []).length + ' 个') : '—';
           return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
             '<td style="font-family:var(--mono)">' + esc(ip.addr) + '</td>' +
             '<td><span class="tag ' + stateCls + '">' + esc(stateLabel) + '</span></td>' +
+            '<td>' + (ip.healthy === false ? '<span class="tag warn">不健康</span>' : '<span class="tag ok">健康</span>') + '</td>' +
+            '<td class="num">' + (ip.in_flight || 0) + ' / ' + (Number(px.ip_capacity_concurrency) || 15) + '</td>' +
             '<td><div class="proxy-rem"><span class="t">' + esc(left) + '</span><div class="bar ' + barCls + '"><i style="width:' + pct.toFixed(0) + '%"></i></div></div></td>' +
             '<td>' + esc(fmt(ip.expires_at)) + '</td>' +
             '<td class="num">' + (ip.requests || 0) + '</td><td class="num">' + (ip.success || 0) + '</td>' +
             '<td class="num">' + (ip.fail || 0) + '</td><td class="num">' + (ip.risk_locks || 0) + '</td>' +
             '<td class="num" title="' + (ip.tokens || 0) + '">' + esc(fmtTok(ip.tokens)) + '</td>' +
-            '<td title="' + esc((ip.accounts || []).join(', ')) + '">' + esc(accts) + '</td></tr>';
-        }).join('') : '<tr><td colspan="11"><div class="empty"><div class="big">当前没有活跃代理 IP</div>低峰直连中，并发超过直连容量时会自动提取</div></td></tr>';
+            '<td title="' + esc((ip.recent_accounts || []).join(', ')) + '">' + esc(accts) + '</td>' +
+            '<td><button class="xs ghost" data-proxy-release="' + esc(ip.addr) + '">释放</button></td></tr>';
+        }).join('') : '<tr><td colspan="13"><div class="empty"><div class="big">当前没有活跃代理 IP</div>低峰直连中，并发超过直连容量时会自动提取</div></td></tr>';
       }
     }
     // 生命周期记录：JSONL 解析成表格（最新在上），解析失败的行忽略。
@@ -2071,7 +2074,7 @@ async function loadProxy() {
     }
     if (evTb) {
       const evMeta = {
-        acquire: ['ok', '提取'], expire: ['mute', '到期'], invalid: ['warn', '失效'],
+        acquire: ['ok', '提取'], expire: ['mute', '到期'], release: ['warn', '释放'], invalid: ['warn', '失效'],
         suspicious: ['bad', '连续失败摘除'], risk: ['bad', '风控摘除'],
       };
       const rows = [];
@@ -2683,7 +2686,7 @@ const PROXY_MAP = {
   proxy_ip_capacity_concurrency: 'ip_capacity_concurrency',
   proxy_max_ips: 'max_ips', proxy_ttl_seconds: 'ttl_seconds',
   proxy_check_interval_seconds: 'check_interval_seconds',
-  proxy_probe_url: 'probe_url', proxy_accounts_per_ip: 'accounts_per_ip',
+  proxy_probe_url: 'probe_url',
   proxy_fallback_direct: 'fallback_direct',
 };
 
@@ -4800,6 +4803,17 @@ function grantsMsg(gs) {
   $('btnCfgReload').onclick = loadConfig;
   const prb = $('btnProxyReload'); if (prb) prb.onclick = loadProxy;
   if ($('btnProxyBalance')) $('btnProxyBalance').onclick = refreshProxyBalance;
+  if ($('proxyBody')) $('proxyBody').addEventListener('click', async ev => {
+    const b = ev.target.closest('button[data-proxy-release]');
+    if (!b) return;
+    const addr = b.dataset.proxyRelease;
+    if (!confirm('确认释放代理 IP ' + addr + '？释放后该 IP 立即停止承接新请求，在飞请求完成后退出。')) return;
+    try {
+      const d = await api('proxy/release', { method: 'POST', body: JSON.stringify({ addr }) });
+      toast(d.ok ? '已释放 ' + addr : '该 IP 已不在活跃池', d.ok ? 'ok' : 'err');
+      loadProxy();
+    } catch (e) { toast('释放失败：' + e.message, 'err'); }
+  });
   if ($('btnProxySettings')) $('btnProxySettings').onclick = openProxySettings;
   if ($('btnProxySettingsClose')) $('btnProxySettingsClose').onclick = () => closeProxySettings();
   if ($('btnProxyCancel')) $('btnProxyCancel').onclick = () => closeProxySettings();
