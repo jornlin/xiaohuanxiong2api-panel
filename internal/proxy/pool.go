@@ -1324,6 +1324,10 @@ func (p *Pool) load() {
 	}
 	p.stats = sf.Stats
 	p.mu.Unlock()
+	// 启动时把加载的内存状态立即落盘一次：上轮代理关闭期间过期的 active 无法被
+	// tick 回收（tick 在 enabled=false 时不执行），磁盘会残留过期 active 脏数据。
+	// 这里强制写回，保证文件与内存一致（过期项已在上面被转为 expired）。
+	p.save()
 }
 
 // 编译期确保 io 被使用（避免将来裁剪时导入报错）。

@@ -772,3 +772,36 @@ func TestEnsureCapacityCountsOnlyUsable(t *testing.T) {
 		t.Fatalf("隔离 IP 不应算可用，应补拉新 IP: havelen=%d usable=%d", len(p.ips), p.usableCountLocked())
 	}
 }
+
+// 启动加载后立即落盘：上轮代理关闭期间遗留的过期 active 会被转为 expired 并写回文件，
+// 避免磁盘残留过期 active 脏数据。
+func TestLoadNormalizesAndPersistsExpiredActive(t *testing.T) {
+	dir := t.TempDir()
+	stateFP := dir + "/proxy.json"
+	now := time.Now()
+	stale := &ProxyIP{
+		Addr: "1.1.1.1:1", State: "active", Healthy: true,
+		AcquiredAt: now.Add(-3 * time.Hour), ExpiresAt: now.Add(-2 * time.Hour),
+	}
+	raw, _ := json.Marshal(map[string]any{"ips": []*ProxyIP{stale}, "stats": Stats{}})
+	if err := os.WriteFile(stateFP, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.Enabled = false
+	p := NewPool(cfg, nil, stateFP, "")
+	t.Cleanup(func() { p.Close() })
+	got, err := os.ReadFile(stateFP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sf struct {
+		IPs []*ProxyIP `json:"ips"`
+	}
+	if err := json.Unmarshal(got, &sf); err != nil {
+		t.Fatal(err)
+	}
+	if len(sf.IPs) != 1 || sf.IPs[0].State != "expired" {
+		t.Fatalf("启动应把过期 active 转为 expired 并落盘: %+v", sf.IPs)
+	}
+}

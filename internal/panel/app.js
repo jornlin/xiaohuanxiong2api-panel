@@ -1882,15 +1882,15 @@ function bindRequestLogControls() {
   };
   if ($('reqOutcome')) $('reqOutcome').onchange = () => {
     reqFilter.outcome = $('reqOutcome').value;
-    renderRequestTable();
+    loadLogs();
   };
   if ($('reqRetried')) $('reqRetried').onchange = () => {
     reqFilter.retried = $('reqRetried').value;
-    renderRequestTable();
+    loadLogs();
   };
   if ($('reqProxied')) $('reqProxied').onchange = () => {
     reqFilter.proxied = $('reqProxied').value;
-    renderRequestTable();
+    loadLogs();
   };
   if ($('reqLimit')) $('reqLimit').onchange = loadLogs;
   if ($('btnReqReload')) $('btnReqReload').onclick = loadLogs;
@@ -1957,8 +1957,8 @@ function proxyCalcHint() {
   const chk = v('proxy_check_interval_seconds');
   const chkHint = $('proxyCheckHint');
   if (chkHint) chkHint.textContent = chk > 0
-    ? ('每 ' + fmtSec(chk) + ' 主动验活一次，失效 IP 立即摘除')
-    : '0 = 关闭主动验活（仅请求失败时被动摘除）';
+    ? ('每 ' + fmtSec(chk) + ' 主动验活一次；失败标记不健康（连续 2 次确认不可用才自动释放）')
+    : '0 = 关闭主动验活（仅请求失败触发定向验活，连续失败确认不可用才释放）';
 }
 // proxyFormState：表单当前值快照，用来判断设置弹层是否有未保存修改。
 function proxyFormState() {
@@ -2129,7 +2129,7 @@ async function loadProxy() {
           '<td class="num">' + (x.fail || 0) + '</td><td class="num">' + (x.risk_locks || 0) + '</td>' +
           '<td class="num" title="' + (x.tokens || 0) + '">' + esc(fmtTok(x.tokens)) + '</td>' +
           '<td title="' + esc((x.accounts || []).join(', ')) + '">' + esc(accts) + '</td></tr>';
-      }).join('') : '<tr><td colspan="11"><div class="proxy-ev-empty">暂无生命周期记录（提取、到期、失效、风控摘除都会记录在这里）</div></td></tr>';
+      }).join('') : '<tr><td colspan="11"><div class="proxy-ev-empty">暂无生命周期记录（提取、失败熔断隔离、解除隔离、到期、释放都会记录在这里）</div></td></tr>';
     }
   } catch (e) {
     if ($('proxyStatusNote')) $('proxyStatusNote').textContent = '读取失败：' + e.message;
@@ -2224,8 +2224,13 @@ async function loadLogs(withRequests) {
   const limit = ($('reqLimit') && $('reqLimit').value) || 100;
   // 时间范围由归档侧过滤（不是前端筛已拉取的条目）：区间落在更早的时间段时，
   // 「最近 N 条」里根本不会有那些记录，只能让服务端按时间取。
+  // 筛选条件（结果/重试/线路）同样下推服务端：跨归档按代理筛选时，只在已拉取的
+  // 最近 N 条里过滤会漏掉更早的走代理请求。
   const rq = trangeQuery('reqRange');
   rq.set('limit', limit);
+  if (reqFilter.outcome) rq.set('outcome', reqFilter.outcome);
+  if (reqFilter.retried) rq.set('retried', reqFilter.retried);
+  if (reqFilter.proxied) rq.set('proxied', reqFilter.proxied);
   try {
     const [d, requestRows] = await Promise.all([
       api('logs'),

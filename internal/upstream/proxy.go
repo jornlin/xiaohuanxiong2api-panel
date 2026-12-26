@@ -68,6 +68,11 @@ func (c *Client) proxyHTTP(exit *ProxyExit, stream bool) *http.Client {
 		return nil
 	}
 	key := exit.Addr + "|" + exit.Username + "|" + exit.Password
+	if stream {
+		key = "s|" + key
+	} else {
+		key = "h|" + key
+	}
 	c.proxyMu.Lock()
 	defer c.proxyMu.Unlock()
 	if c.proxyClients == nil {
