@@ -55,6 +55,28 @@ func (p *Panel) proxyRelease(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
 }
 
+// proxyRestore 恢复已释放未过期的代理 IP：POST /panel/api/proxy/restore body {"addr":"..."}
+func (p *Panel) proxyRestore(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.ProxyPool == nil {
+		writeErr(w, http.StatusBadRequest, "代理池未启用")
+		return
+	}
+	var req struct {
+		Addr string `json:"addr"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	addr := strings.TrimSpace(req.Addr)
+	if addr == "" {
+		writeErr(w, http.StatusBadRequest, "addr 必填")
+		return
+	}
+	ok := p.cfg.ProxyPool.RestoreIP(addr)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+}
+
 // proxyEvents 代理 IP 生命周期日志（JSONL 尾部）：GET /panel/api/proxy/events?lines=200
 func (p *Panel) proxyEvents(w http.ResponseWriter, r *http.Request) {
 	lines := 200

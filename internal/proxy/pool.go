@@ -797,6 +797,45 @@ func (p *Pool) autoReleaseLocked(ip *ProxyIP, reason string) {
 	log.Printf("[proxy] 自动释放不可用 IP: %s (%s)", ip.Addr, reason)
 }
 
+// RestoreIP 恢复一个已释放但未过期的 IP（人工「恢复」/误释放救回）。
+// 若 IP 已过期或不在记录中返回 false；恢复时清掉释放原因与连续失败计数，
+// 并尝试用当前供应商凭据补全鉴权信息（旧版状态文件未持久化 Username/Password）。
+func (p *Pool) RestoreIP(addr string) bool {
+	if addr == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ip := p.byAddr[addr]
+	if ip == nil || ip.State != "released" {
+		return false
+	}
+	if !p.now().Before(ip.ExpiresAt) {
+		ip.State = "expired"
+		return false
+	}
+	ip.State = "active"
+	ip.Healthy = true
+	ip.ConsecFail = 0
+	ip.HealthFailStreak = 0
+	ip.InFlight = 0
+	ip.ReleasedAt = time.Time{}
+	ip.ReleaseReason = ""
+	if ip.Username == "" && ip.Password == "" {
+		if prov, ok := p.provider.(interface{ Credentials() (string, string) }); ok {
+			u, pw := prov.Credentials()
+			if u != "" {
+				ip.Username, ip.Password = u, pw
+			}
+		}
+	}
+	p.stats.TotalRestored++
+	p.logEventLocked("restore", ip)
+	p.slotCond.Broadcast()
+	log.Printf("[proxy] 恢复 IP: %s", ip.Addr)
+	return true
+}
+
 // RecordRisk 记一次经代理请求遇到账号级风控（200109/200114/401/403）。
 // 只记统计，不释放 IP：这些错误属于账号状态，不是代理 IP 失效。
 func (p *Pool) RecordRisk(addr string) {
@@ -818,13 +857,19 @@ func (p *Pool) Snapshot() map[string]any {
 	defer p.mu.Unlock()
 	now := p.now()
 	active := make([]*ProxyIP, 0, len(p.ips))
+	released := make([]*ProxyIP, 0, 4)
 	for _, ip := range p.ips {
 		if ip.State == "active" && now.Before(ip.ExpiresAt) {
 			cp := *ip
 			active = append(active, &cp)
+		} else if ip.State == "released" && now.Before(ip.ExpiresAt) {
+			// 人工/自动释放但未过期的 IP 仍可恢复（面板展示 + RestoreIP）。
+			cp := *ip
+			released = append(released, &cp)
 		}
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].Addr < active[j].Addr })
+	sort.Slice(released, func(i, j int) bool { return released[i].Addr < released[j].Addr })
 	st := p.stats
 	st.Enabled = p.cfg.Enabled
 	st.ActiveIPs = len(active)
@@ -835,10 +880,11 @@ func (p *Pool) Snapshot() map[string]any {
 		totalSlots += p.ipCapacity(p.cfg)
 	}
 	return map[string]any{
-		"stats":  st,
-		"ips":    active,
-		"config": p.cfg,
-		"load":   map[string]any{"concurrency": conc, "needed_ips": needed, "direct_inflight": p.directInflight, "used_slots": usedSlots, "total_slots": totalSlots},
+		"stats":        st,
+		"ips":          active,
+		"released_ips": released,
+		"config":       p.cfg,
+		"load":         map[string]any{"concurrency": conc, "needed_ips": needed, "direct_inflight": p.directInflight, "used_slots": usedSlots, "total_slots": totalSlots},
 	}
 }
 

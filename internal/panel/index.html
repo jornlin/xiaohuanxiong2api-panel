@@ -1762,6 +1762,17 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           </table>
         </div>
       </div>
+      <div class="box">
+        <header><h3>已释放未过期 IP</h3><span class="hint">人工释放或连续失败自动释放、但仍在 TTL 内的 IP 可恢复继续使用</span><span class="grow"></span></header>
+        <div class="tbl-wrap">
+          <table class="acc zebra">
+            <thead><tr>
+              <th class="mark" aria-hidden="true"></th><th>代理地址</th><th>释放原因</th><th>释放时间</th><th>剩余有效期</th><th>请求</th><th>失败</th><th>操作</th>
+            </tr></thead>
+            <tbody id="proxyReleasedBody"></tbody>
+          </table>
+        </div>
+      </div>
 
       <div class="box">
         <header>

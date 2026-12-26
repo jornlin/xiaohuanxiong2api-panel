@@ -69,6 +69,21 @@ func (p *KuaidailiProvider) creds() (secretID, secretKey, orderID, username, pas
 
 func (p *KuaidailiProvider) Name() string { return "kuaidaili" }
 
+// Credentials 返回当前代理鉴权用户名/密码（供旧状态 IP 恢复时补全鉴权）。
+// 配置为空时尝试 getproxyauthorization 自动获取并缓存到内存（不落 config）。
+func (p *KuaidailiProvider) Credentials() (string, string) {
+	_, _, _, u, pw := p.creds()
+	if u != "" {
+		return u, pw
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if au, ap, err := p.fetchProxyAuthorization(ctx); err == nil && au != "" {
+		return au, ap
+	}
+	return "", ""
+}
+
 func (p *KuaidailiProvider) endpoint() string {
 	if p.Endpoint != "" {
 		return strings.TrimRight(p.Endpoint, "/")

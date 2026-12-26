@@ -511,6 +511,50 @@ func TestFailuresDoNotReleaseAndManualRelease(t *testing.T) {
 	l.Release()
 }
 
+// 已释放未过期的 IP 可以恢复；旧状态的 Username/Password 不持久化，恢复时用供应商凭据补全。
+func TestRestoreReleasedIPWithProviderCredentials(t *testing.T) {
+	prov := &fakeCredProvider{}
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.DirectMaxConcurrency = 0
+	cfg.IPCapacityConcurrency = 1
+	p := newTestPool(t, cfg, prov)
+	p.mu.Lock()
+	now := time.Now()
+	ip := &ProxyIP{Addr: "1.1.1.1:1", State: "released", ReleaseReason: "manual",
+		AcquiredAt: now, ExpiresAt: now.Add(time.Hour), Username: "", Password: ""}
+	p.ips = append(p.ips, ip)
+	p.byAddr[ip.Addr] = ip
+	p.mu.Unlock()
+	if !p.RestoreIP(ip.Addr) {
+		t.Fatal("未过期已释放 IP 应能恢复")
+	}
+	p.mu.Lock()
+	state, user, pass := ip.State, ip.Username, ip.Password
+	restored := p.stats.TotalRestored
+	p.mu.Unlock()
+	if state != "active" || user != "u" || pass != "pw" {
+		t.Fatalf("恢复后状态/鉴权不对: %s %q %q", state, user, pass)
+	}
+	if restored != 1 {
+		t.Fatalf("TotalRestored = %d", restored)
+	}
+	// 已过期的 released IP 不能恢复。
+	p2 := newTestPool(t, cfg, prov)
+	exp := time.Now().Add(-time.Hour)
+	p2.mu.Lock()
+	p2.ips = append(p2.ips, &ProxyIP{Addr: "2.2.2.2:2", State: "released", AcquiredAt: exp.Add(-time.Hour), ExpiresAt: exp})
+	p2.byAddr["2.2.2.2:2"] = p2.ips[0]
+	p2.mu.Unlock()
+	if p2.RestoreIP("2.2.2.2:2") {
+		t.Fatal("已过期 IP 不应恢复")
+	}
+}
+
+type fakeCredProvider struct{ fakeProvider }
+
+func (fakeCredProvider) Credentials() (string, string) { return "u", "pw" }
+
 // 连续失败达到阈值自动释放（IP 真不可用）。
 func TestAutoReleaseAfterConsecutiveFailures(t *testing.T) {
 	prov := &fakeProvider{}
