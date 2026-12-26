@@ -1912,7 +1912,7 @@ function proxyCalcHint() {
   if (!f) return;
   const v = n => { const el = f.elements[n]; if (!el) return 0; const x = Number(el.value); return isFinite(x) ? x : 0; };
   const dc = Math.max(0, v('proxy_direct_max_concurrency'));
-  const ic = Math.max(1, v('proxy_ip_capacity_concurrency') || 18);
+  const ic = Math.max(1, v('proxy_ip_capacity_concurrency') || 15);
   const max = Math.max(0, v('proxy_max_ips'));
   const simEl = $('proxySimConc');
   const sim = Math.max(0, simEl ? (Number(simEl.value) || 0) : 40);
@@ -1956,7 +1956,7 @@ function renderProxyPolicy(cfg) {
   if (!box) return;
   const px = (cfg && cfg.proxy) || {};
   const dc = Number(px.direct_max_concurrency) || 0;
-  const ic = Number(px.ip_capacity_concurrency) || 18;
+  const ic = Number(px.ip_capacity_concurrency) || 15;
   const max = Number(px.max_ips) || 0;
   const ttl = Number(px.ttl_seconds) || 0;
   const chk = Number(px.check_interval_seconds) || 0;

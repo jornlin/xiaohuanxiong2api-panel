@@ -109,7 +109,6 @@ type Config struct {
 		TTLSeconds            int    `json:"ttl_seconds"`
 		CheckIntervalSeconds  int    `json:"check_interval_seconds"`
 		ProbeURL              string `json:"probe_url"`
-		AccountsPerIP         int    `json:"accounts_per_ip"`
 		// FallbackDirect 代理全失效（无可用 IP）时是否回退原生直连；false = 返回 503 不用本机出口。
 		FallbackDirect bool `json:"fallback_direct"`
 	} `json:"proxy"`
@@ -246,11 +245,10 @@ func Default() *Config {
 	c.Logging.RequestClientInfo = true
 	c.Proxy.Provider = "kuaidaili"
 	c.Proxy.DirectMaxConcurrency = 10
-	c.Proxy.IPCapacityConcurrency = 18
+	c.Proxy.IPCapacityConcurrency = 15
 	c.Proxy.MaxIPs = 8
 	c.Proxy.TTLSeconds = 7200
 	c.Proxy.CheckIntervalSeconds = 60
-	c.Proxy.AccountsPerIP = 40
 	c.Proxy.FallbackDirect = true
 	return c
 }
@@ -471,16 +469,13 @@ func (c *Config) normalize() error {
 		c.Proxy.DirectMaxConcurrency = 0
 	}
 	if c.Proxy.IPCapacityConcurrency <= 0 {
-		c.Proxy.IPCapacityConcurrency = 18
+		c.Proxy.IPCapacityConcurrency = 15
 	}
 	if c.Proxy.TTLSeconds <= 0 {
 		c.Proxy.TTLSeconds = 7200
 	}
 	if c.Proxy.MaxIPs < 0 {
 		c.Proxy.MaxIPs = 0
-	}
-	if c.Proxy.AccountsPerIP < 0 {
-		c.Proxy.AccountsPerIP = 0
 	}
 	// FallbackDirect 布尔缺省 true：JSON 缺键保留默认值（Default() 已置 true），
 	// 显式 false 时保持 false（normalize 不再覆盖）。

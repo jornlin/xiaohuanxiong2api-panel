@@ -362,7 +362,6 @@ func TestPickForAccountStable(t *testing.T) {
 	p.byAddr["a:1"] = p.ips[0]
 	p.byAddr["b:2"] = p.ips[1]
 	p.cfg.Enabled = true
-	p.cfg.AccountsPerIP = 40
 	p.mu.Unlock()
 	first := p.PickForAccount("u-1")
 	if first == nil {

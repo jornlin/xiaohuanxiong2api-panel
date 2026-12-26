@@ -112,8 +112,6 @@ type Config struct {
 	CheckIntervalSeconds int `json:"check_interval_seconds"`
 	// ProbeURL 本地验活探测地址（供应商无验活接口时兜底）；空 = 不探测。
 	ProbeURL string `json:"probe_url"`
-	// AccountsPerIP 已废弃（保留 JSON 兼容读取，不参与路由）。代理池是共享槽位池，不绑定账号。
-	AccountsPerIP int `json:"accounts_per_ip,omitempty"`
 	// FallbackDirect 代理全失效（无可用 IP）时是否回退原生直连。
 	// true（默认）= 保证请求可用；false = 宁可返回 503 也不走本机出口。
 	FallbackDirect bool `json:"fallback_direct"`

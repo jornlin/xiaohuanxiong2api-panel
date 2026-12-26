@@ -23,7 +23,8 @@ import (
 //     不绑定账号；不同账号共享同一 IP 的槽位；
 //   - IP 生命周期只由 TTL 到期（expired）或人工释放（released）结束；请求失败、
 //     200109/200114 等账号级风控、主动验活失败都不提前释放；
-//   - 主动验活只更新 Healthy 标记：分配时健康 IP 优先，不释放 IP；
+//   - 主动验活更新 Healthy 标记：分配时健康 IP 优先；连续 2 次验活失败才视为
+//     IP 确实不可用并自动释放（请求失败不释放）；
 //   - 按需弹性：并发超过原生直连容量的差额才换算成需要的 IP 数（只按并发判定），
 //     请求无槽位/跨阈值时异步扩容，后台每 10s 兜底复查；
 //   - 软亲和：上次该账号使用的 IP 仍活跃且有空槽时优先选它（不保留槽位、不绑定）。
@@ -335,6 +336,9 @@ func (p *Pool) ensureCapacity() {
 		ip.State = "active"
 		ip.Healthy = true
 		ip.InFlight = 0
+		if ip.ExpireSource == "" {
+			ip.ExpireSource = "ttl"
+		}
 		ip.AcquiredAt = now
 		if ip.ExpiresAt.IsZero() || !ip.ExpiresAt.After(now) {
 			ttl := cfg.TTLSeconds
@@ -472,7 +476,7 @@ func (p *Pool) reapExpired() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	aliveSet, checked := p.probeAddrsAlive(ctx, due)
+	aliveSet, checked, unsupported := p.probeAddrsAlive(ctx, due)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, addr := range due {
@@ -492,8 +496,13 @@ func (p *Pool) reapExpired() {
 			ip.State = "expired"
 			log.Printf("[proxy] IP 到期且验活失败，标记过期: %s", addr)
 			p.logEventLocked("expire", ip)
+		case unsupported:
+			// 供应商不支持验活且未配置 ProbeURL：没有实际测试手段，按 TTL 到期处理。
+			ip.State = "expired"
+			log.Printf("[proxy] IP 到期且无验活手段，按 TTL 标记过期: %s", addr)
+			p.logEventLocked("expire", ip)
 		default:
-			// 没有任何可信验活结果（接口失败且无 ProbeURL）：不贸然释放，短延期重试。
+			// 验活接口临时失败（网络/限频）：不贸然释放，短延期重试。
 			ip.ExpiresAt = p.now().Add(5 * time.Minute)
 			ip.ExpireSource = "verified"
 			log.Printf("[proxy] 到期验活无结果，暂延长 5 分钟: %s", addr)
@@ -503,9 +512,9 @@ func (p *Pool) reapExpired() {
 
 // probeAddrsAlive 对一组地址做实际验活：优先 Provider.CheckAlive，失败/不支持时用 ProbeURL 本地探测。
 // checked=false 表示两种方式都没有可用结果（不能据此判死）。
-func (p *Pool) probeAddrsAlive(ctx context.Context, addrs []string) (alive map[string]bool, checked bool) {
+func (p *Pool) probeAddrsAlive(ctx context.Context, addrs []string) (alive map[string]bool, checked, unsupported bool) {
 	if len(addrs) == 0 {
-		return map[string]bool{}, true
+		return map[string]bool{}, true, false
 	}
 	var list []string
 	var err error
@@ -517,19 +526,26 @@ func (p *Pool) probeAddrsAlive(ctx context.Context, addrs []string) (alive map[s
 		for _, a := range list {
 			set[a] = true
 		}
-		return set, true
+		return set, true, false
 	}
 	if err != nil {
 		log.Printf("[proxy] 验活接口失败，尝试本地探测: %v", err)
+	}
+	if p.Config().ProbeURL == "" {
+		// Provider 不支持验活（nil, nil）且没有 ProbeURL：没有任何实际测试手段。
+		if err == nil {
+			return nil, false, true
+		}
+		return nil, false, false
 	}
 	if local := p.localProbe(ctx, addrs); local != nil {
 		set := make(map[string]bool, len(local))
 		for _, a := range local {
 			set[a] = true
 		}
-		return set, true
+		return set, true, false
 	}
-	return nil, false
+	return nil, false, false
 }
 
 func (p *Pool) checkAlive() {
@@ -1059,6 +1075,12 @@ func (p *Pool) load() {
 		// 生命周期内不因请求失败摘除）；已到期的标 expired。未知状态按 active 兼容。
 		if ip.State == "" || ip.State == "suspicious" || ip.State == "invalid" {
 			ip.State = "active"
+		}
+		// 旧版「连续失败自动释放」是误释放（可能是账号/上游问题），未过期则恢复 active。
+		if ip.State == "released" && strings.Contains(ip.ReleaseReason, "连续失败") && now.Before(ip.ExpiresAt) {
+			ip.State = "active"
+			ip.ReleasedAt = time.Time{}
+			ip.ReleaseReason = ""
 		}
 		if ip.State == "active" && !now.Before(ip.ExpiresAt) {
 			ip.State = "expired"
