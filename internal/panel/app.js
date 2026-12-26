@@ -1906,7 +1906,7 @@ function proxyProviderLabel(p) {
   if (!p || p === 'none') return '未配置';
   return String(p);
 }
-// proxyCalcHint：把「直连容量 → 单 IP 承载 → 需要几个 IP」的关联关系可视化。
+// proxyCalcHint：把「直连容量 → 单 IP 槽位 → 需要几个 IP」的关联关系可视化。
 function proxyCalcHint() {
   const f = $('proxyForm');
   if (!f) return;
@@ -1927,7 +1927,7 @@ function proxyCalcHint() {
   if (note) {
     note.textContent = (max > 0 && rawNeed > max)
       ? '模拟并发 ' + sim + ' 时理论需要 ' + rawNeed + ' 个 IP，已按「最大 IP 数 ' + max + '」封顶；超出承载的并发会回落直连。'
-      : '并发 ≤ ' + dc + ' 走直连；超出部分每 ' + ic + ' 并发槽位占用 1 个 IP（只按并发扩容，不限制 token/分钟）。';
+      : '并发 ≤ ' + dc + ' 时不新增 IP（无活跃 IP 时直连）；超出部分每 ' + ic + ' 并发槽位需要 1 个 IP（只按并发扩容，不限制 token/分钟）。';
   }
   const ttl = v('proxy_ttl_seconds');
   const ttlHint = $('proxyTtlHint');
@@ -2005,7 +2005,7 @@ async function loadProxy() {
       tag.textContent = enabled ? '运行中' : (px.enabled ? '未生效' : '未启用');
     }
     if ($('proxyDesc')) $('proxyDesc').textContent = enabled
-      ? '低峰直连，在飞并发超过直连容量时自动提取短效 IP；IP 在生命周期内保持可用（共享并发槽位，不绑定账号），仅到期/人工释放/自测连续失败自动释放。'
+      ? '并发低于直连容量时不新增 IP（无活跃 IP 时直连）；已有 IP 在 TTL 内继续复用并优先走代理；共享并发槽位，不绑定账号；仅到期验活确认不可用、人工释放或自测连续失败才释放。'
       : '未启用：全部请求走原生直连。点击右上角「代理设置」开启并填写快代理凭据。';
     const box = $('proxyStats');
     const tb = $('proxyBody');
@@ -2047,8 +2047,8 @@ async function loadProxy() {
           const pct = Math.max(0, Math.min(100, totalMs ? (leftMs / totalMs * 100) : 0));
           const barCls = pct < 15 ? 'bad' : (pct < 35 ? 'warn' : '');
           const left = exp ? fmtSec(leftMs / 1000) : '—';
-          const stateLabel = { active: '活跃', suspicious: '风控摘除', expired: '已到期', invalid: '已失效', released: '已释放' }[ip.state] || ip.state || '活跃';
-          const stateCls = ip.state === 'active' ? 'ok' : (ip.state === 'suspicious' ? 'bad' : 'mute');
+          const stateLabel = { active: '活跃', expired: '已到期', released: '已释放' }[ip.state] || ip.state || '活跃';
+          const stateCls = ip.state === 'active' ? 'ok' : 'mute';
           const accts = (ip.recent_accounts || []).length ? ((ip.recent_accounts || []).length + ' 个') : '—';
           return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
             '<td style="font-family:var(--mono)">' + esc(ip.addr) + '</td>' +

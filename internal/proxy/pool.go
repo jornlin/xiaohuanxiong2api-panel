@@ -36,7 +36,7 @@ type Pool struct {
 	logPath  string
 
 	mu     sync.Mutex
-	ips    []*ProxyIP // active + suspicious + expired 最近记录（保留用于面板/统计）
+	ips    []*ProxyIP // active + expired/released 最近记录（保留用于面板/统计）
 	byAddr map[string]*ProxyIP
 	stats  Stats
 
@@ -826,43 +826,6 @@ func (p *Pool) ReleaseIP(addr, reason string) bool {
 	p.slotCond.Broadcast()
 	log.Printf("[proxy] 人工释放: %s (%s)", ip.Addr, reason)
 	return true
-}
-
-// 兼容旧调用：PickForAccount 不再固定绑定，改为返回当前可分配的 IP（不占槽位，仅供展示/旧测试）。
-// 新代码请用 Acquire/Lease。
-func (p *Pool) PickForAccount(uid string) *ProxyIP {
-	cfg := p.Config()
-	if !cfg.Enabled {
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.pickIPLocked(uid, cfg)
-}
-
-// activeIPsLocked 返回按地址排序的活跃 IP 列表（调用方持锁）。
-func (p *Pool) activeIPsLocked() []*ProxyIP {
-	now := p.now()
-	out := make([]*ProxyIP, 0, len(p.ips))
-	for _, ip := range p.ips {
-		if ip.State == "active" && now.Before(ip.ExpiresAt) {
-			out = append(out, ip)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Addr < out[j].Addr })
-	return out
-}
-
-func hashIndex(s string, n int) int {
-	if n <= 0 {
-		return 0
-	}
-	var h uint32 = 2166136261
-	for i := 0; i < len(s); i++ {
-		h ^= uint32(s[i])
-		h *= 16777619
-	}
-	return int(h % uint32(n))
 }
 
 // ---- 统计与被动摘除 ----

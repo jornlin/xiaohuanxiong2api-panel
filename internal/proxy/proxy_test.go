@@ -345,32 +345,37 @@ func TestFallbackAllowed(t *testing.T) {
 	if p.FallbackAllowed() {
 		t.Fatal("fallback_direct=false 时不应允许回退")
 	}
-	if ip := p.PickForAccount("u-1"); ip != nil {
-		t.Fatalf("无活跃 IP 应返回 nil，得到 %v", ip)
-	}
 }
 
-// 账号分组：同账号多次选择返回同一 IP；不同组可不同。
-func TestPickForAccountStable(t *testing.T) {
-	p := newTestPool(t, DefaultConfig(), nil)
+// 软亲和：上次使用的 IP 仍有空槽时优先；释放后可继续选同一 IP（不是固定绑定）。
+func TestAcquireSoftAffinity(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.IPCapacityConcurrency = 1
+	p := newTestPool(t, cfg, nil)
 	p.mu.Lock()
 	now := time.Now()
-	p.ips = []*ProxyIP{
-		{Addr: "a:1", State: "active", ExpiresAt: now.Add(time.Hour), Username: "u", Password: "p"},
-		{Addr: "b:2", State: "active", ExpiresAt: now.Add(time.Hour), Username: "u", Password: "p"},
+	for _, addr := range []string{"a:1", "b:2"} {
+		ip := &ProxyIP{Addr: addr, State: "active", Healthy: true, ExpiresAt: now.Add(time.Hour)}
+		p.ips = append(p.ips, ip)
+		p.byAddr[addr] = ip
 	}
-	p.byAddr["a:1"] = p.ips[0]
-	p.byAddr["b:2"] = p.ips[1]
-	p.cfg.Enabled = true
 	p.mu.Unlock()
-	first := p.PickForAccount("u-1")
-	if first == nil {
-		t.Fatal("应选中一个 IP")
+	l1, err := p.Acquire("u-1")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i := 0; i < 10; i++ {
-		if got := p.PickForAccount("u-1"); got == nil || got.Addr != first.Addr {
-			t.Fatalf("同账号应固定同一 IP: %v vs %v", got, first)
+	first := l1.Exit.Addr
+	l1.Release()
+	for i := 0; i < 5; i++ {
+		l, err := p.Acquire("u-1")
+		if err != nil {
+			t.Fatal(err)
 		}
+		if l.Exit.Addr != first {
+			t.Fatalf("有空槽时软亲和应优先上次 IP: got %s want %s", l.Exit.Addr, first)
+		}
+		l.Release()
 	}
 }
 

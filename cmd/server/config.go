@@ -89,7 +89,7 @@ type Config struct {
 		CommunityBase string `json:"community_base"`
 	} `json:"upstream"`
 
-	// Proxy 短效代理池（按需弹性：低峰直连，并发/吞吐超阈值才取 IP）。
+	// Proxy 短效代理池（按需弹性：并发超过直连容量才取新 IP；共享并发槽位池，不绑定账号）。
 	Proxy struct {
 		Enabled bool `json:"enabled"`
 		// Provider: kuaidaili（私密代理）| none
@@ -103,7 +103,7 @@ type Config struct {
 		Password string `json:"password"`
 		// DirectMaxConcurrency 原生直连容量：在飞并发低于该值时不取 IP。
 		DirectMaxConcurrency int `json:"direct_max_concurrency"`
-		// IPCapacityConcurrency 单个代理 IP 承载能力。
+		// IPCapacityConcurrency 单个代理 IP 的并发槽位数。
 		IPCapacityConcurrency int    `json:"ip_capacity_concurrency"`
 		MaxIPs                int    `json:"max_ips"`
 		TTLSeconds            int    `json:"ttl_seconds"`

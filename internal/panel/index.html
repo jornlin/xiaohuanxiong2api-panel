@@ -1739,7 +1739,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             代理设置
           </button>
         </div>
-        <p class="proxy-desc" id="proxyDesc">低峰直连，在飞并发超过直连容量时自动提取短效 IP；IP 在生命周期内保持可用（共享并发槽位，不绑定账号），仅到期/人工释放/自测连续失败自动释放。</p>
+        <p class="proxy-desc" id="proxyDesc">并发低于直连容量时不新增 IP（无活跃 IP 时直连）；已有 IP 在 TTL 内继续复用并优先走代理；共享并发槽位，不绑定账号；仅到期验活确认不可用、人工释放或自测连续失败才释放。</p>
         <div class="proxy-policy" id="proxyPolicy"></div>
         <div class="kpis k4" id="proxyStats"></div>
       </div>
@@ -2186,7 +2186,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
           <div class="grid2">
             <label class="fld"><span class="lb">直连容量 · 并发上限</span>
               <input name="proxy_direct_max_concurrency" type="number" min="0" placeholder="10">
-              <span class="hint">在飞并发 ≤ 该值时全部直连，不消耗 IP</span></label>
+              <span class="hint">在飞并发 ≤ 该值时不新增 IP（低峰直连）；已有 IP 仍复用</span></label>
             <label class="fld"><span class="lb">单 IP 并发槽位</span>
               <input name="proxy_ip_capacity_concurrency" type="number" min="1" placeholder="15">
               <span class="hint">每个 IP 同时在飞的请求上限（默认 15）；槽位按请求动态分配，不绑定账号</span></label>
