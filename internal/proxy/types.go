@@ -45,10 +45,18 @@ type ProxyIP struct {
 	RiskLocks  int64 `json:"risk_locks"`
 	ConsecFail int   `json:"consec_fail"`
 	// HealthFailStreak 连续主动验活失败次数（验活成功清零）。
-	HealthFailStreak int       `json:"health_fail_streak,omitempty"`
-	LastUsedAt       time.Time `json:"last_used_at,omitempty"`
-	LastCheckAt      time.Time `json:"last_check_at,omitempty"`
-	Source           string    `json:"source,omitempty"`
+	HealthFailStreak int `json:"health_fail_streak,omitempty"`
+	// UnhealthyUntil 请求失败熔断/隔离截止时间（临时不参与分配，不释放；过期后回到候选等待验活）。
+	UnhealthyUntil time.Time `json:"unhealthy_until,omitempty"`
+	// Isolated 因失败窗口被隔离（仅面板展示与分配判定，不是生命周期结束）。
+	Isolated bool `json:"isolated,omitempty"`
+	// RecentFailures 最近失败时间戳（滑动窗口统计用，持久化可省略但保留便于面板/调试）。
+	RecentFailures []time.Time `json:"-"`
+	// RecentTransportFails 最近传输层失败时间戳（连接失败/超时/EOF/Proxy Failed）。
+	RecentTransportFails []time.Time `json:"-"`
+	LastUsedAt           time.Time   `json:"last_used_at,omitempty"`
+	LastCheckAt          time.Time   `json:"last_check_at,omitempty"`
+	Source               string      `json:"source,omitempty"`
 	// 供应商侧剩余可提取数量（可选，面板展示用）。
 	OrderLeft int `json:"order_left,omitempty"`
 }

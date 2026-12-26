@@ -1739,7 +1739,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
             代理设置
           </button>
         </div>
-        <p class="proxy-desc" id="proxyDesc">并发低于直连容量时不新增 IP（无活跃 IP 时直连）；已有 IP 在 TTL 内继续复用并优先走代理；共享并发槽位，不绑定账号；仅到期验活确认不可用、人工释放或自测连续失败才释放。</p>
+        <p class="proxy-desc" id="proxyDesc">并发低于直连容量时不新增 IP（无活跃 IP 时直连）；已有 IP 在 TTL 内继续复用并优先走代理；共享并发槽位，不绑定账号；失败熔断隔离仅临时不分配（到期自动恢复并重新探测），仅到期验活确认不可用、人工释放或自测连续失败才释放。</p>
         <div class="proxy-policy" id="proxyPolicy"></div>
         <div class="kpis k4" id="proxyStats"></div>
       </div>
@@ -1766,7 +1766,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
       <div class="box">
         <header>
           <h3>生命周期记录</h3>
-          <span class="hint">提取 / 到期 / 人工释放 / 自测连续失败自动释放，均带承接统计</span>
+          <span class="hint">提取 / 失败熔断隔离 / 解除隔离 / 到期 / 人工释放 / 自测连续失败自动释放，均带承接统计</span>
           <span class="grow"></span>
           <span class="note" id="proxyLogNote">—</span>
         </header>

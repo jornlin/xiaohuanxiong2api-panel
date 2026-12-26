@@ -996,7 +996,7 @@ func (c *Client) ChatStreamWithHeadersAddr(a *auth.Auth, body []byte, turnTitle 
 		}
 		lease.Release()
 		log.Printf("[upstream] chat 连接失败 uid=%s proxy=%s: %v", uid, proxyAddr, err)
-		return nil, 502, nil, "", &Error{Kind: ErrServer, Status: 502, Msg: "无法连接小浣熊，请检查网络或代理设置"}
+		return nil, 502, nil, proxyAddr, &Error{Kind: ErrServer, Status: 502, Msg: "无法连接小浣熊，请检查网络或代理设置"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -1028,7 +1028,7 @@ func (c *Client) ChatStreamWithHeadersAddr(a *auth.Auth, body []byte, turnTitle 
 		if msg == "" {
 			msg = fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)
 		}
-		return nil, resp.StatusCode, raw, "", &Error{Kind: kind, Status: resp.StatusCode, Msg: msg,
+		return nil, resp.StatusCode, raw, proxyAddr, &Error{Kind: kind, Status: resp.StatusCode, Msg: msg,
 			RetryAfterSecs: retryAfterOf(string(raw)), ServiceUnavailable: queueUnavailable(string(raw)),
 			Throttled: throttled}
 	}
@@ -1042,10 +1042,10 @@ func (c *Client) ChatStreamWithHeadersAddr(a *auth.Auth, body []byte, turnTitle 
 		_ = resp.Body.Close()
 		lease.Release()
 		if readErr != nil {
-			return nil, 502, nil, "", &Error{Kind: ErrServer, Status: 502, Msg: "读取上游响应失败"}
+			return nil, 502, nil, proxyAddr, &Error{Kind: ErrServer, Status: 502, Msg: "读取上游响应失败"}
 		}
 		if event := parseSSELine(string(raw)); event.Kind == sseError {
-			return nil, event.Status, raw, "", &Error{Kind: event.Class, Status: event.Status,
+			return nil, event.Status, raw, proxyAddr, &Error{Kind: event.Class, Status: event.Status,
 				Msg: orDefault(event.Message, event.Raw), RetryAfterSecs: event.RetryAfterSecs,
 				ServiceUnavailable: event.ServiceUnavailable}
 		}
@@ -1061,12 +1061,12 @@ func (c *Client) ChatStreamWithHeadersAddr(a *auth.Auth, body []byte, turnTitle 
 	if err != nil {
 		_ = resp.Body.Close()
 		lease.Release()
-		return nil, 502, nil, "", &Error{Kind: ErrServer, Status: 502, Msg: "读取上游首帧失败"}
+		return nil, 502, nil, proxyAddr, &Error{Kind: ErrServer, Status: 502, Msg: "读取上游首帧失败"}
 	}
 	if first.Kind == sseError {
 		_ = resp.Body.Close()
 		lease.Release()
-		return nil, first.Status, []byte(first.Raw), "", &Error{Kind: first.Class, Status: first.Status,
+		return nil, first.Status, []byte(first.Raw), proxyAddr, &Error{Kind: first.Class, Status: first.Status,
 			Msg: orDefault(first.Message, first.Raw), RetryAfterSecs: first.RetryAfterSecs,
 			ServiceUnavailable: first.ServiceUnavailable}
 	}

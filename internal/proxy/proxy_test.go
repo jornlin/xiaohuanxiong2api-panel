@@ -635,3 +635,140 @@ func TestIsProxyTransportError(t *testing.T) {
 		}
 	}
 }
+
+// 传输层错误在窗口内达到阈值：临时隔离（不释放），隔离期内不分配该 IP，
+// 隔离到期后回到候选并重新探测。
+func TestTransportFailuresIsolateNotRelease(t *testing.T) {
+	prov := &fakeProvider{alive: map[string]bool{"1.1.1.1:1": true}}
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.DirectMaxConcurrency = 0
+	cfg.IPCapacityConcurrency = 1
+	p := newTestPool(t, cfg, prov)
+	now := time.Now()
+	p.mu.Lock()
+	ip := &ProxyIP{Addr: "1.1.1.1:1", State: "active", Healthy: true, AcquiredAt: now, ExpiresAt: now.Add(time.Hour)}
+	p.ips = append(p.ips, ip)
+	p.byAddr[ip.Addr] = ip
+	p.mu.Unlock()
+
+	p.RecordFailure(ip.Addr, errors.New(`Post "https://x": Proxy Failed`))
+	p.mu.Lock()
+	if ip.Isolated {
+		p.mu.Unlock()
+		t.Fatal("首次传输错误不应立即隔离")
+	}
+	p.mu.Unlock()
+
+	// 第二次传输错误达到隔离阈值
+	p.RecordFailure(ip.Addr, errors.New(`Post "https://x": EOF`))
+	p.mu.Lock()
+	if ip.State != "active" {
+		p.mu.Unlock()
+		t.Fatalf("隔离不是释放，state 应仍为 active: %s", ip.State)
+	}
+	if !ip.Isolated || ip.UnhealthyUntil.IsZero() {
+		p.mu.Unlock()
+		t.Fatalf("两次传输错误应隔离: %+v", ip)
+	}
+	p.mu.Unlock()
+
+	// 隔离期内不应被选中（fallback 返回直连租约）
+	l, err := p.Acquire("u-1")
+	if err != nil || l.Exit != nil {
+		t.Fatalf("隔离期内不应分配该 IP: %+v %v", l, err)
+	}
+	l.Release()
+
+	// 隔离到期后回到候选
+	p.mu.Lock()
+	ip.UnhealthyUntil = now.Add(-time.Second)
+	p.mu.Unlock()
+	l2, err := p.Acquire("u-1")
+	if err != nil || l2.Exit == nil || l2.Exit.Addr != ip.Addr {
+		t.Fatalf("隔离到期后应重新进入候选: %+v %v", l2, err)
+	}
+	l2.Release()
+}
+
+// 验活通过应解除隔离并恢复健康。
+func TestProbeSuccessClearsIsolation(t *testing.T) {
+	// localProbe 会经代理真实访问探测地址；测试用本地 httptest 作为「探测地址」并把
+	// fake 代理指向本地 HTTP 代理（直接返回 200），避免依赖外网。
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer probe.Close()
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxySrv.Close()
+	proxyAddr := strings.TrimPrefix(proxySrv.URL, "http://")
+	prov := &fakeProvider{alive: map[string]bool{proxyAddr: true}}
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.ProbeURL = probe.URL
+	p := newTestPool(t, cfg, prov)
+	now := time.Now()
+	p.mu.Lock()
+	ip := &ProxyIP{Addr: proxyAddr, State: "active", Healthy: false, Isolated: true,
+		UnhealthyUntil: now.Add(time.Minute), HealthFailStreak: 1, AcquiredAt: now, ExpiresAt: now.Add(time.Hour)}
+	p.ips = append(p.ips, ip)
+	p.byAddr[ip.Addr] = ip
+	p.mu.Unlock()
+	p.probeOne(ip.Addr)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !ip.Healthy || ip.Isolated || !ip.UnhealthyUntil.IsZero() || ip.HealthFailStreak != 0 {
+		t.Fatalf("验活通过应解除隔离并清零失败: %+v", ip)
+	}
+}
+
+// 连续请求失败（非传输错误）达到阈值也会隔离，但不会释放 IP。
+func TestConsecutiveFailuresIsolate(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	p := newTestPool(t, cfg, nil)
+	now := time.Now()
+	p.mu.Lock()
+	ip := &ProxyIP{Addr: "2.2.2.2:2", State: "active", Healthy: true, AcquiredAt: now, ExpiresAt: now.Add(time.Hour)}
+	p.ips = append(p.ips, ip)
+	p.byAddr[ip.Addr] = ip
+	p.mu.Unlock()
+	for i := 0; i < maxConsecutiveCurFailures; i++ {
+		p.RecordFailure(ip.Addr, errors.New("upstream HTTP 502"))
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ip.State != "active" {
+		t.Fatalf("连续失败隔离不应释放: %+v", ip)
+	}
+	if !ip.Isolated {
+		t.Fatalf("连续失败应触发隔离: %+v", ip)
+	}
+}
+
+// 可用 IP 不足时 ensureCapacity 会补拉备用（隔离/不健康不算可用）。
+func TestEnsureCapacityCountsOnlyUsable(t *testing.T) {
+	prov := &fakeProvider{}
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.DirectMaxConcurrency = 0
+	cfg.IPCapacityConcurrency = 1
+	cfg.MaxIPs = 5
+	p := newTestPool(t, cfg, prov)
+	now := time.Now()
+	p.mu.Lock()
+	ip := &ProxyIP{Addr: "1.1.1.1:1", State: "active", Healthy: true, Isolated: true, UnhealthyUntil: now.Add(time.Minute), AcquiredAt: now, ExpiresAt: now.Add(time.Hour)}
+	p.ips = append(p.ips, ip)
+	p.byAddr[ip.Addr] = ip
+	p.mu.Unlock()
+	p.BeginRequest()
+	p.BeginRequest()
+	p.ensureCapacity()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.usableCountLocked() < 1 || len(p.ips) < 2 {
+		t.Fatalf("隔离 IP 不应算可用，应补拉新 IP: havelen=%d usable=%d", len(p.ips), p.usableCountLocked())
+	}
+}

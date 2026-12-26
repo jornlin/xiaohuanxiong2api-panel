@@ -3,6 +3,7 @@ package upstream
 import (
 	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -59,6 +60,9 @@ func (c *Client) ProxyRouter() ProxyRouter {
 }
 
 // proxyHTTP 按出口返回缓存的 *http.Client（每出口独立连接池）。
+// 缓存上限 maxProxyClients：代理 IP 轮换较多时淘汰最旧条目并关闭其空闲连接，避免内存/连接泄漏。
+const maxProxyClients = 32
+
 func (c *Client) proxyHTTP(exit *ProxyExit, stream bool) *http.Client {
 	if exit == nil || exit.Addr == "" {
 		return nil
@@ -79,18 +83,31 @@ func (c *Client) proxyHTTP(exit *ProxyExit, stream bool) *http.Client {
 		proxyURL, _ = url.Parse("http://" + exit.Addr)
 	}
 	tr := &http.Transport{
-		Proxy:                 http.ProxyURL(proxyURL),
-		MaxIdleConns:          64,
-		MaxIdleConnsPerHost:   32,
-		IdleConnTimeout:       90 * time.Second,
-		ResponseHeaderTimeout: 120 * time.Second,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		Proxy:               http.ProxyURL(proxyURL),
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+		// 代理出口超时缩短到 30s：卡死的代理快速失败，避免挂满槽位（原 120s 导致
+		// 单次失败长达 2 分钟、拖垮并发）。流式对话后续 SSE 无总超时，不受此影响。
+		ResponseHeaderTimeout: 30 * time.Second,
+		// 连接代理/建连超时 8s：坏代理在连接阶段就应尽快暴露。
+		DialContext:     (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	var cl *http.Client
 	if stream {
 		cl = &http.Client{Transport: tr}
 	} else {
-		cl = &http.Client{Timeout: 120 * time.Second, Transport: tr}
+		cl = &http.Client{Timeout: 45 * time.Second, Transport: tr}
+	}
+	if len(c.proxyClients) >= maxProxyClients {
+		for k, old := range c.proxyClients {
+			if tr, ok := old.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
+			delete(c.proxyClients, k)
+			break
+		}
 	}
 	c.proxyClients[key] = cl
 	return cl

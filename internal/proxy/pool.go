@@ -82,6 +82,20 @@ const (
 	// 请求失败（可能是账号/上游问题）不触发释放；只有主动验活（自测）连续失败
 	// 才视为 IP 真的不可用。
 	autoReleaseHealthFailThreshold = 2
+
+	// failureWindow 请求失败熔断统计窗口：窗口内传输层失败达到阈值时临时隔离该 IP。
+	// 隔离不等于释放：IP 仍在生命周期内，隔离到期后自动重新参与候选并由真实探测确认。
+	failureWindow = 2 * time.Minute
+	// transportFailIsolateThreshold 窗口内传输层失败次数达到该阈值立即隔离。
+	transportFailIsolateThreshold = 2
+	// failureRateMinSamples 窗口内样本数达到该值才按失败率判定（避免少量请求误伤）。
+	failureRateMinSamples = 6
+	// failureRateIsolateThreshold 窗口失败率达到该值隔离（0.3 = 30%）。
+	failureRateIsolateThreshold = 0.3
+	// isolateDuration 请求失败熔断隔离时长。
+	isolateDuration = 2 * time.Minute
+	// maxConsecutiveCurFailures 同一 IP 连续经代理请求失败达到该值也隔离（覆盖高失败率但非传输错误的情况）。
+	maxConsecutiveCurFailures = 3
 )
 
 // NewPool 构造代理池。stateFp 为空则只在内存（不持久化）；logPath 非空时写 JSONL 生命周期日志。
@@ -156,6 +170,7 @@ func (p *Pool) tick() {
 	}
 	p.refreshActiveValidTimes()
 	p.reapExpired()
+	p.releaseExpiredIsolation()
 	p.ensureCapacity()
 	// 主动验活：按 CheckInterval 节流。
 	if cfg.CheckIntervalSeconds > 0 && p.shouldCheck() {
@@ -306,6 +321,25 @@ func (p *Pool) activeCountLocked() int {
 	return n
 }
 
+// usableCountLocked 统计当前可分配流量的活跃 IP：未隔离、健康、未到期（调用方持锁）。
+func (p *Pool) usableCountLocked() int {
+	now := p.now()
+	n := 0
+	for _, ip := range p.ips {
+		if ip.State != "active" || !now.Before(ip.ExpiresAt) {
+			continue
+		}
+		if ip.Isolated && !ip.UnhealthyUntil.IsZero() && now.Before(ip.UnhealthyUntil) {
+			continue
+		}
+		if !ip.Healthy {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
 func (p *Pool) ensureCapacity() {
 	cfg := p.Config()
 	if p.provider == nil || !cfg.Enabled {
@@ -316,11 +350,14 @@ func (p *Pool) ensureCapacity() {
 	need := p.neededIPs()
 	p.mu.Lock()
 	have := p.activeCountLocked()
+	usable := p.usableCountLocked()
 	p.mu.Unlock()
-	if need <= have {
+	// 扩容判定按「可用 IP」（活跃且未隔离/健康）计算：隔离/不健康 IP 虽然仍占生命周期，
+	// 但不能承接流量，需要及时补充备用 IP，避免隔离窗口内全量回退直连或打坏 IP。
+	if need <= usable {
 		return
 	}
-	want := need - have
+	want := need - usable
 	if cfg.MaxIPs > 0 && have+want > cfg.MaxIPs {
 		want = cfg.MaxIPs - have
 	}
@@ -345,6 +382,11 @@ func (p *Pool) ensureCapacity() {
 		ip.State = "active"
 		ip.Healthy = true
 		ip.InFlight = 0
+		ip.Isolated = false
+		ip.UnhealthyUntil = time.Time{}
+		ip.HealthFailStreak = 0
+		ip.RecentFailures = nil
+		ip.ConsecFail = 0
 		if ip.ExpireSource == "" {
 			ip.ExpireSource = "ttl"
 		}
@@ -519,6 +561,26 @@ func (p *Pool) reapExpired() {
 	}
 }
 
+// releaseExpiredIsolation 清理已到期的临时隔离标记：隔离到期后自动回到候选，
+// 同时触发一次定向真实探测确认（不释放 IP，生命周期仍由 TTL/人工/验活确认决定）。
+func (p *Pool) releaseExpiredIsolation() {
+	now := p.now()
+	p.mu.Lock()
+	var expired []string
+	for _, ip := range p.ips {
+		if ip.State == "active" && ip.Isolated && !ip.UnhealthyUntil.IsZero() && !now.Before(ip.UnhealthyUntil) {
+			ip.Isolated = false
+			ip.UnhealthyUntil = time.Time{}
+			expired = append(expired, ip.Addr)
+			p.logEventLocked("unisolate", ip)
+		}
+	}
+	p.mu.Unlock()
+	for _, addr := range expired {
+		go p.probeOne(addr)
+	}
+}
+
 // probeAddrsAlive 对一组地址做实际验活：优先 Provider.CheckAlive，失败/不支持时用 ProbeURL 本地探测。
 // checked=false 表示两种方式都没有可用结果（不能据此判死）。
 func (p *Pool) probeAddrsAlive(ctx context.Context, addrs []string) (alive map[string]bool, checked, unsupported bool) {
@@ -614,6 +676,8 @@ func (p *Pool) checkAlive() {
 		if aliveSet[ip.Addr] {
 			ip.Healthy = true
 			ip.HealthFailStreak = 0
+			ip.Isolated = false
+			ip.UnhealthyUntil = time.Time{}
 			continue
 		}
 		// 验活失败：先降级健康标记（分配时健康 IP 优先），不立即释放；
@@ -622,6 +686,10 @@ func (p *Pool) checkAlive() {
 		ip.HealthFailStreak++
 		log.Printf("[proxy] 验活失败，标记不健康（连续 %d 次）: %s", ip.HealthFailStreak, ip.Addr)
 		p.logEventLocked("unhealthy", ip)
+		if ip.Isolated {
+			// 隔离期内保持隔离，等待下一次真实探测确认。
+			ip.UnhealthyUntil = p.now().Add(isolateDuration)
+		}
 		if ip.HealthFailStreak >= autoReleaseHealthFailThreshold {
 			p.autoReleaseLocked(ip, "自测连续失败")
 		}
@@ -751,6 +819,8 @@ func (p *Pool) Acquire(uid string) (*Lease, error) {
 }
 
 // pickIPLocked 在持锁状态下选择一个有空槽的活跃 IP（调用方持 p.mu）。
+// 首先排除临时隔离（UnhealthyUntil 未到期）的 IP；隔离到期后自动回到候选，
+// 并触发后台真实探测确认（不释放，符合生命周期只由 TTL/人工/验活确认决定）。
 func (p *Pool) pickIPLocked(uid string, cfg Config) *ProxyIP {
 	now := p.now()
 	capSlots := p.ipCapacity(cfg)
@@ -758,6 +828,15 @@ func (p *Pool) pickIPLocked(uid string, cfg Config) *ProxyIP {
 	for _, ip := range p.ips {
 		if ip.State != "active" || !now.Before(ip.ExpiresAt) {
 			continue
+		}
+		// 临时隔离期内不分配（隔离不是释放，仍需等真实探测/请求恢复健康）。
+		if !ip.UnhealthyUntil.IsZero() && now.Before(ip.UnhealthyUntil) {
+			continue
+		}
+		// 隔离刚到期：清除隔离标记；若仍不健康，仍参与候选（健康过滤会优先健康 IP）。
+		if !ip.UnhealthyUntil.IsZero() && !now.Before(ip.UnhealthyUntil) {
+			ip.UnhealthyUntil = time.Time{}
+			ip.Isolated = false
 		}
 		if ip.InFlight >= capSlots {
 			continue
@@ -770,7 +849,7 @@ func (p *Pool) pickIPLocked(uid string, cfg Config) *ProxyIP {
 	// 健康优先：只要有健康候选，就不选不健康的（先过滤，再做软亲和）。
 	healthy := make([]*ProxyIP, 0, len(cands))
 	for _, ip := range cands {
-		if ip.Healthy {
+		if ip.Healthy && ip.UnhealthyUntil.IsZero() {
 			healthy = append(healthy, ip)
 		}
 	}
@@ -851,6 +930,8 @@ func (p *Pool) ReleaseIP(addr, reason string) bool {
 // ---- 统计与被动摘除 ----
 
 // RecordSuccess 记一次经代理成功（tokens 可 0）。
+// 成功会清零连续失败与验活失败计数；若 IP 处于隔离期为防止「偶发成功」掩盖问题，
+// 不主动解除隔离（隔离到期后由真实探测决定是否恢复），只有探测通过才提前恢复。
 func (p *Pool) RecordSuccess(addr string, tokens int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -868,9 +949,16 @@ func (p *Pool) RecordSuccess(addr string, tokens int64) {
 	p.stats.TotalReqs++
 }
 
-// RecordFailure 记一次经代理失败（连接失败/超时/5xx）。只记统计，不释放 IP：
-// 请求失败可能是账号/上游问题，不能证明 IP 不可用；生命周期由 TTL、人工释放
-// 或主动验活连续失败（自测确认不可用）决定。
+// RecordFailure 记一次经代理失败（连接失败/超时/5xx）。失败只做统计与短期熔断/隔离，
+// 不直接释放 IP：请求失败可能是账号/上游问题，不能证明 IP 不可用；生命周期由 TTL、
+// 人工释放或主动验活连续失败（自测确认不可用）决定。
+//
+// 熔断规则（解决坏 IP 被持续分发的问题）：
+//   - 传输层错误（连接失败/超时/EOF/Proxy Failed 等）在 2 分钟窗口内达到 2 次，
+//     立即临时隔离 2 分钟（UnhealthyUntil），隔离期内不分配该 IP；
+//   - 窗口内失败率 >= 30%（至少 6 个样本）或连续失败 >= 3 次，同样隔离 2 分钟；
+//   - 隔离不是释放：隔离到期自动回到候选，后台真实探测通过则立即恢复健康；
+//   - 传输层错误同时触发定向真实验活，连续 2 次验活失败才自动释放。
 func (p *Pool) RecordFailure(addr string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -878,20 +966,63 @@ func (p *Pool) RecordFailure(addr string, err error) {
 	if ip == nil {
 		return
 	}
+	now := p.now()
 	ip.Requests++
 	ip.Fail++
 	ip.ConsecFail++
-	ip.LastUsedAt = p.now()
+	ip.LastUsedAt = now
 	p.stats.TotalReqs++
 	p.stats.TotalFail++
+	transport := err != nil && isProxyTransportError(err.Error())
 	if err != nil {
 		p.stats.LastError = err.Error()
-		// 代理传输层错误（Proxy Failed / Proxy Authentication Required / 连接失败）：
-		// 立即对该 IP 做一次实际验活；请求失败本身只作为触发信号，不直接释放，
-		// 只有实际验活确认不可用（连续失败达到阈值）才释放。
-		if isProxyTransportError(err.Error()) {
-			p.triggerProxyProbe(addr)
+	}
+	// 维护 2 分钟滑动失败窗口。
+	cut := now.Add(-failureWindow)
+	ip.RecentFailures = append(ip.RecentFailures, now)
+	keep := ip.RecentFailures[:0]
+	for _, t := range ip.RecentFailures {
+		if t.After(cut) {
+			keep = append(keep, t)
 		}
+	}
+	ip.RecentFailures = keep
+	transportInWindow := 0
+	if transport {
+		ip.RecentTransportFails = append(ip.RecentTransportFails, now)
+	}
+	tkeep := ip.RecentTransportFails[:0]
+	for _, t := range ip.RecentTransportFails {
+		if t.After(cut) {
+			tkeep = append(tkeep, t)
+		}
+	}
+	ip.RecentTransportFails = tkeep
+	transportInWindow = len(ip.RecentTransportFails)
+	// 熔断判定（仅在当前未隔离时触发；隔离到期自动恢复参与候选）。
+	isolated := false
+	if !ip.Isolated && ip.State == "active" && now.Before(ip.ExpiresAt) {
+		// 窗口内请求数：用成功数 + 窗口失败数近似（无法精确取窗口成功数，取偏大值避免误伤）。
+		winRequests := int(ip.Success) + len(ip.RecentFailures)
+		if transportInWindow >= transportFailIsolateThreshold {
+			isolated = true
+		} else if ip.ConsecFail >= maxConsecutiveCurFailures {
+			isolated = true
+		} else if len(ip.RecentFailures) >= failureRateMinSamples && winRequests > 0 {
+			if float64(len(ip.RecentFailures))/float64(winRequests) >= failureRateIsolateThreshold {
+				isolated = true
+			}
+		}
+	}
+	if isolated {
+		ip.Isolated = true
+		ip.UnhealthyUntil = now.Add(isolateDuration)
+		ip.Healthy = false
+		p.logEventLocked("isolate", ip)
+		log.Printf("[proxy] 失败熔断隔离 %s（%v，连续失败 %d，窗口失败 %d，请求 %d）", ip.Addr, isolateDuration, ip.ConsecFail, len(ip.RecentFailures), ip.Requests)
+	}
+	if transport {
+		p.triggerProxyProbe(addr)
 	}
 }
 
@@ -957,6 +1088,12 @@ func (p *Pool) probeOne(addr string) {
 	case checked && aliveSet[addr]:
 		ip.Healthy = true
 		ip.HealthFailStreak = 0
+		if ip.Isolated {
+			ip.Isolated = false
+			ip.UnhealthyUntil = time.Time{}
+			p.logEventLocked("recover", ip)
+			log.Printf("[proxy] 验活通过，解除隔离: %s", addr)
+		}
 	case unsupported:
 		// 没有验活手段：仅按请求失败统计，不释放。
 	case checked:
@@ -1009,6 +1146,9 @@ func (p *Pool) Snapshot() map[string]any {
 	for _, ip := range p.ips {
 		if ip.State == "active" && now.Before(ip.ExpiresAt) {
 			cp := *ip
+			cp.RecentFailures = nil
+			cp.RecentTransportFails = nil
+			// 隔离期内健康展示用 Isolated 覆盖，面板可区分「隔离中」与「自测不健康」。
 			active = append(active, &cp)
 		}
 	}
@@ -1018,15 +1158,22 @@ func (p *Pool) Snapshot() map[string]any {
 	st.ActiveIPs = len(active)
 	usedSlots := 0
 	totalSlots := 0
+	healthyCount := 0
+	isolatedCount := 0
 	for _, ip := range active {
 		usedSlots += ip.InFlight
 		totalSlots += p.ipCapacity(p.cfg)
+		if ip.Isolated {
+			isolatedCount++
+		} else if ip.Healthy {
+			healthyCount++
+		}
 	}
 	return map[string]any{
 		"stats":  st,
 		"ips":    active,
 		"config": p.cfg,
-		"load":   map[string]any{"concurrency": conc, "needed_ips": needed, "direct_inflight": p.directInflight, "used_slots": usedSlots, "total_slots": totalSlots},
+		"load":   map[string]any{"concurrency": conc, "needed_ips": needed, "direct_inflight": p.directInflight, "used_slots": usedSlots, "total_slots": totalSlots, "healthy_ips": healthyCount, "isolated_ips": isolatedCount},
 	}
 }
 
@@ -1071,21 +1218,25 @@ func summarizeAddrs(list []ProxyIP) string {
 // ---- 生命周期日志（JSONL） ----
 
 func (p *Pool) logEventLocked(kind string, ip *ProxyIP) {
-	if p.logPath == "" {
+	if p.logPath == "" || ip == nil {
 		return
 	}
 	ev := map[string]any{
-		"time":       p.now().Format(time.RFC3339),
-		"event":      kind,
-		"addr":       ip.Addr,
-		"acquired":   ip.AcquiredAt.Format(time.RFC3339),
-		"expires":    ip.ExpiresAt.Format(time.RFC3339),
-		"requests":   ip.Requests,
-		"success":    ip.Success,
-		"fail":       ip.Fail,
-		"tokens":     ip.Tokens,
-		"risk_locks": ip.RiskLocks,
-		"accounts":   ip.RecentAccounts,
+		"time":        p.now().Format(time.RFC3339),
+		"event":       kind,
+		"addr":        ip.Addr,
+		"acquired":    ip.AcquiredAt.Format(time.RFC3339),
+		"expires":     ip.ExpiresAt.Format(time.RFC3339),
+		"requests":    ip.Requests,
+		"success":     ip.Success,
+		"fail":        ip.Fail,
+		"tokens":      ip.Tokens,
+		"risk_locks":  ip.RiskLocks,
+		"accounts":    ip.RecentAccounts,
+		"reason":      ip.ReleaseReason,
+		"healthy":     ip.Healthy,
+		"isolated":    ip.Isolated,
+		"recent_fail": len(ip.RecentFailures),
 	}
 	raw, _ := json.Marshal(ev)
 	f, err := os.OpenFile(p.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -1151,9 +1302,14 @@ func (p *Pool) load() {
 			ip.State = "expired"
 		}
 		// 重启后旧的 InFlight 不复存在；健康状态默认 true，避免旧数据无字段时被误判。
+		// 隔离状态保留（UnhealthyUntil 落盘），到期后自动解除；已过期的隔离标记清除。
 		ip.InFlight = 0
 		if ip.State == "active" {
 			ip.Healthy = true
+			if ip.Isolated && (ip.UnhealthyUntil.IsZero() || !now.Before(ip.UnhealthyUntil)) {
+				ip.Isolated = false
+				ip.UnhealthyUntil = time.Time{}
+			}
 		}
 		// 鉴权信息不落盘（json:"-"）；重启后从供应商配置/接口补全，否则代理会 407。
 		if ip.Username == "" && ip.Password == "" && p.provider != nil {

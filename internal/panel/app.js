@@ -2057,7 +2057,10 @@ async function loadProxy() {
           { k: '累计获取', v: st.total_acquired || 0, s: '余额 ' + (st.balance >= 0 ? st.balance : '—') + ' · 提取量 ' + (st.fetch_balance >= 0 ? st.fetch_balance : '—'), c: 'c-soft' },
           { k: '请求 / 失败', v: (st.total_requests || 0) + ' / ' + (st.total_fail || 0), s: '风控命中 ' + (st.total_risk_locks || 0), c: (st.total_fail > 0 || st.total_risk_locks > 0) ? 'c-warn' : 'c-ok' },
         ];
-        box.innerHTML = kpis.map(x => '<div class="kpi ' + x.c + '"><div class="k">' + esc(x.k) + '</div><div class="v">' + esc(String(x.v)) + '</div><div class="s">' + esc(x.s) + '</div></div>').join('');
+        box.innerHTML = kpis.map(x => '<div class="kpi ' + x.c + '"><div class="k">' + esc(x.k) + '</div><div class="v">' + esc(String(x.v)) + '</div><div class="s">' + esc(x.s) + '</div></div>').join('') +
+          (Number(load.isolated_ips) > 0
+            ? '<div class="kpi c-warn" style="grid-column:1/-1"><div class="k">故障熔断隔离</div><div class="v">' + esc(String(load.isolated_ips)) + '</div><div class="s">隔离期内不分配该 IP，到期后自动恢复候选并重新探测（不是释放）</div></div>'
+            : '');
       }
       if (tb) {
         tb.innerHTML = ips.length ? ips.map(ip => {
@@ -2075,11 +2078,13 @@ async function loadProxy() {
           return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
             '<td style="font-family:var(--mono)">' + esc(ip.addr) + '</td>' +
             '<td><span class="tag ' + stateCls + '">' + esc(stateLabel) + '</span></td>' +
-            '<td>' + (ip.healthy === false
-              ? '<span class="tag bad" title="主动验活连续失败 ' + (ip.health_fail_streak || 0) + ' 次">不健康' + (ip.health_fail_streak ? '（连续 ' + ip.health_fail_streak + ' 次）' : '') + '</span>'
-              : (ip.last_check_at
-                ? '<span class="tag ok" title="上次自测：' + esc(fmt(ip.last_check_at)) + '">通过</span>'
-                : '<span class="tag mute">未自测</span>')) + '</td>' +
+            '<td>' + (ip.isolated
+              ? '<span class="tag warn" title="请求失败熔断隔离，' + esc(fmt(ip.unhealthy_until)) + ' 后自动恢复候选并重新探测">隔离中</span>'
+              : (ip.healthy === false
+                ? '<span class="tag bad" title="主动验活连续失败 ' + (ip.health_fail_streak || 0) + ' 次">不健康' + (ip.health_fail_streak ? '（连续 ' + ip.health_fail_streak + ' 次）' : '') + '</span>'
+                : (ip.last_check_at
+                  ? '<span class="tag ok" title="上次自测：' + esc(fmt(ip.last_check_at)) + '">通过</span>'
+                  : '<span class="tag mute">未自测</span>'))) + '</td>' +
             '<td class="num">' + (ip.in_flight || 0) + ' / ' + (Number(px.ip_capacity_concurrency) || 15) + '</td>' +
             '<td><div class="proxy-rem" title="有效期来源：' + esc({provider:'快代理 getdpsvalidtime',ttl:'兜底 TTL',verified:'到期验活延长'}[ip.expire_source] || '未知') + '"><span class="t">' + esc(left) + '</span><div class="bar ' + barCls + '"><i style="width:' + pct.toFixed(0) + '%"></i></div></div></td>' +
             '<td>' + esc(fmt(ip.expires_at)) + '</td>' +
@@ -2101,6 +2106,7 @@ async function loadProxy() {
     if (evTb) {
       const evMeta = {
         acquire: ['ok', '提取'], expire: ['mute', '到期'], release: ['warn', '释放'], unhealthy: ['warn', '自测不健康'], extend: ['ok', '验活延长'],
+        isolate: ['warn', '失败熔断'], unisolate: ['ok', '解除隔离'], recover: ['ok', '验活恢复'],
       };
       const rows = [];
       for (const line of (ev.events || [])) {
