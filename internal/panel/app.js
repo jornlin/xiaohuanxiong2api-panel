@@ -2059,7 +2059,7 @@ async function loadProxy() {
                 ? '<span class="tag ok" title="上次自测：' + esc(fmt(ip.last_check_at)) + '">通过</span>'
                 : '<span class="tag mute">未自测</span>')) + '</td>' +
             '<td class="num">' + (ip.in_flight || 0) + ' / ' + (Number(px.ip_capacity_concurrency) || 15) + '</td>' +
-            '<td><div class="proxy-rem"><span class="t">' + esc(left) + '</span><div class="bar ' + barCls + '"><i style="width:' + pct.toFixed(0) + '%"></i></div></div></td>' +
+            '<td><div class="proxy-rem" title="有效期来源：' + esc({provider:'快代理 getdpsvalidtime',ttl:'兜底 TTL',verified:'到期验活延长'}[ip.expire_source] || '未知') + '"><span class="t">' + esc(left) + '</span><div class="bar ' + barCls + '"><i style="width:' + pct.toFixed(0) + '%"></i></div></div></td>' +
             '<td>' + esc(fmt(ip.expires_at)) + '</td>' +
             '<td class="num">' + (ip.requests || 0) + '</td><td class="num">' + (ip.success || 0) + '</td>' +
             '<td class="num">' + (ip.fail || 0) + '</td><td class="num">' + (ip.risk_locks || 0) + '</td>' +
@@ -2078,7 +2078,7 @@ async function loadProxy() {
     }
     if (evTb) {
       const evMeta = {
-        acquire: ['ok', '提取'], expire: ['mute', '到期'], release: ['warn', '释放'], unhealthy: ['warn', '自测不健康'],
+        acquire: ['ok', '提取'], expire: ['mute', '到期'], release: ['warn', '释放'], unhealthy: ['warn', '自测不健康'], extend: ['ok', '验活延长'],
       };
       const rows = [];
       for (const line of (ev.events || [])) {

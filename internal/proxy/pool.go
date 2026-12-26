@@ -59,6 +59,8 @@ type Pool struct {
 	directInflight int
 	// slotCond 在槽位释放时唤醒等待中的 Acquire。
 	slotCond *sync.Cond
+	// lastValidRefresh 上次批量刷新剩余有效期的时间（每 5 分钟一次）。
+	lastValidRefresh time.Time
 }
 
 type tokSample struct {
@@ -142,6 +144,7 @@ func (p *Pool) tick() {
 	if !cfg.Enabled || p.provider == nil {
 		return
 	}
+	p.refreshActiveValidTimes()
 	p.reapExpired()
 	p.ensureCapacity()
 	// 主动验活：按 CheckInterval 节流。
@@ -339,6 +342,7 @@ func (p *Pool) ensureCapacity() {
 				ttl = 7200
 			}
 			ip.ExpiresAt = now.Add(time.Duration(ttl) * time.Second)
+			ip.ExpireSource = "ttl"
 		}
 		cp := ip
 		p.ips = append(p.ips, &cp)
@@ -374,6 +378,46 @@ func (p *Pool) refreshValidTimes(list []ProxyIP) {
 	for addr, sec := range m {
 		if ip, ok := p.byAddr[addr]; ok && sec > 0 {
 			ip.ExpiresAt = now.Add(time.Duration(sec) * time.Second)
+			ip.ExpireSource = "provider"
+		}
+	}
+	p.mu.Unlock()
+}
+
+// refreshActiveValidTimes 定期刷新活跃 IP 的剩余有效期（每 5 分钟一次，避免只靠首次值）。
+func (p *Pool) refreshActiveValidTimes() {
+	if p.provider == nil {
+		return
+	}
+	now := p.now()
+	p.mu.Lock()
+	if !p.lastValidRefresh.IsZero() && now.Sub(p.lastValidRefresh) < 5*time.Minute {
+		p.mu.Unlock()
+		return
+	}
+	addrs := make([]string, 0, len(p.ips))
+	for _, ip := range p.ips {
+		if ip.State == "active" && now.Before(ip.ExpiresAt) {
+			addrs = append(addrs, ip.Addr)
+		}
+	}
+	p.lastValidRefresh = now
+	p.mu.Unlock()
+	if len(addrs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	m, err := p.provider.ValidSeconds(ctx, addrs)
+	if err != nil || len(m) == 0 {
+		return
+	}
+	now = p.now()
+	p.mu.Lock()
+	for addr, sec := range m {
+		if ip, ok := p.byAddr[addr]; ok && ip.State == "active" && sec > 0 {
+			ip.ExpiresAt = now.Add(time.Duration(sec) * time.Second)
+			ip.ExpireSource = "provider"
 		}
 	}
 	p.mu.Unlock()
@@ -409,17 +453,83 @@ func (p *Pool) refreshBalance() {
 	_ = p.RefreshBalance()
 }
 
+// reapExpired 处理到期 IP：不直接释放，先实际验活确认是否真的不可用。
+//   - 验活仍可用：延长 5 分钟后继续观察（以实际测试为准，不浪费生命周期）；
+//   - 验活失败：标记 expired；
+//   - 验活接口本身不可用（网络/限频/无 ProbeURL）：暂延长 5 分钟，下轮再试，避免误释放。
 func (p *Pool) reapExpired() {
 	now := p.now()
 	p.mu.Lock()
+	var due []string
 	for _, ip := range p.ips {
 		if ip.State == "active" && !now.Before(ip.ExpiresAt) {
-			ip.State = "expired"
-			log.Printf("[proxy] IP 到期: %s", ip.Addr)
-			p.logEventLocked("expire", ip)
+			due = append(due, ip.Addr)
 		}
 	}
 	p.mu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	aliveSet, checked := p.probeAddrsAlive(ctx, due)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, addr := range due {
+		ip := p.byAddr[addr]
+		if ip == nil || ip.State != "active" {
+			continue
+		}
+		switch {
+		case checked && aliveSet[addr]:
+			ip.ExpiresAt = p.now().Add(5 * time.Minute)
+			ip.ExpireSource = "verified"
+			ip.Healthy = true
+			ip.HealthFailStreak = 0
+			log.Printf("[proxy] 到期验活仍可用，延长 5 分钟: %s", addr)
+			p.logEventLocked("extend", ip)
+		case checked:
+			ip.State = "expired"
+			log.Printf("[proxy] IP 到期且验活失败，标记过期: %s", addr)
+			p.logEventLocked("expire", ip)
+		default:
+			// 没有任何可信验活结果（接口失败且无 ProbeURL）：不贸然释放，短延期重试。
+			ip.ExpiresAt = p.now().Add(5 * time.Minute)
+			ip.ExpireSource = "verified"
+			log.Printf("[proxy] 到期验活无结果，暂延长 5 分钟: %s", addr)
+		}
+	}
+}
+
+// probeAddrsAlive 对一组地址做实际验活：优先 Provider.CheckAlive，失败/不支持时用 ProbeURL 本地探测。
+// checked=false 表示两种方式都没有可用结果（不能据此判死）。
+func (p *Pool) probeAddrsAlive(ctx context.Context, addrs []string) (alive map[string]bool, checked bool) {
+	if len(addrs) == 0 {
+		return map[string]bool{}, true
+	}
+	var list []string
+	var err error
+	if p.provider != nil {
+		list, err = p.provider.CheckAlive(ctx, addrs)
+	}
+	if err == nil && list != nil {
+		set := make(map[string]bool, len(list))
+		for _, a := range list {
+			set[a] = true
+		}
+		return set, true
+	}
+	if err != nil {
+		log.Printf("[proxy] 验活接口失败，尝试本地探测: %v", err)
+	}
+	if local := p.localProbe(ctx, addrs); local != nil {
+		set := make(map[string]bool, len(local))
+		for _, a := range local {
+			set[a] = true
+		}
+		return set, true
+	}
+	return nil, false
 }
 
 func (p *Pool) checkAlive() {

@@ -33,6 +33,8 @@ type ProxyIP struct {
 	// ReleasedAt / ReleaseReason 人工释放的时刻与原因。
 	ReleasedAt    time.Time `json:"released_at,omitempty"`
 	ReleaseReason string    `json:"release_reason,omitempty"`
+	// ExpireSource 剩余有效期来源：provider=getdpsvalidtime / ttl=兜底 TTL / verified=到期验活延长。
+	ExpireSource string `json:"expire_source,omitempty"`
 	// RecentAccounts 最近使用过该 IP 的账号（仅展示，不是绑定；不参与路由）。
 	RecentAccounts []string `json:"recent_accounts,omitempty"`
 	// 统计（失败/风控只记数，不摘除）

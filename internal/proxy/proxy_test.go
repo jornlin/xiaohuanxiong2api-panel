@@ -534,3 +534,28 @@ func TestRequestFailuresDoNotRelease(t *testing.T) {
 		t.Fatalf("请求失败不应释放 IP: %+v", ip)
 	}
 }
+
+// 到期先实际验活：仍可用则延长，确认不可用才标记过期。
+func TestReapExpiredVerifiesBeforeRelease(t *testing.T) {
+	prov := &fakeProvider{alive: map[string]bool{"1.1.1.1:1": true, "2.2.2.2:2": false}}
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	p := newTestPool(t, cfg, prov)
+	now := time.Now()
+	p.mu.Lock()
+	aliveIP := &ProxyIP{Addr: "1.1.1.1:1", State: "active", Healthy: true, AcquiredAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Second)}
+	deadIP := &ProxyIP{Addr: "2.2.2.2:2", State: "active", Healthy: true, AcquiredAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Second)}
+	p.ips = append(p.ips, aliveIP, deadIP)
+	p.byAddr[aliveIP.Addr] = aliveIP
+	p.byAddr[deadIP.Addr] = deadIP
+	p.mu.Unlock()
+	p.reapExpired()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if aliveIP.State != "active" || !aliveIP.ExpiresAt.After(now) || aliveIP.ExpireSource != "verified" {
+		t.Fatalf("到期验活可用应延长: %+v", aliveIP)
+	}
+	if deadIP.State != "expired" {
+		t.Fatalf("到期验活失败应标记过期: %+v", deadIP)
+	}
+}
