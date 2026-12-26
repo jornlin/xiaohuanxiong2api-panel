@@ -31,6 +31,10 @@ type reqTrace struct {
 	UA       string
 	Model    string
 	Account  string
+	// Proxy 最近一次出站使用的代理地址（空 = 直连/未走代理）。
+	Proxy string
+	// Proxied 本次请求是否至少有一次尝试经代理出站。
+	Proxied bool
 	// Attempts 本请求实际尝试过的账号次数（含同账号排队重试与换号轮转）。
 	Attempts int
 	// Trail 逐次尝试轨迹（账号 / 上游状态 / 错误分类 / 耗时），面板据此展示
@@ -233,9 +237,17 @@ func logChatRow(tr *reqTrace, status int, outcome string, dur time.Duration, wit
 	if tr.Attempts > 1 {
 		att = fmt.Sprintf(" | att=%d", tr.Attempts)
 	}
-	log.Printf("| #%03d | %s | %s | %s | %d | tok=%s | credit=%s | ttfb=%s | uttfb=%s | dur=%s | rid=%s%s | out=%s%s",
+	proxy := ""
+	if tr.Proxied {
+		if tr.Proxy != "" {
+			proxy = fmt.Sprintf(" | proxy=%s", tr.Proxy)
+		} else {
+			proxy = " | proxy=-"
+		}
+	}
+	log.Printf("| #%03d | %s | %s | %s | %d | tok=%s | credit=%s | ttfb=%s | uttfb=%s | dur=%s | rid=%s%s | out=%s%s%s",
 		chatSeq.Add(1), tr.Start.Format("15:04:05"), tr.Model, tr.Account, status,
-		tok, credit, ttfb, uttfb, dur.Round(time.Millisecond), tr.ID, att, outcome, src)
+		tok, credit, ttfb, uttfb, dur.Round(time.Millisecond), tr.ID, att, outcome, proxy, src)
 }
 
 // modelBareName 去掉面板载荷里的域前缀（cn:raccoon-090dd3 → raccoon-090dd3），
@@ -297,6 +309,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Path:             r.URL.Path,
 		Account:          tr.Account,
 		Model:            tr.Model,
+		Proxy:            tr.Proxy,
+		Proxied:          tr.Proxied,
 		Status:           status,
 		OK:               ok,
 		Outcome:          outcome,

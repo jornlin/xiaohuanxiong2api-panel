@@ -139,6 +139,18 @@ func (h *Handler) runImage(w http.ResponseWriter, r *http.Request, payload []byt
 		var out []byte
 		var proxyAddr string
 		var err error
+		// 记录本次尝试实际出口（失败/成功都记到轨迹，便于运行日志区分代理/直连）。
+		defer func() {
+			if tr != nil {
+				if proxyAddr != "" {
+					tr.Proxy = proxyAddr
+					tr.Proxied = true
+				}
+				if n := len(tr.Trail); n > 0 && tr.Trail[n-1].Proxy == "" {
+					tr.Trail[n-1].Proxy = proxyAddr
+				}
+			}
+		}()
 		func() {
 			defer release()
 			// 生图与对话一样要保证 token 有效：过期号会让上游直接 401。

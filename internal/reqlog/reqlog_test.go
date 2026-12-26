@@ -203,3 +203,22 @@ func TestArchivePruneHonorsSize(t *testing.T) {
 		t.Fatalf("remaining = %+v, want newest file only", entries)
 	}
 }
+
+// 代理筛选：proxied=yes 命中带代理地址的事件，no 只命中直连。
+func TestFilterProxied(t *testing.T) {
+	evs := []Event{
+		{RequestID: "r1", Status: 200, OK: true, Outcome: OutcomeSuccess, Proxied: true, Proxy: "1.1.1.1:1"},
+		{RequestID: "r2", Status: 200, OK: true, Outcome: OutcomeSuccess},
+		{RequestID: "r3", Status: 200, OK: true, Outcome: OutcomeSuccess, Trail: []Attempt{{Account: "a", Proxy: "2.2.2.2:2"}}},
+	}
+	yes := Filter{Proxied: "yes"}
+	no := Filter{Proxied: "no"}
+	for _, e := range evs {
+		if yes.Match(e) != (e.RequestID != "r2") {
+			t.Errorf("proxied=yes 对 %s 判错", e.RequestID)
+		}
+		if no.Match(e) != (e.RequestID == "r2") {
+			t.Errorf("proxied=no 对 %s 判错", e.RequestID)
+		}
+	}
+}

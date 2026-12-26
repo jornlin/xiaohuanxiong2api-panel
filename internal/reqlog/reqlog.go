@@ -60,6 +60,8 @@ type Config struct {
 // 只记元数据与截断后的错误原因，不写请求/响应正文或凭证。
 type Attempt struct {
 	Account string `json:"account,omitempty"`
+	// Proxy 本次尝试实际使用的代理地址（空 = 直连）。
+	Proxy string `json:"proxy,omitempty"`
 	// Status 上游 HTTP 状态码；0 = 传输/本地错误，499 = 调用方取消。
 	Status int `json:"status,omitempty"`
 	// Kind 错误分类（soft_rate / client / server / busy / session_dead / error / canceled…）。
@@ -105,6 +107,10 @@ type Event struct {
 	ToolCalls     int    `json:"tool_calls,omitempty"`
 	ClientIP      string `json:"client_ip,omitempty"`
 	UserAgent     string `json:"user_agent,omitempty"`
+	// Proxy 本请求最后一次出站使用的代理地址；空 = 直连。
+	Proxy string `json:"proxy,omitempty"`
+	// Proxied 请求是否使用了代理（任一次尝试走代理即为 true）。
+	Proxied bool `json:"proxied,omitempty"`
 }
 
 // Filter 用于从归档中筛选最近记录。字符串字段一律「包含」匹配（大小写不敏感），
@@ -118,6 +124,8 @@ type Filter struct {
 	UserAgent string
 	// Retried 是否发生过换号重试："" = 全部，"yes" = Attempts>=2，"no" = Attempts<=1。
 	Retried string
+	// Proxied 是否走代理："" = 全部，"yes" = 有代理出口，"no" = 直连。
+	Proxied string
 	From    time.Time
 	To      time.Time
 	// Raw 关键词：命中任意文本字段（request_id / path / model / account / outcome / ip / ua / 尝试轨迹）。
@@ -670,6 +678,16 @@ func (f Filter) match(e Event) bool {
 			return false
 		}
 	}
+	switch f.Proxied {
+	case "yes":
+		if !e.proxied() {
+			return false
+		}
+	case "no":
+		if e.proxied() {
+			return false
+		}
+	}
 	if !f.From.IsZero() && e.Time.Before(f.From) {
 		return false
 	}
@@ -677,9 +695,9 @@ func (f Filter) match(e Event) bool {
 		return false
 	}
 	if f.Raw != "" {
-		hay := e.RequestID + " " + e.Path + " " + e.Model + " " + e.Account + " " + e.Outcome + " " + e.ClientIP + " " + e.UserAgent
+		hay := e.RequestID + " " + e.Path + " " + e.Model + " " + e.Account + " " + e.Outcome + " " + e.ClientIP + " " + e.UserAgent + " " + e.Proxy
 		for _, a := range e.Trail {
-			hay += " " + a.Account + " " + a.Kind + " " + a.Msg
+			hay += " " + a.Account + " " + a.Proxy + " " + a.Kind + " " + a.Msg
 			if a.Status != 0 {
 				hay += " " + strconv.Itoa(a.Status)
 			}
@@ -689,6 +707,19 @@ func (f Filter) match(e Event) bool {
 		}
 	}
 	return true
+}
+
+// proxied 事件是否经过代理（任一尝试带代理地址或显式 Proxied）。
+func (e Event) proxied() bool {
+	if e.Proxied || e.Proxy != "" {
+		return true
+	}
+	for _, a := range e.Trail {
+		if a.Proxy != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // containsFold 大小写不敏感的子串匹配；needle 为空视为命中（不筛该字段）。

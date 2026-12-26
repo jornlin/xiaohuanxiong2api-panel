@@ -182,7 +182,7 @@ func (t *reqTrace) noteAttempt(acct *auth.Auth) {
 	t.Account = accountLabel(acct.UID, acct.Nickname)
 	t.Attempts++
 	t.attemptAt = time.Now()
-	t.Trail = append(t.Trail, reqlog.Attempt{Account: t.Account})
+	t.Trail = append(t.Trail, reqlog.Attempt{Account: t.Account, Proxy: t.Proxy})
 }
 
 // finishAttempt 回填最近一次尝试的结果：err==nil 记 200 成功，否则记上游状态码/错误分类/原因。

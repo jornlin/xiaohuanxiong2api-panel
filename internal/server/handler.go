@@ -818,6 +818,16 @@ func (h *Handler) attempt(ctx context.Context, w http.ResponseWriter, acct *auth
 	// 代理槽位在 ChatStream 内 Acquire，响应体 Close 时 Release；返回实际出站地址，
 	// 成功统计落在真实 IP 上，不再事前 Pick（旧逻辑可能二次选择到不同 IP）。
 	rc, status, respBody, proxyAddr, terr := h.cfg.Upstream.ChatStreamWithHeadersAddr(acct, body, "", chatHeaders)
+	if tr != nil {
+		if proxyAddr != "" {
+			tr.Proxy = proxyAddr
+			tr.Proxied = true
+		}
+		// 把本次尝试的实际出口写进尝试轨迹（换号前后可分别看到走的哪个 IP）。
+		if n := len(tr.Trail); n > 0 {
+			tr.Trail[n-1].Proxy = proxyAddr
+		}
+	}
 	if terr != nil {
 		// 出站失败也要分类：排队/额度不是账号故障，无脑 NoteError 会把好号推进熔断
 		// （实测：上游一整天 p3 排队，账号被自己的排队记成 breaker）。

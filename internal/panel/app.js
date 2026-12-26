@@ -1715,12 +1715,15 @@ function reqMatch(e, f) {
   const att = Number(e && e.attempts || 0);
   if (f.retried === 'yes' && att < 2) return false;
   if (f.retried === 'no' && att >= 2) return false;
+  const proxied = !!(e && (e.proxied || e.proxy || (Array.isArray(e && e.trail) && e.trail.some(a => a && a.proxy))));
+  if (f.proxied === 'yes' && !proxied) return false;
+  if (f.proxied === 'no' && proxied) return false;
   if (f.q) {
     let trailText = '';
     if (Array.isArray(e && e.trail)) {
       trailText = e.trail.map(a => [a.account, a.kind, a.msg].filter(Boolean).join(' ')).join(' ');
     }
-    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.account, e && e.request_id, trailText]
+    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.account, e && e.request_id, e && e.proxy, trailText]
       .filter(Boolean).join(' ').toLowerCase();
     for (const kw of f.q.toLowerCase().split(/\s+/).filter(Boolean)) {
       if (!text.includes(kw)) return false;
@@ -1736,6 +1739,19 @@ function reqOutcomeTag(e) {
     : outcome === 'interrupted' ? 'warn'
     : outcome ? 'bad' : 'mute';
   return '<span class="tag ' + cls + '">' + esc(String(e && e.status || '—') + ' ' + label) + '</span>';
+}
+
+// reqProxyCell 显示本次请求走代理还是直连，代理时展示实际出口 IP（换号按轨迹显示最近 IP）。
+function reqProxyCell(e) {
+  if (!e) return '<span class="muted">—</span>';
+  const isP = !!(e.proxied || e.proxy || (Array.isArray(e.trail) && e.trail.some(a => a && a.proxy)));
+  if (!isP) return '<span class="tag mute">直连</span>';
+  const addr = e.proxy || (Array.isArray(e.trail) ? (e.trail.slice().reverse().find(a => a && a.proxy) || {}).proxy : '') || '';
+  const proxes = Array.isArray(e.trail) ? e.trail.map(a => a && a.proxy).filter(Boolean) : [];
+  const uniq = Array.from(new Set(proxes));
+  const title = uniq.length > 1 ? ('尝试过的代理: ' + uniq.join(', ')) : (addr || '代理');
+  return '<span class="tag ok" title="' + esc(title) + '">代理</span>' +
+    (addr ? ' <span class="clip ip" title="' + esc(title) + '">' + esc(addr) + '</span>' : '');
 }
 
 function reqTokenCell(e) {
@@ -1783,7 +1799,7 @@ function renderRequestTable() {
   const list = reqEntries.filter(e => reqMatch(e));
   const tb = $('reqBody');
   if (!tb) return;
-  pgSig('req', [(reqFilter.q || ''), (reqFilter.outcome || ''), (reqFilter.retried || '')].join('|'));
+  pgSig('req', [(reqFilter.q || ''), (reqFilter.outcome || ''), (reqFilter.retried || ''), (reqFilter.proxied || '')].join('|'));
   const sorted = sortApply('req', list, REQ_SORT, 'time', -1);
   const page = pgApply('reqBody', 'req', sorted);
   sortMark('reqBody', 'req');
@@ -1801,6 +1817,7 @@ function renderRequestTable() {
       '<td><span class="clip" title="' + esc(e && e.model || '') + '">' + esc(e && e.model || '—') + '</span></td>' +
       '<td>' + esc(e && e.account || '—') + '</td>' +
       '<td class="num">' + reqToolCell(e) + '</td>' +
+      '<td>' + reqProxyCell(e) + '</td>' +
       '<td>' + (ip ? '<span class="clip ip" title="' + esc(ip) + '">' + esc(ip) + '</span>' : '<span class="muted">—</span>') + '</td>' +
       '<td>' + (ua ? '<span class="clip" title="' + esc(ua) + '">' + esc(ua) + '</span>' : '<span class="muted">—</span>') + '</td>' +
       '<td class="num">' + fmtMs(e && e.duration_ms) + '</td>' +
@@ -1808,7 +1825,7 @@ function renderRequestTable() {
       '<td class="num">' + reqCreditCell(e) + '</td>' +
       '<td>' + (rid ? '<span class="clip rid" title="' + esc(rid) + '">' + esc(rid) + '</span>' : '<span class="muted">—</span>') + '</td>' +
       '</tr>';
-  }).join('') || '<tr><td colspan="12" class="empty">' +
+  }).join('') || '<tr><td colspan="13" class="empty">' +
       (reqEntries.length ? '没有符合当前筛选条件的请求记录' : '暂无请求记录') + '</td></tr>';
 
   const filtered = list.length !== reqEntries.length;
@@ -1838,6 +1855,7 @@ function requestLogText(e) {
     (e && e.attempts > 1 ? '尝试 ' + e.attempts + ' 次' : ''),
     e && e.model || '—',
     e && e.account || '—',
+    (function(){ const isP = !!(e && (e.proxied || e.proxy || (Array.isArray(e && e.trail) && e.trail.some(a => a && a.proxy)))); return isP ? ('代理 ' + ((e && e.proxy) || '?')) : '直连'; })(),
     e && e.client_ip || '—',
     e && e.user_agent || '—',
     fmtMs(e && e.duration_ms),
@@ -1848,14 +1866,14 @@ function requestLogText(e) {
   ].filter(Boolean).join(' | ') +
     (Array.isArray(e && e.trail) && e.trail.length
       ? ' || ' + e.trail.map((a, i) =>
-          '#' + (i + 1) + ' ' + [a.account, a.status ? 'HTTP ' + a.status : '', a.kind, a.ms ? a.ms + 'ms' : '', a.msg]
+          '#' + (i + 1) + ' ' + [a.account, a.proxy || '', a.status ? 'HTTP ' + a.status : '', a.kind, a.ms ? a.ms + 'ms' : '', a.msg]
             .filter(Boolean).join(' ')).join(' → ')
       : '');
 }
 
 /* 请求记录筛选控件（与 WB 同款：搜索防抖 150ms——最多 1000 行重渲染，不必每键一次）。 */
 let reqQTimer = null;
-let reqFilter = { q: '', outcome: '', retried: '' };
+let reqFilter = { q: '', outcome: '', retried: '', proxied: '' };
 let reqEntries = [];
 function bindRequestLogControls() {
   if ($('reqQ')) $('reqQ').oninput = () => {
@@ -1868,6 +1886,10 @@ function bindRequestLogControls() {
   };
   if ($('reqRetried')) $('reqRetried').onchange = () => {
     reqFilter.retried = $('reqRetried').value;
+    renderRequestTable();
+  };
+  if ($('reqProxied')) $('reqProxied').onchange = () => {
+    reqFilter.proxied = $('reqProxied').value;
     renderRequestTable();
   };
   if ($('reqLimit')) $('reqLimit').onchange = loadLogs;
