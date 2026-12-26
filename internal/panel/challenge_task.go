@@ -280,10 +280,12 @@ func (p *Panel) ChallengeTaskStartMode(action, mode string) chalJob {
 	skipped := 0
 	pendingCount := 0
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled || (st.Cooling && st.Reason == "risk_lock") {
+		if st.Disabled {
 			skipped++
 			continue
 		}
+		// 冷却账号也允许参与打卡/抽奖：这些接口是社区/活动接口，不走模型风控主链路；
+		// 真正的风控（429/200109）会由 runChallengeOne 记入失败队列并按冷却处理。
 		if p.cfg.Pool.AuthByUID(st.UID) == nil {
 			skipped++
 			continue

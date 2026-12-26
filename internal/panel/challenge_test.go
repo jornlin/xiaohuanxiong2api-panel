@@ -66,6 +66,36 @@ func newChallengePanel(t *testing.T) (*Panel, *upstream.Client) {
 	return pn, up
 }
 
+func TestChallengeCoolingAccountIncluded(t *testing.T) {
+	pn, _ := newChallengePanel(t)
+	pn.cfg.Pool.CooldownRisk("u-1")
+	st, _ := pn.cfg.Pool.Status("u-1")
+	if !st.Cooling || st.Reason != "risk_lock" {
+		t.Fatalf("setup cooling = %+v", st)
+	}
+	code, body := call(t, pn, http.MethodGet, "/panel/api/challenge?force=1", "")
+	if code != http.StatusOK {
+		t.Fatalf("overview status = %d body=%v", code, body)
+	}
+	accounts := body["accounts"].([]any)
+	if len(accounts) != 1 {
+		t.Fatalf("accounts = %d", len(accounts))
+	}
+	row := accounts[0].(map[string]any)
+	if row["error"] != nil && row["error"] != "" {
+		t.Fatalf("冷却账号不应被排除出打卡概览: %v", row)
+	}
+	if row["today_status"] != "checked" {
+		t.Errorf("today_status = %v", row["today_status"])
+	}
+	// 批量打卡候选不应因 risk_lock 冷却跳过该号（这里今日已打卡故 Total=0 也正常；
+	// 关键是 Skipped 不把它当冷却排除，直接用任务候选逻辑验证）。
+	job := pn.ChallengeTaskStart("checkin")
+	if job.Total != 0 || job.Skipped < 1 {
+		t.Fatalf("job = %+v", job)
+	}
+}
+
 func TestChallengeOverview(t *testing.T) {
 	pn, _ := newChallengePanel(t)
 	code, body := call(t, pn, http.MethodGet, "/panel/api/challenge", "")

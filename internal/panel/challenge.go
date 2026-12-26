@@ -105,10 +105,8 @@ func (p *Panel) challengeRowOf(uid string) challengeRow {
 		row.Error = "账号已禁用"
 		return row
 	}
-	if st.Cooling && st.Reason == "risk_lock" {
-		row.Error = "风控冷却中"
-		return row
-	}
+	// 冷却账号照常查打卡状态：打卡走的是社区接口，不依赖模型风控冷却；
+	// 若确实还在冷却，由打卡接口自己的失败/重试逻辑处理。
 	a := p.cfg.Pool.AuthByUID(uid)
 	if a == nil {
 		row.Error = "account not found"
