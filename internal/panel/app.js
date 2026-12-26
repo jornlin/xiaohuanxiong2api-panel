@@ -2012,7 +2012,7 @@ async function loadProxy() {
     const evTb = $('proxyEventBody');
     if (!enabled) {
       if (box) box.innerHTML = '<div class="proxy-empty-hero" style="grid-column:1/-1"><b>代理池未启用</b> · 当前全部请求走原生直连。点击右上角「代理设置」即可开启。</div>';
-      if (tb) tb.innerHTML = '<tr><td colspan="13"><div class="empty"><div class="big">代理池未启用</div>开启后会在这里显示活跃代理 IP</div></td></tr>';
+      if (tb) tb.innerHTML = '<tr><td colspan="14"><div class="empty"><div class="big">代理池未启用</div>开启后会在这里显示活跃代理 IP</div></td></tr>';
       if ($('proxyStatusNote')) $('proxyStatusNote').textContent = '—';
     } else {
       const snap = d.snapshot || {};
@@ -2066,7 +2066,7 @@ async function loadProxy() {
             '<td class="num" title="' + (ip.tokens || 0) + '">' + esc(fmtTok(ip.tokens)) + '</td>' +
             '<td title="' + esc((ip.recent_accounts || []).join(', ')) + '">' + esc(accts) + '</td>' +
             '<td><button class="xs ghost" data-proxy-release="' + esc(ip.addr) + '">释放</button></td></tr>';
-        }).join('') : '<tr><td colspan="13"><div class="empty"><div class="big">当前没有活跃代理 IP</div>低峰直连中，并发超过直连容量时会自动提取</div></td></tr>';
+        }).join('') : '<tr><td colspan="14"><div class="empty"><div class="big">当前没有活跃代理 IP</div>低峰直连中，并发超过直连容量时会自动提取</div></td></tr>';
       }
     }
     // 生命周期记录：JSONL 解析成表格（最新在上），解析失败的行忽略。

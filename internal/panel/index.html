@@ -1766,7 +1766,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
       <div class="box">
         <header>
           <h3>生命周期记录</h3>
-          <span class="hint">提取 / 到期 / 人工释放 / 连续失效自动释放，均带承接统计</span>
+          <span class="hint">提取 / 到期 / 人工释放 / 自测连续失败自动释放，均带承接统计</span>
           <span class="grow"></span>
           <span class="note" id="proxyLogNote">—</span>
         </header>
@@ -2210,7 +2210,7 @@ th.sorted[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
         </div>
 
         <div class="ps-sec">
-          <div class="ps-sec-h"><h4>生命周期与回退</h4><span class="hint">用满 TTL 不提前释放，到期淘汰后按需补新</span></div>
+          <div class="ps-sec-h"><h4>生命周期与回退</h4><span class="hint">用满 TTL 不提前释放；到期先验活，确认不可用才释放</span></div>
           <div class="grid2">
             <label class="fld"><span class="lb">IP TTL（秒）</span>
               <input name="proxy_ttl_seconds" type="number" min="60" placeholder="7200">

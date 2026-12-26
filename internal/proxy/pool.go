@@ -21,8 +21,9 @@ import (
 // 生命周期：
 //   - 每个 IP 有 IPCapacityConcurrency 个并发槽位，按请求动态 Acquire/Release，
 //     不绑定账号；不同账号共享同一 IP 的槽位；
-//   - IP 生命周期只由 TTL 到期（expired）或人工释放（released）结束；请求失败、
-//     200109/200114 等账号级风控、主动验活失败都不提前释放；
+//   - IP 生命周期：请求失败、200109/200114 等账号级风控、单次验活失败都不提前释放；
+//     到期先实际验活，仍可用则延长，确认不可用才 expired；主动验活连续失败/人工释放
+//     才 released；
 //   - 主动验活更新 Healthy 标记：分配时健康 IP 优先；连续 2 次验活失败才视为
 //     IP 确实不可用并自动释放（请求失败不释放）；
 //   - 按需弹性：并发超过原生直连容量的差额才换算成需要的 IP 数（只按并发判定），
@@ -746,15 +747,7 @@ func (p *Pool) pickIPLocked(uid string, cfg Config) *ProxyIP {
 	if len(cands) == 0 {
 		return nil
 	}
-	// 软亲和：上次该账号用的 IP 仍活跃且有空槽时优先。
-	if last, ok := p.lastIP[uid]; ok && last != "" {
-		for _, ip := range cands {
-			if ip.Addr == last {
-				return ip
-			}
-		}
-	}
-	// 健康优先：只要有健康候选，就不选不健康的。
+	// 健康优先：只要有健康候选，就不选不健康的（先过滤，再做软亲和）。
 	healthy := make([]*ProxyIP, 0, len(cands))
 	for _, ip := range cands {
 		if ip.Healthy {
@@ -763,6 +756,14 @@ func (p *Pool) pickIPLocked(uid string, cfg Config) *ProxyIP {
 	}
 	if len(healthy) > 0 {
 		cands = healthy
+	}
+	// 软亲和：上次该账号用的 IP 仍在候选（健康/有空槽）时优先。
+	if last, ok := p.lastIP[uid]; ok && last != "" {
+		for _, ip := range cands {
+			if ip.Addr == last {
+				return ip
+			}
+		}
 	}
 	// 最小槽位负载优先；平局用最久未使用（LRU）；再按地址稳定排序。
 	sort.Slice(cands, func(i, j int) bool {
