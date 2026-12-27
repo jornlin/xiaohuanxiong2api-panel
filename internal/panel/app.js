@@ -712,7 +712,6 @@ function renderAccounts(list) {
       const left = leftDur(a.until ? new Date(a.until).getTime() - Date.now() : 0);
       const ended = a.until && new Date(a.until).getTime() <= Date.now();
       st.push(tag('warn', (left ? '冷却 ' + left : (ended ? '冷却到期' : '冷却中')), coolInfo(a)));
-      if (a.until && !ended) st.push(tag('mute', coolUntilText(a.until) + ' 解除', coolInfo(a)));
     }
     else st.push(tag('ok', '可用'));
     // 设备异常只是提示（上游 trusted_device=suspicious），实测不影响 LLM 请求、不跳过选号。
