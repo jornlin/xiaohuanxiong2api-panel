@@ -9,7 +9,10 @@ import (
 )
 
 // ProbeChat 发送一次最小化的非流式对话请求，用于判断账号是否已从风控/模型受限中恢复。
-// 会消耗极少量 token；仅在用户主动「批量测活」或冷却到期后的恢复检测时调用。
+// 会消耗极少量 token；仅在用户主动「批量测活」「复测禁用」或冷却到期后的恢复检测时调用。
+//
+// 注意：200114（无权访问模型服务）账号的 model_catalog 接口仍返回 200（2026-12-27 实测
+// 45 个 200114 账号全部 200），不能用它判断模型服务是否恢复；必须用最小 chat 请求。
 func (c *Client) ProbeChat(a *auth.Auth) error {
 	body := []byte(`{"model":"` + DefaultConfigName + `","messages":[{"role":"user","content":"ping"}],"max_tokens":64,"stream":false}`)
 	// 用官方形状的稳定会话头，避免探测请求因缺少会话关联被误判为异常调用。
@@ -23,11 +26,4 @@ func (c *Client) ProbeChat(a *auth.Auth) error {
 	defer rc.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(rc, 1<<20))
 	return nil
-}
-
-// ProbeModelAccess 用模型目录接口探测账号的模型服务访问权限（不消耗积分）。
-// 200114 账号级限制会让 model_catalog 返回 403；恢复后返回 200。
-func (c *Client) ProbeModelAccess(a *auth.Auth) error {
-	_, err := c.RefreshModels(a, true)
-	return err
 }

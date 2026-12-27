@@ -283,6 +283,7 @@ const (
 	batchKindProfiles    = "profiles"    // 补全手机号
 	batchKindTasks       = "tasks"       // 新手任务查询
 	batchKindProbe       = "probe"       // 冷却账号批量测活
+	batchKindRescue      = "rescue"      // 复测 200114 自动禁用账号
 	batchKindDeviceAudit = "deviceaudit" // 设备信任体检
 )
 

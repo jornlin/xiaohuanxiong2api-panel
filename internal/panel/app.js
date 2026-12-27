@@ -735,13 +735,13 @@ function renderAccounts(list) {
         : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>'),
       '<button class="xs ghost" data-a="device-rotate" data-u="' + esc(uid) + '" title="更换设备 ID：生成新的 UUID 并落盘">换设备ID</button>',
     ];
-    if (a.cooling) acts.push('<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小探活请求（200109 消耗极少量积分；200114 用模型目录接口不消耗积分）：恢复则解除冷却，仍 200109 继续冷却，仍 200114 冷却到期后再命中自动禁用">测活</button>');
+    if (a.cooling) acts.push('<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小 chat 探活请求（消耗极少量积分）：恢复则解除冷却，仍 200109 继续冷却，仍 200114 冷却到期后再命中自动禁用">测活</button>');
     if (a.cooling) acts.push('<button class="xs ghost" data-a="clear-cooldown" data-u="' + esc(uid) + '">解除冷却</button>');
     acts.push(a.disabled
       ? '<button class="xs ghost" data-a="enable" data-u="' + esc(uid) + '" title="重新启用该账号，让它参与选号">启用</button>'
       : '<button class="xs ghost danger" data-a="disable" data-u="' + esc(uid) + '" title="禁用后该账号不再参与选号">禁用</button>');
     const more = [
-      (!a.disabled ? '<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小探活请求，判断凭证是否可用（200109 消耗极少量积分；200114 用模型目录接口不消耗积分）">测活</button>' : ''),
+      ((!a.disabled || (a.reason || '').startsWith('200114')) ? '<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小 chat 探活请求，判断凭证是否可用（消耗极少量积分）；200114 自动禁用的号测活通过会自动重新启用">测活</button>' : ''),
       '<button class="xs ghost" data-a="grants" data-u="' + esc(uid) + '">领新手礼包</button>',
       (a.has_password
         ? '<button class="xs ghost" data-a="change-password" data-u="' + esc(uid) + '" title="用已保存的旧密码改成新的随机密码并立即续期（PUT /api/iam/v1/account/password/old）">改密码</button>'
@@ -838,6 +838,7 @@ const BATCH_ZONES = {
   profiles:   { label: '补全手机号', hint: '缺手机号/邀请归因的号逐个查 user_info' },
   tasks:      { label: '新手任务查询', hint: '逐号只读查新手任务进度（零额度消耗）' },
   probe:      { label: '批量测活', hint: '对冷却中的账号发最小探活请求，判断是否恢复' },
+  rescue:     { label: '复测禁用', hint: '对 200114 自动禁用的账号发最小探活请求，恢复则重新启用' },
   deviceaudit:{ label: '设备体检', hint: '逐号查 user_info 的 trusted_device 状态' },
   grants:     { label: '领新手礼包', hint: '逐号领一次性新手礼包（桌面端 + 移动端各 3000）' },
 };
@@ -882,7 +883,7 @@ function batchRenderAll() {
   }
   box.hidden = false;
   // 重建容器（按固定顺序），再逐条填状态。重建只为结构正确，状态填充见下。
-  const order = ['keepalive','renew','change','profiles','tasks','grants','probe','deviceaudit'];
+  const order = ['keepalive','renew','change','profiles','tasks','grants','probe','rescue','deviceaudit'];
   const sorted = show.slice().sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
@@ -1094,6 +1095,12 @@ async function startBatch(kind, path, body, okMsg, confirmMsg) {
     if (d.job) {
       if (!d.job.kind) d.job.kind = kind;
       if (!d.job.running) {
+        if (!d.job.started_at && !d.job.ended_at) {
+          // 没有需要处理的账号（服务端直接返回空任务快照）。
+          toast((BATCH_ZONES[kind] || {}).label + '：没有需要处理的账号' +
+            (d.job.skipped ? '（跳过 ' + d.job.skipped + ' 个）' : ''), 'ok');
+          return d.job;
+        }
         // 上一轮刚被中止、当前号请求还没返回（服务端收尾期）：这次启动被拒，提示稍后再试。
         toast((BATCH_ZONES[kind] || {}).label + ' 上一轮还在收尾，请稍后再试', 'err');
         batchJobs[kind] = d.job;
@@ -4471,10 +4478,14 @@ function grantsMsg(gs) {
   $('btnBalanceAll').onclick = () => startBalanceAll();
   if ($('btnProbeCooling')) $('btnProbeCooling').onclick = () => startBatch('probe', 'accounts/probe', '{}',
     j => '批量测活开始（逐号探活，间隔 1.5~2.5 秒，进度见账号表上方）',
-    '批量测活：对当前冷却中的风控/模型受限账号逐个发一次最小请求。\n' +
-    '200109 风控号会消耗极少量积分，提前探测可能加重上游风控，建议接近冷却到期时使用；\n' +
-    '200114 用模型目录接口探测，不消耗积分。\n' +
+    '批量测活：对当前冷却中的风控/模型受限账号逐个发一次最小 chat 请求（消耗极少量积分）。\n' +
+    '200109 风控号提前探测可能加重上游风控，建议接近冷却到期时使用。\n' +
     '恢复则解除冷却；仍被风控（200109）继续冷却；仍受限（200114）冷却到期后再命中将自动禁用。继续？');
+  if ($('btnReprobeDisabled')) $('btnReprobeDisabled').onclick = () => startBatch('rescue', 'accounts/probe', '{"include_disabled":true}',
+    j => '复测禁用开始（逐号探活 200114 自动禁用账号，间隔 1.5~2.5 秒，进度见账号表上方）',
+    '复测禁用：对 200114 自动禁用的账号逐个发一次最小 chat 请求（消耗极少量积分）。\n' +
+    'chat 通过则自动重新启用；仍 200114 保持禁用。\n' +
+    '实测 200114 多为账号级限制、数天内不会自行恢复，建议低频复测（如每天一次）。继续？');
   if ($('btnDeviceAudit')) $('btnDeviceAudit').onclick = () => startBatch('deviceaudit', 'accounts/device-audit', '{}',
     j => '设备体检开始（逐号查 user_info，号间 0.3 秒，进度见账号表上方）',
     '设备体检：逐号查询 user_info 的 trusted_device 状态（只读，不消耗积分）。\n' +

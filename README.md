@@ -242,6 +242,7 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | 批量改密码 | `POST /panel/api/accounts/change-all-passwords` | `change` | 150ms |
 | 补全手机号 | `POST /panel/api/profiles/sync` | `profiles` | 1.5s |
 | 批量测活 | `POST /panel/api/accounts/probe` | `probe` | 1.5~2.5s |
+| 复测禁用 | `POST /panel/api/accounts/probe`（`{"include_disabled":true}`） | `rescue` | 1.5~2.5s |
 | 设备体检 | `POST /panel/api/accounts/device-audit` | `deviceaudit` | 0.3s |
 | 新手任务 | `GET /panel/api/tasks` | `tasks` | 0.25~0.45s |
 | 领新手礼包 | `POST /panel/api/grants` | `grants` | 3~6s |
@@ -400,8 +401,9 @@ curl -X POST http://127.0.0.1:7867/v1/images/generations \
   遇到 401 凭证失效，或 403 `platform account unavailable`（账号被上游禁用），立即禁用本地账号；若账号有保存密码，
   后续密码登录/续期成功会自动重新启用。
 - **200109 风控锁 / 200114 无权访问模型服务**：上游账号级限制。200109（HTTP 429，文案「检测到异常调用/非官方客户端」）
-  不是限流，重试会被记为新的异常调用并延长/加重风控；200114（HTTP 403「当前请求无权访问模型服务」）是账号被上游
-  拒绝模型服务（余额/设置接口仍 200，官方客户端也加载不了模型目录）。200109 命中后走递增冷却（3h→6h→12h，连续命中才升档、成功清零；旧版 1m 起步的阶梯会在锁定期内反复探测并把档位推到 12h）；200114 首次冷却 6h，连续第 2 次自动禁用。冷却期间不再选中，余额刷新/保活等后台链路跳过它；面板「批量测活」可对冷却账号发最小探活请求（账号行「测活」可单号测活，`POST /panel/api/accounts/{uid}/probe`），恢复则解除冷却、仍风控继续冷却、200114 到期后再命中自动禁用。出站身份对齐官方桌面端
+  不是限流，重试会被记为新的异常调用并延长/加重风控；200114（HTTP 403「当前请求无权访问模型服务」）是账号级模型服务
+  限制（余额/设置/模型目录接口仍 200，chat 与生图均 403 200114；2026-12-27 实测 45 个 200114 账号全部如此，
+  重登/换 token/换出口 IP 均无效，两天内 0 个自行恢复，属近似终态）。200109 命中后走递增冷却（3h→6h→12h，连续命中才升档、成功清零；旧版 1m 起步的阶梯会在锁定期内反复探测并把档位推到 12h）；200114 首次冷却 6h，连续第 2 次自动禁用。冷却期间不再选中，余额刷新/保活等后台链路跳过它；面板「批量测活」对冷却账号、「复测禁用」对 200114 自动禁用账号发最小 chat 探活请求（账号行「测活」可单号测活，`POST /panel/api/accounts/{uid}/probe`，200114 禁用号测活通过会自动重新启用），恢复则解除冷却/重新启用、仍风控继续冷却、200114 到期后再命中自动禁用。注意 200114 账号的 `model_catalog` 仍返回 200，测活统一走最小 chat 请求（不能拿模型目录接口当恢复依据）。出站身份对齐官方桌面端
   （Electron UA、`X-Request-Id`、`x-client-os-version`、`X-RACCOON-Session-ID`/`Turn-ID`/`Call-Kind`；不发
   `X-Client-Device-ID`，避免 device_session_mismatch）。另按单账号每分钟 token 吞吐做选号预算
   （`pool.max_tokens_per_min`），避免热点账号被打到风控线。
