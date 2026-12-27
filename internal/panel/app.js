@@ -703,7 +703,11 @@ function renderAccounts(list) {
     const uid = String(a.uid);
     const cls = a.disabled ? 'off' : (a.cooling ? 'cool' : '');
     const st = [];
-    if (a.disabled) st.push(tag('bad', '已禁用', a.reason || ''));
+    if (a.disabled) {
+      const reason = String(a.reason || '').trim();
+      st.push(tag('bad', '已禁用', reason));
+      if (reason) st.push('<div class="dis-reason" title="' + esc(reason) + '">' + esc(reason) + '</div>');
+    }
     else if (a.cooling) {
       const left = leftDur(a.until ? new Date(a.until).getTime() - Date.now() : 0);
       const ended = a.until && new Date(a.until).getTime() <= Date.now();
