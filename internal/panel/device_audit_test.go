@@ -93,15 +93,26 @@ func TestAccountProbeSingle(t *testing.T) {
 	}
 }
 
-// TestAccountProbeRefusesDeviceUntrusted 设备异常账号拒绝单号测活（无自愈通道，探测只会再吃 200114）。
-func TestAccountProbeRefusesDeviceUntrusted(t *testing.T) {
+// TestAccountProbeAllowsDeviceUntrusted 设备异常仅提示，不影响单号测活。
+func TestAccountProbeAllowsDeviceUntrusted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/chat/completions" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	up := upstream.New()
+	up.SetAgentHosts(srv.URL, srv.URL)
 	p := pool.New("")
 	p.Add(&auth.Auth{Data: auth.Data{AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour).UnixMilli(), UID: "u-1", Nickname: "测试号"}})
 	p.SetDeviceUntrusted("u-1", true)
-	pn := New(Config{Pool: p, Upstream: upstream.New(), AuthDir: t.TempDir(), Version: "test"})
+	pn := New(Config{Pool: p, Upstream: up, AuthDir: t.TempDir(), Version: "test"})
 
 	code, body := call(t, pn, http.MethodPost, "/panel/api/accounts/u-1/probe", "{}")
-	if code != http.StatusConflict {
-		t.Fatalf("设备异常应 409，得到 %d body=%v", code, body)
+	if code != http.StatusOK || body["passed"] != true {
+		t.Fatalf("设备异常账号应可测活: status=%d body=%v", code, body)
 	}
 }

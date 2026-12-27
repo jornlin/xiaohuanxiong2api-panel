@@ -115,27 +115,27 @@ func TestTokenBudgetSpreadsLoad(t *testing.T) {
 	p.Release(a.UID)
 }
 
-// suspicious 设备（device_session_mismatch）账号不可被选中，也不计入 HasHealthy。
-func TestDeviceUntrustedSkipped(t *testing.T) {
+// suspicious 设备（device_session_mismatch）仅作面板提示，不影响选号（实测不影响 LLM 请求）。
+func TestDeviceUntrustedStillSelectable(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{Data: auth.Data{UID: "u-1"}})
-	p.Add(&auth.Auth{Data: auth.Data{UID: "u-2"}})
 	p.SetDeviceUntrusted("u-1", true)
-	if a := p.PickExcluding(nil); a == nil || a.UID != "u-2" {
-		t.Fatalf("应只选中 u-2，得到 %+v", a)
+	if a := p.PickExcluding(nil); a == nil || a.UID != "u-1" {
+		t.Fatalf("设备异常账号应仍可被选中，得到 %+v", a)
 	} else {
 		p.Release(a.UID)
 	}
-	if _, ok := p.AcquireIfHealthy("u-1"); ok {
-		t.Fatal("suspicious 账号不应被 AcquireIfHealthy 接受")
+	if a, ok := p.AcquireIfHealthy("u-1"); !ok || a == nil {
+		t.Fatal("设备异常账号应仍可被 AcquireIfHealthy 接受")
+	} else {
+		p.Release(a.UID)
 	}
-	p.SetDeviceUntrusted("u-2", true)
-	if p.HasHealthy("") {
-		t.Fatal("全部 suspicious 时 HasHealthy 应为 false")
-	}
-	p.SetDeviceUntrusted("u-1", false)
 	if !p.HasHealthy("") {
-		t.Fatal("清除标记后应恢复可用")
+		t.Fatal("设备异常账号仍应计入 HasHealthy")
+	}
+	st, _ := p.Status("u-1")
+	if !st.DeviceUntrusted {
+		t.Fatal("DeviceUntrusted 标记应保留供面板提示")
 	}
 }
 

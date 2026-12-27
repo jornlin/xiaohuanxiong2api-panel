@@ -57,7 +57,6 @@ func (p *Panel) probeOneAccount(uid string) (bool, string) {
 // accountProbe 单号测活：POST /panel/api/accounts/{uid}/probe
 //
 // 与批量测活同一套判定与记账（见 probeOneAccount），同步返回结果文案。
-// 设备异常（device_session_mismatch）账号拒绝：无自愈通道，探测只会再吃一个 200114。
 func (p *Panel) accountProbe(w http.ResponseWriter, r *http.Request) {
 	uid, ok := p.uidFrom(w, r)
 	if !ok {
@@ -72,10 +71,6 @@ func (p *Panel) accountProbe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "account disabled")
 		return
 	}
-	if st.DeviceUntrusted {
-		writeErr(w, http.StatusConflict, "该账号设备状态 suspicious（device_session_mismatch），需网页端重新登录后重新导入，测活无法恢复")
-		return
-	}
 	passed, msg := p.probeOneAccount(uid)
 	log.Printf("panel: 单号测活 uid=%s passed=%v（%s）", uid, passed, msg)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "passed": passed, "message": msg})
@@ -87,7 +82,6 @@ func (p *Panel) accountProbe(w http.ResponseWriter, r *http.Request) {
 // 逐个发送最小化探活请求（判定见 probeOneAccount）。
 // 成功：解除冷却、清零档位；仍 200109：保持/继续冷却；仍 200114：冷却到期后第 2 次
 // 自动禁用；401/账号被封禁：立即禁用。请求体可选 {"uids":[...]} 指定账号。
-// 设备异常（device_session_mismatch）账号跳过：无自愈通道，探测只会再吃一个 200114。
 func (p *Panel) accountsProbe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UIDs []string `json:"uids"`
@@ -107,10 +101,6 @@ func (p *Panel) accountsProbe(w http.ResponseWriter, r *http.Request) {
 	} else {
 		for _, st := range p.cfg.Pool.List() {
 			if st.Disabled {
-				continue
-			}
-			if st.DeviceUntrusted {
-				skipped++
 				continue
 			}
 			if st.Reason != "risk_lock" && st.Reason != "model_restricted" {
@@ -141,10 +131,6 @@ func (p *Panel) accountsProbe(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 				label := p.batchLabel(uid)
-				if st, ok := p.cfg.Pool.Status(uid); ok && st.DeviceUntrusted {
-					report(uid, label, 0, 0, 1, "设备异常（device_session_mismatch），需重新登录后重新导入，测活无法恢复")
-					continue
-				}
 				if p.cfg.Pool.AuthByUID(uid) == nil {
 					report(uid, label, 0, 0, 1, "凭证不可用")
 					continue

@@ -704,7 +704,6 @@ function renderAccounts(list) {
     const cls = a.disabled ? 'off' : (a.cooling ? 'cool' : '');
     const st = [];
     if (a.disabled) st.push(tag('bad', '已禁用', a.reason || ''));
-    else if (a.device_untrusted) st.push(tag('bad', '设备异常', '上游 trusted_device=suspicious（device_session_mismatch），需网页端重新登录后重新导入'));
     else if (a.cooling) {
       const left = leftDur(a.until ? new Date(a.until).getTime() - Date.now() : 0);
       const ended = a.until && new Date(a.until).getTime() <= Date.now();
@@ -712,6 +711,8 @@ function renderAccounts(list) {
       if (a.until && !ended) st.push(tag('mute', coolUntilText(a.until) + ' 解除', coolInfo(a)));
     }
     else st.push(tag('ok', '可用'));
+    // 设备异常只是提示（上游 trusted_device=suspicious），实测不影响 LLM 请求、不跳过选号。
+    if (a.device_untrusted) st.push(tag('warn', '设备异常', '上游 trusted_device=suspicious（device_session_mismatch）：仅提示，不影响 LLM 请求与选号；网页端重新登录并重新导入后点「设备体检」可清除'));
     if (a.preferred) st.push(tag('accent', '优先消耗', '已标记「优先消耗」：新请求优先打到这些账号，直到它们不可用或积分耗尽'));
     // 今日每日积分领取状态：来自 setting_info.daily_point_claim（余额刷新时更新，claims_at 当天有效）。
     if (!a.disabled && a.claim_known === true) {
@@ -734,7 +735,7 @@ function renderAccounts(list) {
         : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>'),
       '<button class="xs ghost" data-a="device-rotate" data-u="' + esc(uid) + '" title="更换设备 ID：生成新的 UUID 并落盘">换设备ID</button>',
     ];
-    if (a.cooling && !a.device_untrusted) acts.push('<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小探活请求（200109 消耗极少量积分；200114 用模型目录接口不消耗积分）：恢复则解除冷却，仍 200109 继续冷却，仍 200114 冷却到期后再命中自动禁用">测活</button>');
+    if (a.cooling) acts.push('<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小探活请求（200109 消耗极少量积分；200114 用模型目录接口不消耗积分）：恢复则解除冷却，仍 200109 继续冷却，仍 200114 冷却到期后再命中自动禁用">测活</button>');
     if (a.cooling) acts.push('<button class="xs ghost" data-a="clear-cooldown" data-u="' + esc(uid) + '">解除冷却</button>');
     acts.push(a.disabled
       ? '<button class="xs ghost" data-a="enable" data-u="' + esc(uid) + '" title="重新启用该账号，让它参与选号">启用</button>'
@@ -4477,7 +4478,7 @@ function grantsMsg(gs) {
   if ($('btnDeviceAudit')) $('btnDeviceAudit').onclick = () => startBatch('deviceaudit', 'accounts/device-audit', '{}',
     j => '设备体检开始（逐号查 user_info，号间 0.3 秒，进度见账号表上方）',
     '设备体检：逐号查询 user_info 的 trusted_device 状态（只读，不消耗积分）。\n' +
-    'suspicious（device_session_mismatch）的账号会标记「设备异常」并跳过选号；bound/unbound 会清除旧标记。\n' +
+    'suspicious（device_session_mismatch）的账号会标记「设备异常」（仅提示，不影响请求）；bound/unbound 会清除旧标记。\n' +
     '用于网页端重新登录并重新导入凭证后刷新设备状态。继续？');
   // 每日积分需在官网手动领取（阿里云人机验证无法自动化），这里给个直达入口。
   if ($('btnOpenClaimSite')) $('btnOpenClaimSite').onclick = () => window.open('https://xiaohuanxiong.com/account/usage?lang=zh', '_blank', 'noopener');

@@ -1051,7 +1051,7 @@ func (p *Panel) preferredList(w http.ResponseWriter, r *http.Request) {
 }
 
 // accountsDeviceAudit 全池设备信任体检：POST /panel/api/accounts/device-audit
-// 逐号调 user_info 读 trusted_device：suspicious 的标 device_untrusted（选号跳过），
+// 逐号调 user_info 读 trusted_device：suspicious 的标 device_untrusted（仅提示），
 // bound/unbound 的清掉标记。后台批量任务（kind=deviceaudit），只读、号间 300ms。
 // 网页端重新登录并重新导入凭证后点「设备体检」刷新设备状态（清除旧标记）。
 func (p *Panel) accountsDeviceAudit(w http.ResponseWriter, r *http.Request) {
@@ -1127,10 +1127,6 @@ func (p *Panel) accountClear(w http.ResponseWriter, r *http.Request) {
 	}
 	if st.Disabled {
 		writeErr(w, http.StatusConflict, "account disabled")
-		return
-	}
-	if st.DeviceUntrusted {
-		writeErr(w, http.StatusConflict, "该账号设备状态 suspicious（device_session_mismatch），需网页端重新登录后重新导入，无法通过解除冷却恢复")
 		return
 	}
 	if !p.cfg.Pool.ClearCooldown(uid) {

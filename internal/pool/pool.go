@@ -103,7 +103,8 @@ type Status struct {
 	Until         time.Time `json:"until,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
 	Disabled      bool      `json:"disabled"`
-	// DeviceUntrusted 上游 trusted_device=suspicious（device_session_mismatch，无自愈）：选号跳过。
+	// DeviceUntrusted 上游 trusted_device=suspicious（device_session_mismatch）：仅提示。
+	// 实测不影响 LLM 请求（2026-12-27：15 个 suspicious 账号中 8 个正常 200），不跳过选号。
 	DeviceUntrusted bool `json:"device_untrusted,omitempty"`
 	// RiskStreak 连续 200109 风控锁命中档位（递增冷却第几档，0 = 无）。
 	RiskStreak int `json:"risk_streak,omitempty"`
@@ -171,8 +172,9 @@ type entry struct {
 	softStreak       int // 软限流退避档位（429/404）
 	riskStreak       int // 200109 风控锁退避档位（3h→6h→12h）
 	restrictedStreak int // 200114 模型服务受限连续命中次数（第 2 次自动禁用）
-	// deviceUntrusted 上游 trusted_device.device_bind_state=suspicious：会话绑在
-	// 另一台设备上，无自愈（bind/heartbeat 恒 400），选号直接避开，只能重登换票。
+	// deviceUntrusted 上游 trusted_device.device_bind_state=suspicious：仅作面板提示。
+	// 实测（2026-12-27）suspicious 账号不带 device-id 请求 LLM 可正常 200，
+	// 失败的是账号自身 200109/200114 状态，不是设备标记 → 不跳过选号。
 	deviceUntrusted bool
 	// sessionDeadFails 连续 session 失效计数（持久化：重启不该给故障号免费重试）。
 	// 上游偶发 401 不代表号真死，连续 sessionDeadThreshold 次才禁用，见 NoteSessionDead。
@@ -241,7 +243,7 @@ func DefaultLimits() Limits {
 }
 
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled || e.deviceUntrusted {
+	if e.disabled {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -1132,7 +1134,7 @@ func (p *Pool) ClearSessionDead(uid string) {
 	p.saveLocked()
 }
 
-// SetDeviceUntrusted 记录上游会话设备状态是否 suspicious（选号跳过未信任设备）。
+// SetDeviceUntrusted 记录上游会话设备状态是否 suspicious（仅面板提示，不影响选号）。
 func (p *Pool) SetDeviceUntrusted(uid string, untrusted bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

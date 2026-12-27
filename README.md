@@ -267,8 +267,10 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 日常对话请求路径不受此约束（网关不切换设备身份），只有「把凭证装进官方客户端」才需要遵守。
 
 **设备异常（`device_untrusted`）**：`user_info` 返回 `trusted_device.device_bind_state=suspicious`（`device_session_mismatch`）
-表示会话被绑定到了另一台设备，无自愈通道（bind/heartbeat 恒 400）；面板状态列标「设备异常」，选号直接跳过，
-「解除冷却」拒绝、测活也拒绝。恢复：网页端重新登录该账号 → 重新导入凭证 → 点「设备体检」刷新设备状态（`bound`/`unbound` 清除标记）。
+表示会话被绑定到了另一台设备（bind/heartbeat 恒 400 无自愈通道）。**仅作面板提示，不影响 LLM 请求与选号**：
+实测 2026-12-27 的 15 个 suspicious 账号（不带 `X-Client-Device-ID`，与网关出站一致）中 8 个正常 200、
+5 个 200114、2 个 200109——失败来自账号自身风控状态，不是设备标记。面板状态列仍标「设备异常」；
+网页端重新登录并重新导入凭证后点「设备体检」可刷新/清除标记（`bound`/`unbound` 清除）。
 
 ## 21 天打卡挑战（2026-winter）
 
