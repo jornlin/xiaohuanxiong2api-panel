@@ -734,11 +734,13 @@ function renderAccounts(list) {
         : '<button class="xs ghost" data-a="set-password" data-u="' + esc(uid) + '" title="给该账号设一个随机密码并立即密码登录续期（30 天）">设密码续期</button>'),
       '<button class="xs ghost" data-a="device-rotate" data-u="' + esc(uid) + '" title="更换设备 ID：生成新的 UUID 并落盘">换设备ID</button>',
     ];
+    if (a.cooling && !a.device_untrusted) acts.push('<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小探活请求（200109 消耗极少量积分；200114 用模型目录接口不消耗积分）：恢复则解除冷却，仍 200109 继续冷却，仍 200114 冷却到期后再命中自动禁用">测活</button>');
     if (a.cooling) acts.push('<button class="xs ghost" data-a="clear-cooldown" data-u="' + esc(uid) + '">解除冷却</button>');
     acts.push(a.disabled
       ? '<button class="xs ghost" data-a="enable" data-u="' + esc(uid) + '" title="重新启用该账号，让它参与选号">启用</button>'
       : '<button class="xs ghost danger" data-a="disable" data-u="' + esc(uid) + '" title="禁用后该账号不再参与选号">禁用</button>');
     const more = [
+      (!a.disabled ? '<button class="xs ghost" data-a="probe" data-u="' + esc(uid) + '" title="单号测活：发一次最小探活请求，判断凭证是否可用（200109 消耗极少量积分；200114 用模型目录接口不消耗积分）">测活</button>' : ''),
       '<button class="xs ghost" data-a="grants" data-u="' + esc(uid) + '">领新手礼包</button>',
       (a.has_password
         ? '<button class="xs ghost" data-a="change-password" data-u="' + esc(uid) + '" title="用已保存的旧密码改成新的随机密码并立即续期（PUT /api/iam/v1/account/password/old）">改密码</button>'
@@ -835,6 +837,7 @@ const BATCH_ZONES = {
   profiles:   { label: '补全手机号', hint: '缺手机号/邀请归因的号逐个查 user_info' },
   tasks:      { label: '新手任务查询', hint: '逐号只读查新手任务进度（零额度消耗）' },
   probe:      { label: '批量测活', hint: '对冷却中的账号发最小探活请求，判断是否恢复' },
+  deviceaudit:{ label: '设备体检', hint: '逐号查 user_info 的 trusted_device 状态' },
   grants:     { label: '领新手礼包', hint: '逐号领一次性新手礼包（桌面端 + 移动端各 3000）' },
 };
 
@@ -878,7 +881,7 @@ function batchRenderAll() {
   }
   box.hidden = false;
   // 重建容器（按固定顺序），再逐条填状态。重建只为结构正确，状态填充见下。
-  const order = ['keepalive','renew','change','profiles','tasks','grants','probe'];
+  const order = ['keepalive','renew','change','profiles','tasks','grants','probe','deviceaudit'];
   const sorted = show.slice().sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
@@ -920,6 +923,7 @@ function batchRenderOne(kind, job) {
     txt = esc(z.label) + '完成 · 用时 ' + esc(secs);
     if (job.updated) txt += ' · 补全 ' + job.updated + ' 个';
     if (job.password_set) txt += ' · ' + (kind === 'change' ? '改密成功 ' : '新设密码 ') + job.password_set + ' 个';
+    if (job.suspicious) txt += ' · <span style="color:var(--bad)">设备异常 ' + job.suspicious + ' 个</span>';
     if (job.manual && job.manual.length) txt += ' · <span style="color:var(--warn)">需人工 ' + job.manual.length + ' 个（点下方展开名单）</span>';
     if (job.last) txt += ' · ' + esc(job.last);
   }
@@ -1039,6 +1043,7 @@ function batchTaskFinished(kind, j) {
   } else {
     toast(label + '结束：成功 ' + (j.ok || 0) + ' · 失败 ' + (j.failed || 0) +
       (j.skipped ? ' · 跳过 ' + j.skipped : '') +
+      (j.suspicious ? ' · 设备异常 ' + j.suspicious : '') +
       (j.aborted ? '（已中止）' : ''), j.aborted || j.failed ? 'err' : 'ok');
   }
   if (view === 'accounts') loadOverview(true);
@@ -4469,6 +4474,11 @@ function grantsMsg(gs) {
     '200109 风控号会消耗极少量积分，提前探测可能加重上游风控，建议接近冷却到期时使用；\n' +
     '200114 用模型目录接口探测，不消耗积分。\n' +
     '恢复则解除冷却；仍被风控（200109）继续冷却；仍受限（200114）冷却到期后再命中将自动禁用。继续？');
+  if ($('btnDeviceAudit')) $('btnDeviceAudit').onclick = () => startBatch('deviceaudit', 'accounts/device-audit', '{}',
+    j => '设备体检开始（逐号查 user_info，号间 0.3 秒，进度见账号表上方）',
+    '设备体检：逐号查询 user_info 的 trusted_device 状态（只读，不消耗积分）。\n' +
+    'suspicious（device_session_mismatch）的账号会标记「设备异常」并跳过选号；bound/unbound 会清除旧标记。\n' +
+    '用于网页端重新登录并重新导入凭证后刷新设备状态。继续？');
   // 每日积分需在官网手动领取（阿里云人机验证无法自动化），这里给个直达入口。
   if ($('btnOpenClaimSite')) $('btnOpenClaimSite').onclick = () => window.open('https://xiaohuanxiong.com/account/usage?lang=zh', '_blank', 'noopener');
   // 通用批量进度条的「中止」按钮（#batchBars 内，动态生成 → 事件委托）。
@@ -4773,7 +4783,8 @@ function grantsMsg(gs) {
             : '，可用 ' + acc.credits +
               (acc.credits_total && acc.credits_total !== acc.credits ? '/' + acc.credits_total : ''))
           : ''), 'ok');
-      } else if (a === 'clear-cooldown') toast('已解除冷却', 'ok');
+      } else if (a === 'probe') toast(r.message || '测活完成', r.passed ? 'ok' : 'err');
+      else if (a === 'clear-cooldown') toast('已解除冷却', 'ok');
       else if (a === 'refresh') toast('这个号的 token 已换新' + (r.expires_at
         ? '，到期 ' + new Date(r.expires_at * 1000).toLocaleString() : ''), 'ok');
       else if (a === 'set-password' || a === 'renew-password' || a === 'auto-password' || a === 'change-password') toast((a === 'set-password' ? '已设密码并续期' : a === 'auto-password' ? '已自动设密码并续期' : a === 'change-password' ? '密码已修改并续期，新密码：' + (r.password || '') : '密码续期成功') + (r.expires_at

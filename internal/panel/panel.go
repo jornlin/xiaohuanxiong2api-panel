@@ -227,6 +227,8 @@ func New(cfg Config) *Panel {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/claim-rewards", p.withAuth(p.accountChallengeClaimRewards))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/checkin", p.withAuth(p.accountChallengeCheckin))
 	p.mux.HandleFunc("POST /panel/api/accounts/probe", p.withAuth(p.accountsProbe))
+	// 单号测活：与批量测活同一套判定，同步返回结果文案（设备异常账号拒绝）。
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/probe", p.withAuth(p.accountProbe))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/challenge/makeup", p.withAuth(p.accountChallengeMakeup))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/challenge/records", p.withAuth(p.accountChallengeRecords))
 	// 批量打卡 / 批量抽奖（后台串行任务 + 进度轮询 + 中止）
@@ -1048,41 +1050,69 @@ func (p *Panel) preferredList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uids": p.cfg.Pool.PreferredUIDs()})
 }
 
-// accountsDeviceAudit 全池设备信任体检：逐号调 user_info 读 trusted_device，
-// suspicious 的标 device_untrusted（选号跳过），bound/unbound 的清掉标记。
-// 只读接口，号间 300ms；供面板「设备体检」或巡检触发。
+// accountsDeviceAudit 全池设备信任体检：POST /panel/api/accounts/device-audit
+// 逐号调 user_info 读 trusted_device：suspicious 的标 device_untrusted（选号跳过），
+// bound/unbound 的清掉标记。后台批量任务（kind=deviceaudit），只读、号间 300ms。
+// 网页端重新登录并重新导入凭证后点「设备体检」刷新设备状态（清除旧标记）。
 func (p *Panel) accountsDeviceAudit(w http.ResponseWriter, r *http.Request) {
-	type row struct {
-		UID    string `json:"uid"`
-		State  string `json:"state"`
-		Reason string `json:"reason,omitempty"`
-		Error  string `json:"error,omitempty"`
-	}
-	rows := make([]row, 0, 32)
-	suspicious := 0
+	uids := make([]string, 0, 32)
+	skipped := 0
 	for _, st := range p.cfg.Pool.List() {
 		if st.Disabled {
+			skipped++
 			continue
 		}
-		a := p.cfg.Pool.AuthByUID(st.UID)
-		if a == nil {
+		if p.cfg.Pool.AuthByUID(st.UID) == nil {
+			skipped++
 			continue
 		}
-		pr, err := p.cfg.Upstream.FetchProfile(a)
-		if err != nil {
-			p.noteAuthFailureMaybe(st.UID, err)
-			rows = append(rows, row{UID: st.UID, Error: publicErr(err)})
-			continue
-		}
-		untrusted := pr.TrustedState == "suspicious"
-		p.cfg.Pool.SetDeviceUntrusted(st.UID, untrusted)
-		if untrusted {
-			suspicious++
-		}
-		rows = append(rows, row{UID: st.UID, State: pr.TrustedState, Reason: pr.TrustedState})
+		uids = append(uids, st.UID)
 	}
-	log.Printf("panel: 设备体检完成 共 %d 个，suspicious %d", len(rows), suspicious)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "suspicious": suspicious, "accounts": rows})
+	if len(uids) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": batchJob{
+			Kind: batchKindDeviceAudit, Label: "设备体检", Running: false, Skipped: skipped,
+		}})
+		return
+	}
+	job := p.batchTaskStart(batchKindDeviceAudit, "设备体检", len(uids)+skipped, 300*time.Millisecond, 300*time.Millisecond,
+		func(j *batchJob, report func(uid, label string, okN, failN, skipN int, msg string), stop func() bool) error {
+			p.batchJobSkipInit(j, skipped)
+			suspicious := 0
+			for i, uid := range uids {
+				if i > 0 && !batchSleep(stop, 300*time.Millisecond) {
+					break
+				}
+				if stop() {
+					break
+				}
+				a := p.cfg.Pool.AuthByUID(uid)
+				label := p.batchLabel(uid)
+				if a == nil {
+					report(uid, label, 0, 0, 1, "凭证不可用")
+					continue
+				}
+				pr, err := p.cfg.Upstream.FetchProfile(a)
+				if err != nil {
+					p.noteAuthFailureMaybe(uid, err)
+					report(uid, label, 0, 1, 0, publicErr(err))
+					continue
+				}
+				untrusted := pr.TrustedState == "suspicious"
+				p.cfg.Pool.SetDeviceUntrusted(uid, untrusted)
+				if untrusted {
+					suspicious++
+					report(uid, label, 0, 0, 0, "设备异常（suspicious）")
+				} else {
+					report(uid, label, 1, 0, 0, "设备正常（"+pr.TrustedState+"）")
+				}
+			}
+			p.prog.mu.Lock()
+			j.Suspicious = suspicious
+			p.prog.mu.Unlock()
+			log.Printf("panel: 设备体检完成 共 %d 个，suspicious %d", len(uids), suspicious)
+			return nil
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
 
 func (p *Panel) accountClear(w http.ResponseWriter, r *http.Request) {

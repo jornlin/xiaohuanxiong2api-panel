@@ -241,6 +241,8 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | 全池密码续期 | `POST /panel/api/accounts/renew-all` | `renew` | 150ms |
 | 批量改密码 | `POST /panel/api/accounts/change-all-passwords` | `change` | 150ms |
 | 补全手机号 | `POST /panel/api/profiles/sync` | `profiles` | 1.5s |
+| 批量测活 | `POST /panel/api/accounts/probe` | `probe` | 1.5~2.5s |
+| 设备体检 | `POST /panel/api/accounts/device-audit` | `deviceaudit` | 0.3s |
 | 新手任务 | `GET /panel/api/tasks` | `tasks` | 0.25~0.45s |
 | 领新手礼包 | `POST /panel/api/grants` | `grants` | 3~6s |
 | 打卡挑战批量 / 批量兑换 | `POST /panel/api/challenge/task/start` 等（独立进度条） | — | 3~6s / 1.5~3s |
@@ -263,6 +265,10 @@ Docker：`docker compose up -d --build`（`auths/`、`data/`、`config.json` 都
 | `POST /panel/api/accounts/{uid}/device/rotate` | 手动更换：生成全新 UUID4 并落盘（面板「换设备ID」直接生效） |
 
 日常对话请求路径不受此约束（网关不切换设备身份），只有「把凭证装进官方客户端」才需要遵守。
+
+**设备异常（`device_untrusted`）**：`user_info` 返回 `trusted_device.device_bind_state=suspicious`（`device_session_mismatch`）
+表示会话被绑定到了另一台设备，无自愈通道（bind/heartbeat 恒 400）；面板状态列标「设备异常」，选号直接跳过，
+「解除冷却」拒绝、测活也拒绝。恢复：网页端重新登录该账号 → 重新导入凭证 → 点「设备体检」刷新设备状态（`bound`/`unbound` 清除标记）。
 
 ## 21 天打卡挑战（2026-winter）
 
@@ -393,7 +399,7 @@ curl -X POST http://127.0.0.1:7867/v1/images/generations \
   后续密码登录/续期成功会自动重新启用。
 - **200109 风控锁 / 200114 无权访问模型服务**：上游账号级限制。200109（HTTP 429，文案「检测到异常调用/非官方客户端」）
   不是限流，重试会被记为新的异常调用并延长/加重风控；200114（HTTP 403「当前请求无权访问模型服务」）是账号被上游
-  拒绝模型服务（余额/设置接口仍 200，官方客户端也加载不了模型目录）。200109 命中后走递增冷却（3h→6h→12h，连续命中才升档、成功清零；旧版 1m 起步的阶梯会在锁定期内反复探测并把档位推到 12h）；200114 首次冷却 6h，连续第 2 次自动禁用。冷却期间不再选中，余额刷新/保活等后台链路跳过它；面板「批量测活」可对冷却账号发最小探活请求，恢复则解除冷却、仍风控继续冷却、200114 到期后再命中自动禁用。出站身份对齐官方桌面端
+  拒绝模型服务（余额/设置接口仍 200，官方客户端也加载不了模型目录）。200109 命中后走递增冷却（3h→6h→12h，连续命中才升档、成功清零；旧版 1m 起步的阶梯会在锁定期内反复探测并把档位推到 12h）；200114 首次冷却 6h，连续第 2 次自动禁用。冷却期间不再选中，余额刷新/保活等后台链路跳过它；面板「批量测活」可对冷却账号发最小探活请求（账号行「测活」可单号测活，`POST /panel/api/accounts/{uid}/probe`），恢复则解除冷却、仍风控继续冷却、200114 到期后再命中自动禁用。出站身份对齐官方桌面端
   （Electron UA、`X-Request-Id`、`x-client-os-version`、`X-RACCOON-Session-ID`/`Turn-ID`/`Call-Kind`；不发
   `X-Client-Device-ID`，避免 device_session_mismatch）。另按单账号每分钟 token 吞吐做选号预算
   （`pool.max_tokens_per_min`），避免热点账号被打到风控线。

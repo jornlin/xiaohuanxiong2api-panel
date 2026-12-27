@@ -49,7 +49,8 @@ type batchJob struct {
 	// ManualDetails uid → 原因；前端展开「需人工」列表时直接展示。
 	ManualDetails map[string]string `json:"manual_details,omitempty"`
 	Updated       int               `json:"updated,omitempty"`
-	Results       []any             `json:"results,omitempty"` // 原始逐号结果（部分 kind 需要）
+	Suspicious    int               `json:"suspicious,omitempty"` // 设备体检发现的设备异常数
+	Results       []any             `json:"results,omitempty"`    // 原始逐号结果（部分 kind 需要）
 	// GapMinSec/GapMaxSec 本轮号间随机间隔（仅信息展示）。
 	GapMinSec float64 `json:"gap_min_sec,omitempty"`
 	GapMaxSec float64 `json:"gap_max_sec,omitempty"`
@@ -275,13 +276,14 @@ func (p *Panel) batchStopHandler(w http.ResponseWriter, r *http.Request) {
 
 // 批量进度任务 kind（前端按这个 key 画对应位置的进度条）。
 const (
-	batchKindKeepalive = "keepalive" // 全部保活
-	batchKindGrants    = "grants"    // 领新手礼包
-	batchKindRenew     = "renew"     // 全池密码续期（renew-all）
-	batchKindChange    = "change"    // 批量改密码（change-all-passwords）
-	batchKindProfiles  = "profiles"  // 补全手机号
-	batchKindTasks     = "tasks"     // 新手任务查询
-	batchKindProbe     = "probe"     // 冷却账号批量测活
+	batchKindKeepalive   = "keepalive"   // 全部保活
+	batchKindGrants      = "grants"      // 领新手礼包
+	batchKindRenew       = "renew"       // 全池密码续期（renew-all）
+	batchKindChange      = "change"      // 批量改密码（change-all-passwords）
+	batchKindProfiles    = "profiles"    // 补全手机号
+	batchKindTasks       = "tasks"       // 新手任务查询
+	batchKindProbe       = "probe"       // 冷却账号批量测活
+	batchKindDeviceAudit = "deviceaudit" // 设备信任体检
 )
 
 // batchGap 随机等待 [lo, hi]。
